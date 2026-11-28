@@ -1,0 +1,454 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Numerics;
+using HyperPlot.DataPath;
+using HyperPlot.Interaction;
+using HyperPlot.Rendering;
+using HyperPlot.Rendering.D3D11;
+
+namespace HyperPlot.E2E;
+
+/// <summary>
+/// The scenes of row R3b2's sixth part (Issue #674, design §9 "`Points` の割合 f"): a <see cref="PointDraw.Points"/> layer
+/// of the density scene's seeded uniform <see cref="float"/> points mapped from files, 1 DIP, at 1,920 × 1,080. "still": the
+/// whole view past the budget, the frames recorded and not drawn on a cache of the budget given (no GPU), for the time of
+/// each stage of a thinned frame (the choice of the share and the steps, the recording, the least step drawn), then the hit
+/// tests at seeded places in both modes. "pan": drawn on the hardware, the prototype's pan off the data and back (Issue
+/// #567's "edge" script), at the steps of a ratio and a band given: the bytes sent, the pages put again, and the frames
+/// until the provisional mark goes. "sway": the frames recorded and not drawn on the default budget, the view moved every
+/// frame so that the share crosses the edge of a step: the pages put again with the band and without.
+/// </summary>
+internal static class ShareScene
+{
+    private const int Warmup = 120;
+    private const int Measured = 600;
+    private const int Places = 1000;
+    private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(1000.0 / 60);
+    private static readonly TimeSpan Deadline = TimeSpan.FromMinutes(10);
+    private static readonly PanelId Panel = new(0, 0);
+
+    /// <summary>Runs a scene and prints its figures; returns the exit code.</summary>
+    /// <param name="args">"still", the folder, the count, the budget in MiB; or "pan" or "sway", the folder, the count, the steps a halving, and the band; then a file for one row a frame, if any.</param>
+    public static int Run(ReadOnlySpan<string> args)
+    {
+        const string Usage =
+            "share still <dir> <count> <budget MiB> [frame file] | share pan|sway <dir> <count> <steps a halving> <band> [frame file]";
+        if (args.Length < 4)
+        {
+            Console.Error.WriteLine(Usage);
+            return 2;
+        }
+
+        var count = (long)double.Parse(args[2], CultureInfo.InvariantCulture);
+        _ = PointsScene.TimeBeginPeriod(1);
+        try
+        {
+            return args[0] switch
+            {
+                "still" => Still(args[1], count, long.Parse(args[3], CultureInfo.InvariantCulture), args.Length > 4 ? args[4] : null),
+                "pan" or "sway" when args.Length >= 5 => Moving(
+                    args[0] == "pan",
+                    args[1],
+                    count,
+                    int.Parse(args[3], CultureInfo.InvariantCulture),
+                    double.Parse(args[4], CultureInfo.InvariantCulture),
+                    args.Length > 5 ? args[5] : null
+                ),
+                _ => Fail(Usage),
+            };
+        }
+        finally
+        {
+            _ = PointsScene.TimeEndPeriod(1);
+        }
+    }
+
+    private static int Fail(string usage)
+    {
+        Console.Error.WriteLine(usage);
+        return 2;
+    }
+
+    private static (Column<float> X, Column<float> Y, PlotSpec Plot) Data(string directory, long count)
+    {
+        _ = Directory.CreateDirectory(directory);
+        var made = Stopwatch.StartNew();
+        var (xPath, yPath, written) = DensityScene.Ensure(directory, count, "uniform");
+        Console.WriteLine(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"files: {xPath} and {yPath}, seed {DensityScene.Seed}, {(written ? $"written now in {made.Elapsed.TotalSeconds:F1} s" : "kept")}"
+            )
+        );
+        var x = Column.MapFile<float>(xPath);
+        var y = Column.MapFile<float>(yPath);
+        var table = DataTable.Create().Add("x", x).Add("y", y).Build();
+        var plot = Plot.Create(table)
+            .Point(table.Col<float>("x"), table.Col<float>("y"), p => p.Draw(PointDraw.Points).Size(1).Opacity(0.6))
+            .ScaleX(Scale.Linear().WithDomain(0, PointFiles.Side))
+            .ScaleY(Scale.Linear().WithDomain(0, PointFiles.Side))
+            .Build();
+        return (x, y, plot);
+    }
+
+    private static PanelView2D View(double offset) =>
+        new(ViewRange.FromValues(offset, offset + PointFiles.Side), ViewRange.FromValues(0, PointFiles.Side));
+
+    /// <summary>The thinned frames recorded and not drawn, and the hit tests (design §9 "`Points` の割合 f", §6.3).</summary>
+    private static int Still(string directory, long count, long budgetMiB, string? frameFile)
+    {
+        var (x, y, plot) = Data(directory, count);
+        using var xs = x;
+        using var ys = y;
+        var cache = new ResidencyCache(budgetMiB << 20);
+        using var inner = D3D11Backend.Create();
+        var backend = new CacheBackend(inner, cache);
+        var pool = new PlotWorkerPool(Math.Max(1, Environment.ProcessorCount - 1));
+        try
+        {
+            using var engine = new PlotEngine(backend, 1920, 1080, 1, pool);
+            engine.SetPlot(plot);
+            var nudge = PointFiles.Side * 1e-6;
+            if (!Settle(engine, cache, "still"))
+            {
+                return 1;
+            }
+
+            var load = MachineLoad.Now();
+            var (cpu, record, decide, share, fraction) = (
+                new List<double>(),
+                new List<double>(),
+                new List<double>(),
+                new List<double>(),
+                new List<double>()
+            );
+            var (allocated, rows) = (0L, new List<string>(Measured));
+            for (var f = 0; f < Warmup + Measured; f++)
+            {
+                var (time, bytes) = Frame(engine, View(f % 2 == 0 ? nudge : 0), pace: false);
+                if (f < Warmup)
+                {
+                    continue;
+                }
+
+                var plan = engine.Plan!;
+                var (recordMs, decideMs, shareMs, fractionMs) = (
+                    Ms(plan.RecordTicks),
+                    Ms(plan.Budget.DecideTicks),
+                    Ms(plan.Budget.ShareTicks),
+                    Ms(plan.FractionTicks)
+                );
+                rows.Add(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{f - Warmup},{time:F4},{recordMs:F4},{decideMs:F5},{shareMs:F5},{fractionMs:F5},{bytes}"
+                    )
+                );
+                cpu.Add(time);
+                record.Add(recordMs);
+                decide.Add(decideMs);
+                share.Add(shareMs);
+                fraction.Add(fractionMs);
+                allocated += bytes;
+            }
+
+            var (others, own) = MachineLoad.CoresSince(load);
+            if (frameFile is not null)
+            {
+                File.WriteAllLines(frameFile, ["frame,cpu_ms,record_ms,decide_ms,share_ms,fraction_ms,bytes", .. rows]);
+            }
+
+            var layer = (IndexedPointPlan)engine.Plan!.Layers[0];
+            var budget = engine.Plan.Budget;
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"still frames: count={count} budget={cache.Budget} needed={layer.Switch.Needed} share={budget.LastShare:F4} step={layer.DrawnStep} fraction={engine.PointFraction} pages={cache.Points.PagesInUse} held={cache.Points.BytesInUse} ({cache.Points.BytesInUse / (double)cache.Budget:P1} of the room); cpu {Stats(cpu)} ms; record {Stats(record)} ms; decide {Stats(decide, "F4")} ms; share {Stats(share, "F5")} ms; fraction {Stats(fraction, "F5")} ms; allocated {allocated} bytes; other processes' cores {others:F2}, this process's {own:F2}"
+                )
+            );
+            HitTests(engine, layer);
+            return 0;
+        }
+        finally
+        {
+            pool.Dispose();
+        }
+    }
+
+    /// <summary>Times one hit test a place in both modes at seeded places of the whole view, twice; prints the second round.</summary>
+    private static void HitTests(PlotEngine engine, IndexedPointPlan layer)
+    {
+        var random = new Random(674);
+        var cursors = new Vector2[Places];
+        for (var i = 0; i < cursors.Length; i++)
+        {
+            var (px, py) = (random.NextDouble() * PointFiles.Side, random.NextDouble() * PointFiles.Side);
+            cursors[i] = engine.ViewToPixel(Panel, ViewRange.FromValues(px, px), ViewRange.FromValues(py, py));
+        }
+
+        var hits = new SeriesHit[4];
+        var radius = 8 * engine.Scale;
+        var (inX, inXY) = (new double[Places], new double[Places]);
+        var (foundX, foundXY) = (0, 0);
+        var load = MachineLoad.Now();
+        for (var round = 0; round < 2; round++)
+        {
+            (foundX, foundXY) = (0, 0);
+            for (var i = 0; i < Places; i++)
+            {
+                var start = Stopwatch.GetTimestamp();
+                foundX += engine.HitTest(cursors[i], radius, HitMode.X, hits);
+                var middle = Stopwatch.GetTimestamp();
+                foundXY += engine.HitTest(cursors[i], radius, HitMode.XY, hits);
+                inX[i] = Stopwatch.GetElapsedTime(start, middle).TotalMilliseconds * 1000;
+                inXY[i] = Stopwatch.GetElapsedTime(middle).TotalMilliseconds * 1000;
+            }
+        }
+
+        var (others, _) = MachineLoad.CoresSince(load);
+        Console.WriteLine(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"hit tests: step={layer.DrawnStep} places={Places} radius={radius} px; X p50={PointsScene.Percentile(inX, 0.5):F1} p99={PointsScene.Percentile(inX, 0.99):F1} max={inX.Max():F1} us, found {foundX}; XY p50={PointsScene.Percentile(inXY, 0.5):F1} p99={PointsScene.Percentile(inXY, 0.99):F1} max={inXY.Max():F1} us, found {foundXY}; other processes' cores {others:F2}"
+            )
+        );
+    }
+
+    /// <summary>
+    /// The pan off the data and back (Issue #567's "edge" script), drawn on the hardware, or the sway that crosses the edge
+    /// of a step every frame, recorded and not drawn: the bytes staged, the pages put again, and the frames provisional.
+    /// </summary>
+    private static int Moving(bool pan, string directory, long count, int perHalving, double band, string? frameFile)
+    {
+        var (x, y, plot) = Data(directory, count);
+        using var xs = x;
+        using var ys = y;
+        using var inner = D3D11Backend.Create();
+        inner.Images.StepsPerHalving = perHalving;
+        inner.Images.StepBand = band;
+        var backend = new PointsScene.CountingBackend(inner) { Skips = !pan };
+        var cache = inner.Images;
+        var pool = new PlotWorkerPool(Math.Max(1, Environment.ProcessorCount - 1));
+        try
+        {
+            _ = DensityScene.Warm(inner);
+            using var engine = new PlotEngine(backend, 1920, 1080, 1, pool);
+            engine.SetPlot(plot);
+            if (!Settle(engine, cache, pan ? "pan" : "sway"))
+            {
+                return 1;
+            }
+
+            var layer = (IndexedPointPlan)engine.Plan!.Layers[0];
+            var settled = (Step: layer.DrawnStep, Held: cache.Points.BytesInUse, Share: engine.Plan.Budget.LastShare, Points: backend.Points);
+
+            // The pan: 45 frames off the data by 0.6 of the side (2/5 of the view keeps data), 105 still, 45 back, 105 still,
+            // twice. The sway: the whole view and one 4 % of the side off it, in turn.
+            var offsets = new double[Measured];
+            for (var f = 0; f < Measured; f++)
+            {
+                var t = f % 300;
+                offsets[f] =
+                    pan
+                        ? PointFiles.Side
+                            * 0.6
+                            * (
+                                t < 45 ? (t + 1) / 45.0
+                                : t < 150 ? 1
+                                : t < 195 ? 1 - ((t - 149) / 45.0)
+                                : 0
+                            )
+                    : f % 2 == 0 ? PointFiles.Side * 0.04
+                    : 0;
+            }
+
+            var (rows, cpu, gpu) = (new List<string>(Measured), new double[Measured], new double[Measured]);
+            var (sent, rebuilt, provisional, steps, held, shares) = (
+                new long[Measured],
+                new int[Measured],
+                new bool[Measured],
+                new int[Measured],
+                new long[Measured],
+                new double[Measured]
+            );
+            Array.Fill(gpu, double.NaN);
+            var (lastTimed, firstFrame) = (-1L, backend.Frames);
+            var before = cache.Points.Rebuilt;
+            var load = MachineLoad.Now();
+            var began = DateTime.Now;
+            for (var f = 0; f < Measured; f++)
+            {
+                var rebuiltBefore = cache.Points.Rebuilt;
+                (cpu[f], _) = Frame(engine, View(offsets[f]), pace: pan);
+                (sent[f], rebuilt[f], provisional[f]) = (cache.BytesThisTick, cache.Points.Rebuilt - rebuiltBefore, engine.IsProvisional);
+                (steps[f], held[f], shares[f]) = (layer.DrawnStep, cache.Points.BytesInUse, engine.Plan.Budget.LastShare);
+                if (!pan)
+                {
+                    _ = cache.Points.AwaitReads();
+                }
+
+                if (backend.LastFrameTime is { } time && time.Frame > lastTimed)
+                {
+                    lastTimed = time.Frame;
+                    var timed = time.Frame - firstFrame;
+                    if (timed >= 0 && timed < Measured)
+                    {
+                        gpu[timed] = time.Duration.TotalMilliseconds;
+                    }
+                }
+
+                rows.Add(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{f},{offsets[f] / PointFiles.Side:F4},{shares[f]:F4},{steps[f]},{cpu[f]:F3},{sent[f]},{rebuilt[f]},{(provisional[f] ? 1 : 0)},{held[f]},{backend.Points}"
+                    )
+                );
+            }
+
+            var ended = DateTime.Now;
+            var (others, own) = MachineLoad.CoresSince(load);
+            if (frameFile is not null)
+            {
+                File.WriteAllLines(frameFile, ["frame,offset,share,step,cpu_ms,sent_bytes,rebuilt,provisional,held_bytes,points", .. rows]);
+            }
+
+            for (var f = 0; f < Measured; f++)
+            {
+                gpu[f] = f + 3 < Measured ? gpu[f] : double.NaN;
+            }
+
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{(pan ? "pan" : "sway")}: count={count} steps_a_halving={perHalving} band={band} ran {began:HH:mm:ss.fff} to {ended:HH:mm:ss.fff}; settled step={settled.Step} share={settled.Share:F4} held={settled.Held} ({settled.Held / (double)cache.Budget:P1} of the budget) points={settled.Points}; pages put again {cache.Points.Rebuilt - before}; bytes staged {sent.Sum()} ({sent.Sum() / 1048576.0:F1} MiB), the most a frame {sent.Max()}; provisional frames {provisional.Count(p => p)}; other processes' cores {others:F2}, this process's {own:F2}"
+                )
+            );
+            if (pan)
+            {
+                // Each move of 45 frames and the 105 still frames after it: the bytes sent, the pages put again, the steps
+                // drawn at its end, and the frames from the move's end to the first frame not provisional.
+                for (var cycle = 0; cycle < Measured / 300; cycle++)
+                {
+                    foreach (var (name, from) in new[] { ("out", 0), ("back", 150) })
+                    {
+                        var start = (cycle * 300) + from;
+                        var (first, last) = (start, start + 150);
+                        var moveEnd = start + 44;
+                        var clear = -1;
+                        for (var f = moveEnd; f < last; f++)
+                        {
+                            if (!provisional[f])
+                            {
+                                clear = f - moveEnd;
+                                break;
+                            }
+                        }
+
+                        var still = Enumerable.Range(start + 75, 75).Select(f => gpu[f]).Where(double.IsFinite).ToArray();
+                        var moving = Enumerable.Range(start, 45).Select(f => cpu[f]).ToArray();
+                        var stillCpu = Enumerable.Range(start + 45, 105).Select(f => cpu[f]).ToArray();
+                        Console.WriteLine(
+                            string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"pan {name} {cycle + 1}: sent {sent.AsSpan(first, last - first).ToArray().Sum() / 1048576.0:F1} MiB, put again {rebuilt.AsSpan(first, last - first).ToArray().Sum()} pages, provisional {provisional.AsSpan(first, last - first).ToArray().Count(p => p)} frames, clear {clear} frames after the move; steps {string.Join('/', steps.AsSpan(first, last - first).ToArray().Distinct())}; share at the end {shares[last - 1]:F4}, held at the end {held[last - 1]} bytes; cpu moving p50={PointsScene.Percentile(moving, 0.5):F2} p95={PointsScene.Percentile(moving, 0.95):F2} ms, still p50={PointsScene.Percentile(stillCpu, 0.5):F2} p95={PointsScene.Percentile(stillCpu, 0.95):F2} ms; gpu still p50={PointsScene.Percentile(still, 0.5):F2} p95={PointsScene.Percentile(still, 0.95):F2} ms"
+                            )
+                        );
+                    }
+                }
+            }
+
+            return 0;
+        }
+        finally
+        {
+            pool.Dispose();
+        }
+    }
+
+    /// <summary>Draws until the index is complete, a frame is not provisional, and the pages stay the same for 60 frames.</summary>
+    private static bool Settle(PlotEngine engine, ResidencyCache cache, string scene)
+    {
+        var shown = Stopwatch.StartNew();
+        var (steady, last, frames) = (0, -1L, 0);
+        while (steady < 60)
+        {
+            if (shown.Elapsed > Deadline)
+            {
+                Console.Error.WriteLine($"{scene}: the pages did not settle before the deadline");
+                return false;
+            }
+
+            _ = Frame(engine, null, pace: true);
+            _ = cache.Points.AwaitReads();
+            frames++;
+            var full = engine.Plan?.Layers is [IndexedPointPlan { SpatialIndex.IsComplete: true }, ..];
+            steady = full && !engine.IsProvisional && cache.Points.BytesInUse == last ? steady + 1 : 0;
+            last = cache.Points.BytesInUse;
+        }
+
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"settled: {shown.Elapsed.TotalSeconds:F1} s, {frames} frames"));
+        return true;
+    }
+
+    private static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+
+    private static string Stats(List<double> values, string format = "F3")
+    {
+        var array = values.ToArray();
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"p50={PointsScene.Percentile(array, 0.5).ToString(format, CultureInfo.InvariantCulture)} p95={PointsScene.Percentile(array, 0.95).ToString(format, CultureInfo.InvariantCulture)} max={array.Max().ToString(format, CultureInfo.InvariantCulture)}"
+        );
+    }
+
+    /// <summary>Draws one frame, at a view if one is given, paced to the period when asked; returns its CPU time in ms and its bytes.</summary>
+    private static (double Cpu, long Bytes) Frame(PlotEngine engine, PanelView2D? view, bool pace)
+    {
+        var start = Stopwatch.GetTimestamp();
+        if (view is { } next)
+        {
+            engine.Views.SetView(Panel, next);
+        }
+
+        var bytes = GC.GetAllocatedBytesForCurrentThread();
+        engine.RenderFrame();
+        bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+        var cpu = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        var left = Period - Stopwatch.GetElapsedTime(start);
+        if (pace && left > TimeSpan.Zero)
+        {
+            Thread.Sleep(left);
+        }
+
+        return (cpu, bytes);
+    }
+
+    /// <summary>
+    /// A backend of a residency cache of the scene's own budget over the hardware's text: it records and never draws, and
+    /// counts every frame's uploads as sent, so that a frame's CPU time is what the engine does before it draws.
+    /// </summary>
+    private sealed class CacheBackend(D3D11Backend inner, ResidencyCache cache) : IGpuBackend
+    {
+        public bool IsWarp => inner.IsWarp;
+
+        public long DeviceGeneration => inner.DeviceGeneration;
+
+        public GpuFrameTime? LastFrameTime => null;
+
+        public TextEngine Text => inner.Text;
+
+        public ResidencyCache Images => cache;
+
+        public IRenderTarget CreateRenderTarget(in RenderTargetDescription description) => inner.CreateRenderTarget(description);
+
+        public FrameScope BeginFrame() => new(this, 0);
+
+        public void Draw(IRenderTarget target, RenderList list) => cache.Sent();
+
+        public void Copy(IRenderTarget source, IRenderTarget destination) { }
+
+        public void EndFrame(long token) { }
+
+        public void Dispose() { }
+    }
+}

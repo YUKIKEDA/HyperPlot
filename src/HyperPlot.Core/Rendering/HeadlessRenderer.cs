@@ -72,6 +72,16 @@ public sealed class HeadlessRenderer : IDisposable
         }
     } = 1;
 
+    /// <summary>
+    /// Gets the least share of the points the last <see cref="Render(PlotSpec)"/> or <see cref="Render(FigureSpec)"/> drew of
+    /// a <see cref="PointDraw.Points"/> layer (design §5.5.2 "`Points` と予算"): 1 when every such layer of every plot drew all
+    /// its points in view; below 1 when the layers' points in view needed more than the GPU budget, and each drew the same
+    /// first share of every block in view (1/2, 1/4, ..., 1/512); 0 when the budget left no room for a point. The image does
+    /// not say so: an application that wants to tell the user reads it. 1 before the first render; a render that throws
+    /// leaves it.
+    /// </summary>
+    public double PointFraction { get; private set; } = 1;
+
     /// <summary>Gets the render target the renderer draws to: <see cref="Interaction.PlotEngine.Target"/>.</summary>
     internal IRenderTarget Target => _target;
 
@@ -172,6 +182,7 @@ public sealed class HeadlessRenderer : IDisposable
                 _backend.Draw(_target, list);
             }
 
+            PointFraction = _plan.PointFraction;
             if (overlay is { Commands.Length: > 0 })
             {
                 _backend.Draw(_target, overlay);
@@ -384,6 +395,7 @@ public sealed class HeadlessRenderer : IDisposable
                 DrawFigure(figure);
             }
 
+            PointFraction = DrawnFraction(_figure);
             if (overlay is { Commands.Length: > 0 })
             {
                 _backend.Draw(_target, overlay);
@@ -404,6 +416,18 @@ public sealed class HeadlessRenderer : IDisposable
         }
 
         return count;
+    }
+
+    // The least share of the figure's plots drawn: a cell under a pixel draws no plot.
+    private static double DrawnFraction(FigurePlan figure)
+    {
+        var (plans, least) = (figure.Plans, 1.0);
+        for (var i = 0; i < figure.Drawn; i++)
+        {
+            least = Math.Min(least, plans[i].PointFraction);
+        }
+
+        return least;
     }
 
     private void DrawFigure(FigureSpec figure)

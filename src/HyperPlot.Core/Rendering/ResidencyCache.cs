@@ -99,6 +99,28 @@ public sealed class ResidencyCache
     /// <summary>Gets the bytes the tiles and the pages of points take at most together: <see cref="DefaultBudget"/>, or less for a test.</summary>
     internal long Budget { get; }
 
+    /// <summary>
+    /// Gets or sets the steps of a <see cref="PointDraw.Points"/> layer over the budget between a share and its half (design
+    /// §5.5.2 "`Points` と予算" "段"): 1, the ratio 2 of the design; 2 for the ratio √2 the design's record compares it with.
+    /// Set before the cache's first frame. Measurements only.
+    /// </summary>
+    internal int StepsPerHalving
+    {
+        get;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            field = value;
+        }
+    } = 1;
+
+    /// <summary>
+    /// Gets or sets the share of f whose step a <see cref="PointDraw.Points"/> layer over the budget goes up to (design
+    /// §5.5.2 "段の帯と、f が飛ぶ所"): 0.8, the band of the design; 1 for no band, which the design's record compares it with.
+    /// Measurements only.
+    /// </summary>
+    internal double StepBand { get; set; } = DensitySwitch.Back;
+
     /// <summary>Gets the pages of points (row R3a), which share the budget, its least-recently-used order, and a frame's upload with the tiles.</summary>
     internal PointPages Points { get; }
 
@@ -661,8 +683,9 @@ public sealed class ResidencyCache
 
     /// <summary>
     /// A plan that draws with the cache (design §5.5.2 "キャッシュを分け合う計画"): a plot's plan alone or a figure's. The
-    /// cache keeps the frame it last joined, and the plan the bytes its last choice drew as raw points, which the choices of
-    /// the other plans count while that frame is the current one or the one before.
+    /// cache keeps the frame it last joined, and the plan the bytes its last choice drew as raw points, its Auto layers' and
+    /// its <see cref="PointDraw.Points"/> layers' apart, which the choices of the other plans count while that frame is the
+    /// current one or the one before.
     /// </summary>
     /// <param name="number">The number of the registration, from 1 (<see cref="Register"/>).</param>
     internal sealed class SharingPlan(long number)
@@ -678,11 +701,18 @@ public sealed class ResidencyCache
         public long Frame { get; set; }
 
         /// <summary>
-        /// Gets or sets the bytes the plan's last choice drew as raw points (design §5.5.2 "ほかの計画の最後の値"): its
-        /// <see cref="PointDraw.Points"/> layers and its Auto layers on raw points. A frame's choice writes it; a Render that throws
-        /// before its choice leaves the last one's.
+        /// Gets or sets the bytes the plan's last choice drew as raw points of its Auto layers (design §5.5.2 "ほかの計画の最後
+        /// の値"), which the share of the <see cref="PointDraw.Points"/> layers of every plan leaves out of the budget. A
+        /// frame's choice writes it; a Render that throws before its choice leaves the last one's.
         /// </summary>
-        public long Raw { get; set; }
+        public long Auto { get; set; }
+
+        /// <summary>
+        /// Gets or sets the bytes the plan's <see cref="PointDraw.Points"/> layers need at its last choice, before any is
+        /// thinned (design §5.5.2 "キャッシュを分け合う計画" "替える層"), which the share of every plan's Points layers divides
+        /// the room by. Written as <see cref="Auto"/> is.
+        /// </summary>
+        public long Points { get; set; }
     }
 
     /// <summary>The slots of one format: a slot holds a raster tile or, in the <see cref="Format.Float"/> pool, a density tile.</summary>

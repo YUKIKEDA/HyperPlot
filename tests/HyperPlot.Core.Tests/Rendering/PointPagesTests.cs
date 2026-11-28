@@ -788,9 +788,9 @@ public sealed class PointPagesTests
     }
 
     /// <summary>
-    /// A headless render whose view needs more pages than the budget holds sends the pages that fit and returns (design
-    /// §5.5.2 "ヘッドレス"): a page read that would need a page the frame already used is refused, and the wait then says
-    /// that another round sends nothing.
+    /// A headless render whose view needs more pages than the budget holds sends every page at the step of its share and
+    /// returns (design §5.5.2 "ヘッドレス", "`Points` と予算"): the wait goes on until the view's pages are on the GPU at the
+    /// step.
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -801,11 +801,11 @@ public sealed class PointPagesTests
     /// - Render on another thread, for 30 s at most.
     ///
     /// Expected:
-    /// - The render returns with no exception. 16 pages are on the GPU, within the budget, and the last list draws 23 runs,
-    ///   16 of them from pages on the GPU.
+    /// - The render returns with no exception. The 23 pages are on the GPU at step 1 (the share is 16/23), in 11.5 pages'
+    ///   bytes, and the last list draws 23 runs, every one from a page on the GPU.
     /// </remarks>
     [Fact]
-    public void HeadlessRender_OverTheBudget_SendsThePagesThatFitAndReturns()
+    public void HeadlessRender_OverTheBudget_SendsEveryPageAtTheStepAndReturns()
     {
         const int Pages = 23;
         const int Count = Pages * PointPages.PagePoints;
@@ -843,11 +843,10 @@ public sealed class PointPagesTests
         render.Start();
         Assert.True(render.Join(Watchdog), "The headless render over the budget did not return in 30 s.");
         Assert.Null(error);
-        Assert.Equal(16, pages);
-        Assert.InRange(bytes, 0, cache.Budget);
+        Assert.Equal((Pages, Pages * PointPages.PagePoints / 2 * (long)PointPages.PointBytes), (pages, bytes));
         var runs = backend.LastList!.ResidentRuns.ToArray();
         Assert.Equal(Pages, runs.Length);
-        Assert.Equal(16, runs.Count(run => run.Slot >= 0));
+        Assert.All(runs, run => Assert.True(run.Slot >= 0));
     }
 
     /// <summary>

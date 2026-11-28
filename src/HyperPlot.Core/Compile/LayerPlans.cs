@@ -1130,6 +1130,13 @@ internal abstract class LayerPlan
     /// </summary>
     public virtual bool RecordedProvisional => false;
 
+    /// <summary>
+    /// Gets the least share of the points of a block the last recording drew (design §5.5.2 "`Points` と予算"): below 1 for a
+    /// <see cref="PointDraw.Points"/> layer over the budget, 0 when it drew none for a share under the least step, and 1 for
+    /// every other layer.
+    /// </summary>
+    public virtual double DrawnFraction => 1;
+
     /// <summary>Starts a learning of both domains, before the layer adds its ranges on each axis.</summary>
     public virtual void BeginLearning() { }
 

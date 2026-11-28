@@ -45,6 +45,16 @@
 #           layers of 1e6 points over a facet of 6 panels, drawn with Auto; rounds -FirstRound to -Rounds, in turn
 #   pairtime (Issue #650) the uniform pair with a DensityThreshold of 2e7, so that the counts' sum (1.6e7) stays under it and
 #           the times' sum alone decides, against -Baseline in the same order
+#   share   (Issue #674) 4.4e7 uniform points drawn as points at the whole view, past the budget (the share 0.508): the
+#           frames recorded and not drawn, against -Baseline (an executable of main, which draws the pages that fit),
+#           alternated head, main, main, head, head, main; then the stages of the thinned frame and the hit tests at seeded
+#           places, on a cache of 256 MiB (thinned to 1/2) and of 1 GiB (every point), alternated
+#   ratio   (Issue #674) the same points drawn on the hardware and panned off the data and back (Issue #567's "edge"
+#           script), at the steps of the ratio 2 and of the ratio √2, alternated: the bytes sent, the pages put again, and
+#           the frames until the provisional mark goes
+#   sway    (Issue #674) 4.5e7 points (the share 0.497 at the whole view), recorded and not drawn, the view moved every frame
+#           by 4 % of the side so that the share crosses 1/2: the pages put again with the band of 0.8 and without one
+#   The data files of share, ratio, and sway go under .dev/r3b2p6-data and are deleted at the end.
 # Usage, from PowerShell 7: pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b2-overlap-budget.ps1 <output file> [sets]
 # The machine log and the GPU clock log go next to the output file (<output>.machine.log, <output>.clocks.csv), and so
 # does a file of one row a frame for each run (<output>.<run>.csv). The published build goes under .dev/ and is deleted at
@@ -148,7 +158,7 @@ function Get-Arguments([string] $distribution, [int] $categories, [string] $view
     @('10000000', '6', '0.6', $distribution, '600', "$categories", $view, $channel, 'Circle', $form, $frames)
 }
 
-Set-Content -Path $Out -Value "# r3b2 run (Issues #577, #600, #603, #624, #627, #563, and #650), $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), commit $(git -C $repo rev-parse --short HEAD), sets $($Sets -join ' ')" -Encoding utf8
+Set-Content -Path $Out -Value "# r3b2 run (Issues #577, #600, #603, #624, #627, #563, #650, and #674), $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), commit $(git -C $repo rev-parse --short HEAD), sets $($Sets -join ' ')" -Encoding utf8
 $watcher = $null
 $clocks = $null
 try {
@@ -314,6 +324,50 @@ try {
         finally {
             Remove-Item -LiteralPath $data5 -Recurse -Force
         }
+    }
+
+    # Issue #674: the data files of the share, ratio, and sway sets, deleted at the end.
+    $data6 = Join-Path $dev 'r3b2p6-data'
+    if ($Sets -contains 'share') {
+        if (-not (Test-Path $Baseline)) {
+            throw "the share set needs -Baseline, an executable of main"
+        }
+
+        New-Item -ItemType Directory -Force -Path $data6 | Out-Null
+        $round = 0
+        foreach ($side in @('head', 'main', 'main', 'head', 'head', 'main')) {
+            $round++
+            $program = if ($side -eq 'head') { $exe } else { $Baseline }
+            Invoke-Scene "share full 4.4e7 $side, run $round" @('full', $data6, '4.4e7', "$Out.share-full-$side-r$round.csv") $program 'budget'
+        }
+
+        $round = 0
+        foreach ($budget in @('256', '1024', '1024', '256', '256', '1024')) {
+            $round++
+            Invoke-Scene "share still 4.4e7 budget $budget MiB, run $round" @('still', $data6, '4.4e7', $budget, "$Out.share-still-$budget-r$round.csv") $exe 'share'
+        }
+    }
+
+    if ($Sets -contains 'ratio') {
+        New-Item -ItemType Directory -Force -Path $data6 | Out-Null
+        $round = 0
+        foreach ($perHalving in @('1', '2', '2', '1', '1', '2')) {
+            $round++
+            Invoke-Scene "ratio pan 4.4e7 steps a halving $perHalving, run $round" @('pan', $data6, '4.4e7', $perHalving, '0.8', "$Out.ratio-$perHalving-r$round.csv") $exe 'share'
+        }
+    }
+
+    if ($Sets -contains 'sway') {
+        New-Item -ItemType Directory -Force -Path $data6 | Out-Null
+        $round = 0
+        foreach ($band in @('0.8', '1', '1', '0.8', '0.8', '1')) {
+            $round++
+            Invoke-Scene "sway 4.5e7 band $band, run $round" @('sway', $data6, '4.5e7', '1', $band, "$Out.sway-$band-r$round.csv") $exe 'share'
+        }
+    }
+
+    if (Test-Path $data6) {
+        Remove-Item -LiteralPath $data6 -Recurse -Force
     }
 
     if ($Sets -contains 'two') {

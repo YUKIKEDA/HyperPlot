@@ -129,6 +129,13 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
         set => SetGpuTimeScale(value);
     }
 
+    /// <summary>
+    /// Gets the least share of the points the last frame drew of a <see cref="PointDraw.Points"/> layer (design §5.5.2
+    /// "`Points` と予算", §7.2): the engine's <see cref="PlotEngine.PointFraction"/>, 1 when every such layer drew all its
+    /// points in view, below 1 when they were thinned to fit the GPU budget. The picture does not say so.
+    /// </summary>
+    public double PointFraction => Engine.PointFraction;
+
     /// <summary>Gets the backend the view draws with.</summary>
     internal D3D11Backend Backend => _backend;
 

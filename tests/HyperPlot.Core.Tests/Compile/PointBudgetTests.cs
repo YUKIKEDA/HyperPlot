@@ -378,8 +378,9 @@ public sealed class PointBudgetTests : IDisposable
     }
 
     /// <summary>
-    /// The frames of an engine over the budget allocate nothing once warm (design §5.5.2 "確保", the Acceptance of Issue
-    /// #627): the budget's choice over the layers, the full frames' requests, and the frames that switch.
+    /// The frames of an engine over the budget allocate nothing once warm (design §5.5.2 "確保", the Acceptance of Issues
+    /// #627 and #674): the budget's choice over the layers and the share of the Points layer, the requests of pages at a
+    /// step, and the frames that switch.
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -388,16 +389,16 @@ public sealed class PointBudgetTests : IDisposable
     ///   have the same ticks.
     ///
     /// Steps:
-    /// - Draw until every layer's index has ended and is scanned on its full snapshot, and the pages the budget holds are
-    ///   there (the frame stays provisional: the Points layer never fits). The
+    /// - Draw until every layer's index has ended and is scanned on its full snapshot, and a frame is not provisional. The
     ///   measured run: 20 frames, the two views in turn, each followed by the wait for the reads. Warm up twice, collect,
     ///   and count one run.
     ///
     /// Expected:
-    /// - 0 bytes. Both Auto layers draw densities, and the counted frames were full: they searched for no page.
+    /// - 0 bytes. Both Auto layers draw densities, the Points layer draws step 1 (its share is 7/9), and the counted frames
+    ///   searched for no page and put none again: every page is on the GPU at the step.
     /// </remarks>
     [Fact]
-    public void FullFrames_AllocateNothing()
+    public void OverTheBudgetFrames_AllocateNothing()
     {
         var table = Table(9, 3, 2);
         var backend = new NullBackend { Images = new ResidencyCache(7 * Page) };
@@ -405,8 +406,10 @@ public sealed class PointBudgetTests : IDisposable
         engine.SetPlot(Spec(table, Points(0), Auto(1), Auto(2)));
         var clock = Stopwatch.StartNew();
         bool Full(int layer) =>
-            engine.Plan?.Panels[0].Layers[layer] is IndexedPointPlan { SpatialIndex.IsComplete: true } part && part.ScannedFull(backend.Images.Frame);
-        while (backend.Images.Points.PagesInUse < 7 || !backend.Images.FullThisFrame || !Full(0) || !Full(1) || !Full(2))
+            engine.Plan?.Panels is [{ Layers.Length: 3 } panel, ..]
+            && panel.Layers[layer] is IndexedPointPlan { SpatialIndex.IsComplete: true } part
+            && part.ScannedFull(backend.Images.Frame);
+        while (engine.IsProvisional || !Full(0) || !Full(1) || !Full(2))
         {
             Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), "The pages did not come in 30 s.");
             backend.Images.Sent();
@@ -419,11 +422,12 @@ public sealed class PointBudgetTests : IDisposable
             new(ViewRange.FromValues(-1, 101), ViewRange.FromValues(-1, 101)),
             new(ViewRange.FromValues(-2, 102), ViewRange.FromValues(-2, 102)),
         ];
-        var (searches, full, run) = (0, true, 0);
+        var (searches, run) = (0, 0);
+        var rebuilt = backend.Images.Points.Rebuilt;
         PerformanceAssert.DoesNotAllocate(
             () =>
             {
-                (searches, full) = (0, true);
+                searches = 0;
                 for (var f = 0; f < 20; f++)
                 {
                     engine.Views.SetView(new PanelId(0, 0), views[run++ % 2]);
@@ -431,13 +435,12 @@ public sealed class PointBudgetTests : IDisposable
                     engine.RenderFrame();
                     _ = backend.Images.Points.AwaitReads();
                     searches += backend.Images.Points.SearchesThisFrame;
-                    full &= backend.Images.FullThisFrame;
                 }
             },
             warmUps: 2
         );
         Assert.Equal((true, true), (Layer(engine, 1).DrewDensity, Layer(engine, 2).DrewDensity));
-        Assert.Equal((0, true), (searches, full));
+        Assert.Equal((1, 0, rebuilt), (Layer(engine, 0).DrawnStep, searches, backend.Images.Points.Rebuilt));
     }
 
     /// <summary>
@@ -585,23 +588,24 @@ public sealed class PointBudgetTests : IDisposable
     /// Preconditions:
     /// - One null backend of a budget of 7 pages, whose draws keep each page sent in its slot. Renderer P draws a Points layer
     ///   of 3 pages; renderer Q draws Points layer A of 4 pages and B of 4 pages drawn as a density, then A as a density and
-    ///   B as points.
+    ///   B as points. Renderer R draws a Points layer of 14 pages, first as a density.
     ///
     /// Steps:
     /// - Render P; take the centers its list draws. Render Q's first plot, then its second, whose pages need room. Render
-    ///   P's plot again, unchanged; then once more. Reset the cache as a lost device does, render Q with both layers as
-    ///   points (8 pages, which take all 7 slots), and render P's plot again, twice.
+    ///   P's plot again, unchanged; then once more. Reset the cache as a lost device does, render R's density three times
+    ///   (P is then quiet) and its points twice (14 pages at step 1, which take the whole budget), and render P's plot
+    ///   again, twice.
     ///
     /// Expected:
     /// - P's second render records again and draws the same 196,608 centers. Its third does not record, and draws them too.
-    /// - After the reset, P records again; its render joins the frame of Q's last round, whose pages it cannot let go of
+    /// - After the reset, P records again; its render joins the frame of R's last round, whose pages it cannot let go of
     ///   (design §5.5.2 "キャッシュを分け合う計画"), so it draws none of its points. Its next render, in a frame of its own,
-    ///   draws them.
+    ///   draws them: the same 196,608 centers, once R is quiet and P's share is 7/3.
     /// </remarks>
     [Fact]
     public void SharedCache_PlotThatDoesNotChange_DrawsItsOwnPagesAgain()
     {
-        var table = Table(3, 4, 4);
+        var table = Table(3, 4, 4, 14);
         var still = Spec(table, Points(0));
         var gpu = new GpuPages();
         var backend = new NullBackend { Images = new ResidencyCache(7 * Page), Sending = gpu.Send };
@@ -624,12 +628,22 @@ public sealed class PointBudgetTests : IDisposable
         Assert.Equal(drawn, gpu.Centers(p.Plan.List));
         Assert.Equal(recordings, p.Plan.Recordings);
 
-        // A lost device forgets every page, and Q's 8 pages take all 7 slots again. P's render joins the frame of Q's last
-        // round, whose pages are not let go of for another plan of it (design §5.5.2 "tick の数え方", "今のフレームで使ったも
-        // の"): P records and draws none of its pages. Its next render moves the frame on, and draws them.
+        // A lost device forgets every page. Renderer R renders a plot of no page three times, so that P is quiet, and then
+        // its layer of 14 pages twice, whose share is 7/14: its pages of step 1 take the whole budget, and its second render
+        // keeps its list in a frame of its own, which sends nothing. P's render joins that frame, whose pages are not let go
+        // of for another plan of it (design §5.5.2 "tick の数え方", "今のフレームで使ったもの"): P records and draws none of
+        // its pages. Its next render moves the frame on, and draws them: at its share of 7/17 (1/4) first, and at every
+        // point once R is quiet (7/3), past the band.
         backend.Images.Reset();
-        q.Render(Spec(table, Points(1), Points(2)));
-        Assert.Equal(7, backend.Images.Points.PagesInUse);
+        using var r = new HeadlessRenderer(backend, 640, 360, _pool);
+        for (var round = 0; round < 3; round++)
+        {
+            r.Render(Spec(table, Hidden(3)));
+        }
+
+        r.Render(Spec(table, Points(3)));
+        Assert.Equal((14, 7 * Page), (backend.Images.Points.PagesInUse, backend.Images.BytesInUse));
+        r.Render(Spec(table, Points(3)));
         p.Render(still);
         Assert.True(p.Plan.Recordings > recordings);
         Assert.All(gpu.Centers(p.Plan.List), center => Assert.True(float.IsNaN(center.X)));
@@ -646,11 +660,13 @@ public sealed class PointBudgetTests : IDisposable
     /// Preconditions:
     /// - One null backend of a budget of 64 faces and 4 pages, whose draws keep each face and page sent in its slot and then
     ///   count the uploads as sent. Renderer P draws a float raster of 1,024 × 1,024 over [0, 100]²; renderer Q draws a
-    ///   Points layer of 25 pages, which needs room P's tiles hold, then that layer as a density with a raster of 5,000
-    ///   everywhere over [0, 100]², whose tiles take free slots.
+    ///   layer of 48 pages as a density three times, so that P is quiet and its tiles leave Q's share, then as Points: its
+    ///   pages of step 1 (its share is 0.52 to 0.54) need 24 pages' bytes, more than P's 5 tiles leave, and P's are the ones
+    ///   used longest ago. Then Q draws that layer as a density with a raster of 5,000 everywhere over [0, 100]², whose
+    ///   tiles take free slots.
     ///
     /// Steps:
-    /// - Render P; take the faces its list draws. Render Q's first plot and its second. Render P's plot again, unchanged.
+    /// - Render P; take the faces its list draws. Render Q's density three times, its points, and its second plot. Render P's plot again, unchanged.
     ///   Then reset the cache as a lost device does, render Q's second plot again, which takes the slots from the first, and
     ///   render P's plot again.
     ///
@@ -660,7 +676,7 @@ public sealed class PointBudgetTests : IDisposable
     [Fact]
     public void SharedCache_PlotThatDoesNotChange_DrawsItsOwnTilesAgain()
     {
-        var table = Table(25);
+        var table = Table(48);
         var values = new float[1024 * 1024];
         for (var i = 0; i < values.Length; i++)
         {
@@ -684,6 +700,11 @@ public sealed class PointBudgetTests : IDisposable
         var drawn = gpu.Faces(p.Plan!.List);
         Assert.NotEmpty(drawn);
         Assert.DoesNotContain(drawn, face => face is null);
+
+        for (var round = 0; round < 3; round++)
+        {
+            q.Render(Spec(table, Hidden(0)));
+        }
 
         q.Render(Spec(table, Points(0)));
         q.Render(Spec(table, Hidden(0), other));

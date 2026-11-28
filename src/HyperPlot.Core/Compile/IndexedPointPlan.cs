@@ -172,6 +172,9 @@ internal sealed class IndexedPointPlan : LayerPlan
     // The bytes of the pages that hold a block in view, whole (design §5.5.2 "予算"): what drawing the part as raw points needs.
     private long _needed;
 
+    // The step the last recording drew raw points at (design §5.5.2 "`Points` と予算"): 0 for every point and for a density.
+    private int _drawnStep;
+
     // The cells' records of this frame's view (design §5.5.2 "セルの表"), written by the same walk that finds the visible
     // cells, and copied into the list when the part records raw points.
     private ResidentCellRecord[] _records = new ResidentCellRecord[64];
@@ -258,6 +261,21 @@ internal sealed class IndexedPointPlan : LayerPlan
 
     /// <inheritdoc />
     public override bool RecordedProvisional => _missing || (_snapshot is null && _coarse is not null);
+
+    /// <summary>
+    /// Gets the share of each block's points the last recording drew (design §5.5.2 "`Points` と予算"): its step's, below 1
+    /// for a <see cref="PointDraw.Points"/> layer over the budget, 0 when its step is past the least; 1 for a density.
+    /// </summary>
+    public override double DrawnFraction =>
+        _drawnStep == 0 ? 1
+        : _drawnStep > PointPages.LeastStep(StepsPerHalving) ? 0
+        : PointPages.Fraction(_drawnStep, StepsPerHalving);
+
+    /// <summary>Gets the step the last recording drew raw points at: 0 for every point. Tests only.</summary>
+    internal int DrawnStep => _drawnStep;
+
+    // The steps a halving of the cache the part last recorded with.
+    private int StepsPerHalving => _cache?.StepsPerHalving ?? 1;
 
     public override void AddRanges(RangeSink sink, bool ofX, DataTable data)
     {
@@ -362,6 +380,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         // The layer's drawing, chosen once a frame for all its parts from their scans; a part on its coarse snapshot draws a
         // density anyway.
         _panel.Prepare(context, _switch.Choose(context, point));
+        _drawnStep = 0;
         if (_drawsDensity)
         {
             RecordDensity(context, point);
@@ -373,8 +392,13 @@ internal sealed class IndexedPointPlan : LayerPlan
             return;
         }
 
+        // A Points layer over the budget draws the same first share of every block in view (design §5.5.2 "`Points` と予
+        // 算"), and none under the least step.
+        var perHalving = context.Images.StepsPerHalving;
+        var step = StepOf(point);
+        _drawnStep = step;
         var cells = snapshot.ResidentCells;
-        if (cells.IsEmpty)
+        if (cells.IsEmpty || step > PointPages.LeastStep(perHalving))
         {
             return;
         }
@@ -410,7 +434,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         var whole = pages.DrawsWholePages;
 
         // The cells whose points the view draws, found by the scan before the recording, in the copy's order.
-        var (runPage, slot, runFrom, runTo) = (-1L, -1, 0, 0);
+        var run = new PageRun(block, step, perHalving);
         foreach (var c in _visible.AsSpan(0, _visibleCount))
         {
             ref readonly var cell = ref cells[c];
@@ -426,36 +450,32 @@ internal sealed class IndexedPointPlan : LayerPlan
                 var to = whole
                     ? points
                     : (int)Math.Min(points, (Math.Min(end, pageStart + PointPages.PagePoints) - pageStart + block - 1) / block * block);
-                if (page == runPage && from <= runTo)
+                if (page == run.Page && from <= run.To)
                 {
-                    runTo = Math.Max(runTo, to);
+                    run.To = Math.Max(run.To, to);
                     continue;
                 }
 
-                DrawRun(list, style, slot, runFrom, runTo);
-                if (page != runPage)
+                run.Draw(list, style);
+                if (page != run.Page)
                 {
-                    slot = pages.Request(snapshot, (int)page, block);
-                    _missing |= slot < 0;
+                    // A page held at a step of fewer points than the layer's draws what it holds, and the frame is
+                    // provisional until it is put again (design §5.5.2 "暫定の印"); one of more draws the layer's step.
+                    run.Slot = pages.Request(snapshot, (int)page, block, step);
+                    run.Held = run.Slot >= 0 ? pages.StepOf(run.Slot) : step;
+                    run.Points = points;
+                    _missing |= run.Slot < 0 || run.Held > step;
                 }
 
-                (runPage, runFrom, runTo) = (page, from, to);
+                (run.Page, run.From, run.To) = (page, from, to);
             }
         }
 
-        DrawRun(list, style, slot, runFrom, runTo);
-
-        // A run of blocks that follow one another in a page, in one call. A page that is not on the GPU yet is recorded
-        // too, with no slot, and draws nothing: the list and the backend's steps grow to what the view asks for in its
-        // first frame, not later as its pages arrive.
-        static void DrawRun(RenderList list, in ResidentMarkerRun style, int slot, int from, int to)
-        {
-            if (to > from)
-            {
-                list.DrawResidentMarkers(style with { Slot = slot, First = from, Count = to - from });
-            }
-        }
+        run.Draw(list, style);
     }
+
+    /// <summary>Returns the step the layer draws at this frame (design §5.5.2 "`Points` と予算"): its switch's for a <see cref="PointDraw.Points"/> layer, every point otherwise.</summary>
+    private int StepOf(PointLayerSpec point) => point.Draw == PointDraw.Points ? Math.Max(0, _switch.Step) : 0;
 
     /// <summary>
     /// Answers a hit test with what the part draws (design §6.3 "散布の索引の道", row R3c, Issue #471): its raw points by the
@@ -484,12 +504,21 @@ internal sealed class IndexedPointPlan : LayerPlan
             return;
         }
 
+        // A Points layer over the budget answers with the points it draws alone (design §6.3 "間引いている `Points` の層"):
+        // the first of each block's order on the GPU at its step, none past the least step.
+        var perHalving = StepsPerHalving;
+        if (_drawnStep > PointPages.LeastStep(perHalving))
+        {
+            return;
+        }
+
         var transform = CartesianTransform.Create(scan.X, scan.Y);
         var x = new AxisMap(scan.X, transform, ofX: true, snapshot.XRange.Origin);
         var y = new AxisMap(scan.Y, transform, ofX: false, snapshot.YRange.Origin);
         var screen = new DrawnScreen(x, y);
         var scratch = scan.Scratch ??= new SpatialNearestScratch();
-        var found = snapshot.Nearest(ref screen, scan.PanelBox, scan.Along, scan.Across, scan.Radius, _markerRadius, scan.Mode, scratch);
+        var drawn = new DrawnPoints(snapshot.PointCount, PointPages.BlockPoints(_panel.PartCount), _drawnStep, perHalving);
+        var found = snapshot.Nearest(ref screen, scan.PanelBox, scan.Along, scan.Across, scan.Radius, _markerRadius, scan.Mode, scratch, drawn);
         if (!found.Found)
         {
             return;
@@ -845,8 +874,18 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// Returns whether the drawing the frame chose differs from the one the last recording drew. A part with no full snapshot
     /// draws its coarse density when it has one and nothing when it has none, whatever the choice (<see cref="PlanDensity"/>).
     /// </summary>
-    internal override bool DrawingChanged(RecordContext context) =>
-        (_snapshot is null ? _coarse is not null : _switch.Choose(context, (PointLayerSpec)Spec)) != _drawsDensity;
+    internal override bool DrawingChanged(RecordContext context)
+    {
+        if (_snapshot is null)
+        {
+            return (_coarse is not null) != _drawsDensity;
+        }
+
+        // A Points layer over the budget draws again at a new step (design §5.5.2 "`Points` と予算").
+        var point = (PointLayerSpec)Spec;
+        var density = _switch.Choose(context, point);
+        return density != _drawsDensity || (!density && StepOf(point) != _drawnStep);
+    }
 
     /// <summary>
     /// Walks the resident cells once (design §5.5.2 "見えるブロックだけを描く", "密度タイルが付く前", "セルの表"): writes each
@@ -1112,6 +1151,57 @@ internal sealed class IndexedPointPlan : LayerPlan
             snapshot.Release();
             _snapshot = null;
             (_lastX, _lastY, _lastPosition) = (double.NaN, double.NaN, -1);
+        }
+    }
+
+    /// <summary>
+    /// A run of blocks that follow one another in a page, from and to points of the page's whole order, recorded when the
+    /// next range does not touch it (design §5.5.2 "見えるブロックだけを描く", "`Points` と予算" "描く"). A page that is not on
+    /// the GPU yet is recorded too, with no slot, and draws nothing: the list and the backend's steps grow to what the view
+    /// asks for in its first frame, not later as its pages arrive.
+    /// </summary>
+    private struct PageRun(int block, int step, int perHalving)
+    {
+        public long Page = -1;
+        public int Slot = -1;
+        public int Held;
+        public int Points;
+        public int From;
+        public int To;
+
+        /// <summary>
+        /// Records the run: in one call when the page holds the step it draws, the layer's or a shorter one, since the kept
+        /// points of the blocks follow one another in its buffer; block by block when the page holds more points than the
+        /// layer's step draws of each.
+        /// </summary>
+        public readonly void Draw(RenderList list, in ResidentMarkerRun style)
+        {
+            if (To <= From)
+            {
+                return;
+            }
+
+            var (first, last) = (From / block, (To - 1) / block);
+            var kept = PointPages.Kept(block, Held, perHalving);
+            if (Held >= step)
+            {
+                var count = ((last - first) * kept) + PointPages.Kept(Math.Min(block, Points - (last * block)), Held, perHalving);
+                if (count > 0)
+                {
+                    list.DrawResidentMarkers(style with { Slot = Slot, First = first * kept, Count = count });
+                }
+
+                return;
+            }
+
+            for (var b = first; b <= last; b++)
+            {
+                var count = PointPages.Kept(Math.Min(block, Points - (b * block)), step, perHalving);
+                if (count > 0)
+                {
+                    list.DrawResidentMarkers(style with { Slot = Slot, First = b * kept, Count = count });
+                }
+            }
         }
     }
 

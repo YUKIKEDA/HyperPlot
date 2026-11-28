@@ -927,6 +927,39 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
         });
 
     /// <summary>
+    /// The view's PointFraction is the engine's (design §5.5.2 "`Points` と予算", §7.2, Issue #674): the least share of the
+    /// points the last frame drew of a Points layer, 1 when none is thinned, read on a disposed view too.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A view of its dispatcher's backend, not in a window, showing a Points layer of 200,000 seeded points on the index
+    ///   path, far within the default budget.
+    ///
+    /// Steps:
+    /// - Read the value; draw a frame of the engine; read it; dispose the view and read it.
+    ///
+    /// Expected:
+    /// - Each time 1, the engine's value.
+    /// </remarks>
+    [Fact]
+    public void PointFraction_IsTheEngines() =>
+        wpf.Run(() =>
+        {
+            var random = new Random(674);
+            using var x = Column.Wrap(Enumerable.Range(0, 200_000).Select(_ => random.NextDouble()).ToArray());
+            using var y = Column.Wrap(Enumerable.Range(0, 200_000).Select(_ => random.NextDouble()).ToArray());
+            var table = DataTable.Create().Add("x", x).Add("y", y).Build();
+            using var view = new HyperPlotView();
+            Assert.Equal((1.0, 1.0), (view.PointFraction, view.Engine.PointFraction));
+            view.Spec = Plot.Create(table).Point(table.Col<double>("x"), table.Col<double>("y"), p => p.Draw(PointDraw.Points)).Build();
+            view.Engine.Resize(320, 200, 1);
+            view.Engine.RenderFrame();
+            Assert.Equal((1.0, 1.0), (view.PointFraction, view.Engine.PointFraction));
+            view.Dispose();
+            Assert.Equal(1.0, view.PointFraction);
+        });
+
+    /// <summary>
     /// A disposed view that is still in its window takes no input, size, or spec: each does nothing and throws nothing
     /// (Issue #601, design §7.2). Before the fix, each one that reached the engine threw <see cref="ObjectDisposedException"/>
     /// out of WPF's input, and the others marked the event as the view's.

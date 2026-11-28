@@ -466,6 +466,11 @@ internal abstract unsafe class SpatialSnapshot
     /// <param name="markerRadius">The largest radius of a point's marker in pixels, added to the reach in <see cref="HitMode.XY"/>.</param>
     /// <param name="mode">How the distance is measured: in both directions, or along x alone.</param>
     /// <param name="scratch">The buffers of the query.</param>
+    /// <param name="drawn">
+    /// The points the layer draws (design §6.3 "間引いている `Points` の層"): a point it does not draw answers nothing, a cell
+    /// at most half a pixel across answers by its first point drawn, and a leaf past what is read answers by the first point
+    /// drawn after what was read when none read is drawn. The default draws every point.
+    /// </param>
     /// <returns>The point and what was read. A snapshot that is not <see cref="SpatialStage.Full"/>, or holds no point, finds nothing.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="radius"/> or <paramref name="markerRadius"/> is negative or NaN.</exception>
     public SpatialNearest Nearest<TScreen>(
@@ -476,7 +481,8 @@ internal abstract unsafe class SpatialSnapshot
         double radius,
         double markerRadius,
         HitMode mode,
-        SpatialNearestScratch scratch
+        SpatialNearestScratch scratch,
+        in DrawnPoints drawn = default
     )
         where TScreen : struct, ISpatialScreen
     {
@@ -517,12 +523,14 @@ internal abstract unsafe class SpatialSnapshot
             _ = BoxDistance(ref screen, row, search, out var boxAcross, out var inside);
             if (boxAcross <= NearestTolerance && inside)
             {
-                // Every point of the cell is drawn within half a pixel of its first point, which answers for them.
-                var cell = ResidentCells[ResidentCellAt(row.First)];
-                screen.Enter(cell);
-                ReadValues(copy, row.First, xs.AsSpan(0, 1), ys.AsSpan(0, 1));
-                read++;
-                search.Consider(ref screen, cell, xs[0], ys[0], row.First);
+                // Every point of the cell is drawn within half a pixel of its first point drawn, which answers for them.
+                var first = drawn.Thins ? drawn.First(row.First, row.First + row.Count) : row.First;
+                if (first >= 0)
+                {
+                    Answer(ref screen, ref search, copy, first, xs, ys);
+                    read++;
+                }
+
                 continue;
             }
 
@@ -563,9 +571,21 @@ internal abstract unsafe class SpatialSnapshot
             screen.Enter(resident);
             ReadValues(copy, row.First, xs.AsSpan(0, count), ys.AsSpan(0, count));
             read += count;
+            var considered = false;
             for (var i = 0; i < count; i++)
             {
-                search.Consider(ref screen, resident, xs[i], ys[i], row.First + i);
+                if (!drawn.Thins || drawn.Draws(row.First + i))
+                {
+                    search.Consider(ref screen, resident, xs[i], ys[i], row.First + i);
+                    considered = true;
+                }
+            }
+
+            // A leaf of more points than are read, none of them drawn: the first drawn after them answers for the rest.
+            if (!considered && count < row.Count && drawn.First(row.First + count, row.First + row.Count) is >= 0 and var next)
+            {
+                Answer(ref screen, ref search, copy, next, xs, ys);
+                read++;
             }
         }
 
@@ -592,6 +612,16 @@ internal abstract unsafe class SpatialSnapshot
             visited,
             read
         );
+    }
+
+    // Takes one point of the copy into the search, placed from its resident cell's record.
+    private void Answer<TScreen>(ref TScreen screen, ref NearestSearch search, SpatialCopy copy, long position, double[] xs, double[] ys)
+        where TScreen : struct, ISpatialScreen
+    {
+        var cell = ResidentCells[ResidentCellAt(position)];
+        screen.Enter(cell);
+        ReadValues(copy, position, xs.AsSpan(0, 1), ys.AsSpan(0, 1));
+        search.Consider(ref screen, cell, xs[0], ys[0], position);
     }
 
     /// <summary>

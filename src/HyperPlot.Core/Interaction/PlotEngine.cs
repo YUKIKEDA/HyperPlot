@@ -146,6 +146,17 @@ public sealed partial class PlotEngine : IDisposable
     public bool IsProvisional { get; private set; }
 
     /// <summary>
+    /// Gets the least share of the points the last frame that drew the plot or the figure drew of a
+    /// <see cref="PointDraw.Points"/> layer, every plot's (design §5.5.2 "`Points` と予算", §7.1), as
+    /// <see cref="HeadlessRenderer.PointFraction"/>: 1 when every such layer drew all its points in view; below 1 when their
+    /// points in view need more than the GPU budget, and each draws the same first share of every block in view (1/2, 1/4,
+    /// ..., 1/512); 0 when the budget leaves no room for a point. The frame is not provisional for it: once the pages are
+    /// sent at the share, the engine asks for no more frames, and the picture does not say so. An application that wants to
+    /// tell the user reads it after <see cref="RenderFrame"/>. Another engine that shares the backend has a value of its own.
+    /// </summary>
+    public double PointFraction => _renderer.PointFraction;
+
+    /// <summary>
     /// Gets or sets a value indicating whether the frames wait for the indexes and the workers' results, as a headless render
     /// does (design §4.8). Tests only: the tests of the interaction draw what a frame that waited would, whatever the
     /// workers' speed.
