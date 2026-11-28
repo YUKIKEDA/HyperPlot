@@ -57,6 +57,7 @@ internal static class LeadScene
         var pool = new PlotWorkerPool(Math.Max(1, Environment.ProcessorCount - 1));
         var engines = new List<PlotEngine>(engineCount);
         SpikeLead? lead = null;
+        D3D11SharedSurface[]? surfaces = null;
         try
         {
             _ = DensityScene.Warm(backend);
@@ -95,6 +96,12 @@ internal static class LeadScene
             }
 
             // Let the GPU drain before the fence starts, so that every mode starts from an idle queue.
+            var shared = Environment.GetEnvironmentVariable("S677_HOST") == "shared";
+            if (shared)
+            {
+                surfaces = [.. engines.Select(e => new D3D11SharedSurface(backend, e.Width, e.Height))];
+            }
+
             Thread.Sleep(2000);
             var useFence = Environment.GetEnvironmentVariable("S677_LEAD") == "fence";
             lead = new SpikeLead(backend, useFence);
@@ -149,7 +156,23 @@ internal static class LeadScene
                     }
 
                     var signalled = lead.Signalled;
-                    engines[k].RenderFrame();
+                    if (surfaces is null)
+                    {
+                        engines[k].RenderFrame();
+                    }
+                    else
+                    {
+                        // The WPF host's tick (HyperPlotView.Render): the frame and its copy in one outermost frame, then
+                        // the newest finished copy taken without waiting.
+                        using (backend.BeginFrame())
+                        {
+                            engines[k].RenderFrame();
+                            surfaces[k].Present(engines[k].Target);
+                        }
+
+                        _ = surfaces[k].TryTakeCompleted(out _);
+                    }
+
                     value[f, k] = lead.Signalled > signalled ? lead.Signalled : -1;
                 }
 
@@ -234,7 +257,7 @@ internal static class LeadScene
             Console.WriteLine(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"lead {mode} {n} {string.Join(' ', kinds)} {(useFence ? "fence" : "event")}: ran {Clock(from)} to {Clock(to)} tick_period_ms={seconds * 1000 / total:F2} other_cores={others:F2} own_cores={ownCores:F2} settled_s={shown.Elapsed.TotalSeconds:F1}"
+                    $"lead {mode} {n} {string.Join(' ', kinds)} {(useFence ? "fence" : "event")}{(shared ? " shared" : string.Empty)}: ran {Clock(from)} to {Clock(to)} tick_period_ms={seconds * 1000 / total:F2} other_cores={others:F2} own_cores={ownCores:F2} settled_s={shown.Elapsed.TotalSeconds:F1}"
                 )
             );
             Console.WriteLine($"latency_ms: {Stats(latency)} (views without a time: {missing})");
@@ -270,6 +293,11 @@ internal static class LeadScene
             foreach (var engine in engines)
             {
                 engine.Dispose();
+            }
+
+            foreach (var surface in surfaces ?? [])
+            {
+                surface.Dispose();
             }
 
             lead?.Dispose();

@@ -103,7 +103,7 @@ public sealed unsafe class D3D11SharedSurface : IDisposable, IDeviceResource
         var context = _backend.Context;
         context->CopyResource((ID3D11Resource*)slot.Texture, (ID3D11Resource*)target.Texture);
         context->End((ID3D11Asynchronous*)slot.Query);
-        context->Flush();
+        SpikeWaits.Flush(context);
         slot.Copy = ++_copies;
     }
 
