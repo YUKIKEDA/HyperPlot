@@ -9,7 +9,8 @@ namespace HyperPlot.Rendering.D3D11;
 /// </summary>
 internal sealed unsafe class D3D11FrameTimer
 {
-    private const int Sets = 4;
+    // Issue #661 spike: 16 sets (4 in the product), so that both frames of a tick that holds the GPU are timed.
+    private const int Sets = 16;
 
     private readonly D3D11Backend _backend;
     private readonly QuerySet[] _sets = new QuerySet[Sets];
@@ -23,6 +24,12 @@ internal sealed unsafe class D3D11FrameTimer
 
     /// <summary>Gets or sets a test hook called with every time read, in the order read.</summary>
     internal Action<GpuFrameTime>? TestTimed { get; set; }
+
+    /// <summary>Gets or sets a spike hook (Issue #661) called with each frame's number, start and end stamps, and the clock's frequency.</summary>
+    internal Action<long, ulong, ulong, ulong>? TestStamps { get; set; }
+
+    /// <summary>Gets the number of the last outermost frame begun, timed or not (Issue #661 spike).</summary>
+    internal long LastBegun { get; private set; } = -1;
 
     /// <summary>Gets or sets a test hook that makes the queries of the frames it returns true for read as not ready yet.</summary>
     internal Func<long, bool>? TestHold { get; set; }
@@ -73,6 +80,7 @@ internal sealed unsafe class D3D11FrameTimer
     /// <summary>Starts timing an outermost frame, if a set is free; a frame that finds every set pending is not timed.</summary>
     internal void Begin(long frame)
     {
+        LastBegun = frame;
         ref var set = ref _sets[_next];
         if (set.Pending || set.Disjoint == null)
         {
@@ -163,6 +171,7 @@ internal sealed unsafe class D3D11FrameTimer
                 var seconds = (end - start) / (double)info.Frequency;
                 Last = new GpuFrameTime(set.Frame, TimeSpan.FromSeconds(seconds));
                 TestTimed?.Invoke(Last.Value);
+                TestStamps?.Invoke(set.Frame, start, end, info.Frequency);
             }
         }
     }
