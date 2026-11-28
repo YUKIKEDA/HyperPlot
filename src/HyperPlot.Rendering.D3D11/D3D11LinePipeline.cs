@@ -354,7 +354,7 @@ internal sealed unsafe class D3D11LinePipeline
 
         // The mapped memory holds capacity records; the span bounds the copy to the records there are.
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(_backend.Context->Map((ID3D11Resource*)buffer, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(_backend.Context, (ID3D11Resource*)buffer, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         records.CopyTo(new Span<T>(mapped.pData, bufferCapacity));
         _backend.Context->Unmap((ID3D11Resource*)buffer, 0);
     }
@@ -399,7 +399,7 @@ internal sealed unsafe class D3D11LinePipeline
             Bottom = bottom,
         };
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(_backend.Context->Map((ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(_backend.Context, (ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         *(LineConstants*)mapped.pData = values;
         _backend.Context->Unmap((ID3D11Resource*)_constants, 0);
     }

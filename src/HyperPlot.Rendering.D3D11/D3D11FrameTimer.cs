@@ -112,7 +112,7 @@ internal sealed unsafe class D3D11FrameTimer
             _current = -1;
         }
 
-        context->Flush();
+        SpikeWaits.Flush(context);
         Poll();
     }
 

@@ -237,7 +237,7 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
 
         // The mapped memory holds capacity records; the span bounds the copy to the records there are.
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(_backend.Context->Map((ID3D11Resource*)_cells, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(_backend.Context, (ID3D11Resource*)_cells, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         cells.CopyTo(new Span<ResidentCellRecord>(mapped.pData, _cellCapacity));
         _backend.Context->Unmap((ID3D11Resource*)_cells, 0);
     }
@@ -325,7 +325,7 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
             ClampHigh = run.ClampHigh,
         };
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(context->Map((ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(context, (ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         *(RunConstants*)mapped.pData = values;
         context->Unmap((ID3D11Resource*)_constants, 0);
         context->DrawInstanced(4, (uint)run.Count, 0, 0);

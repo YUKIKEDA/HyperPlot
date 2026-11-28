@@ -10,6 +10,8 @@
     <InternalsVisibleTo Include="HyperPlot.Rendering.D3D11.Tests" />
     <!-- The WPF tests make the device lost through the same seam (row W1a). -->
     <InternalsVisibleTo Include="HyperPlot.Wpf.Tests" />
+    <!-- Issue #677 spike: the lead scene reads the fence. -->
+    <InternalsVisibleTo Include="HyperPlot.E2E" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\HyperPlot.Core\HyperPlot.Core.csproj" />

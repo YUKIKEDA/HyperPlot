@@ -110,7 +110,7 @@ internal sealed unsafe class D3D11ColumnPipeline
 
         // The mapped memory holds capacity records; the span bounds the copy to the records there are.
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(_backend.Context->Map((ID3D11Resource*)_instances, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(_backend.Context, (ID3D11Resource*)_instances, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         columns.CopyTo(new Span<ColumnInstance>(mapped.pData, _instanceCapacity));
         _backend.Context->Unmap((ID3D11Resource*)_instances, 0);
     }
@@ -160,7 +160,7 @@ internal sealed unsafe class D3D11ColumnPipeline
             First = (uint)step.Index,
         };
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(context->Map((ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(context, (ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         *(ColumnConstants*)mapped.pData = values;
         context->Unmap((ID3D11Resource*)_constants, 0);
         context->DrawInstanced(4, (uint)step.Count, 0, 0);

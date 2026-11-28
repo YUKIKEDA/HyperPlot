@@ -136,7 +136,7 @@ internal sealed unsafe class D3D11GlyphPipeline
                 var box = new D3D11_BOX(rect.X, rect.Y, 0, rect.X + rect.Width, rect.Y + rect.Height, 1);
                 fixed (byte* source = &pixels[(rect.Y * GlyphAtlas.PageSize) + rect.X])
                 {
-                    _backend.Context->UpdateSubresource((ID3D11Resource*)_pages[page].Texture, 0, &box, source, GlyphAtlas.PageSize, 0);
+                    SpikeWaits.Update(_backend.Context, (ID3D11Resource*)_pages[page].Texture, 0, &box, source, GlyphAtlas.PageSize, 0);
                 }
 
                 _uploads.Add(new AtlasUpload(page, rect.X, rect.Y, rect.Width, rect.Height));
@@ -156,7 +156,7 @@ internal sealed unsafe class D3D11GlyphPipeline
 
         // The mapped memory holds capacity records; the span bounds the copy to the records there are.
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(_backend.Context->Map((ID3D11Resource*)_instances, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(_backend.Context, (ID3D11Resource*)_instances, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         instances.CopyTo(new Span<GlyphInstance>(mapped.pData, _instanceCapacity));
         _backend.Context->Unmap((ID3D11Resource*)_instances, 0);
     }
@@ -206,7 +206,7 @@ internal sealed unsafe class D3D11GlyphPipeline
             First = (uint)step.Index,
         };
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(context->Map((ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(context, (ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         *(GlyphConstants*)mapped.pData = values;
         context->Unmap((ID3D11Resource*)_constants, 0);
         var page = _pages[step.Page].View;

@@ -89,7 +89,7 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
             Premultiplied.Multiply(color.B, a) / 255f,
             a / 255f,
         };
-        _backend.Context->ClearRenderTargetView(_view, rgba);
+        SpikeWaits.Clear(_backend.Context, _view, rgba);
     }
 
     /// <inheritdoc />
@@ -112,7 +112,7 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
 
         // Map waits for the GPU: the headless readback the caller asked for (invariant 7).
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(context->Map((ID3D11Resource*)_staging, 0, D3D11_MAP.D3D11_MAP_READ, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(context, (ID3D11Resource*)_staging, 0, D3D11_MAP.D3D11_MAP_READ, 0, &mapped), "Map");
         try
         {
             // The mapped rows are RowPitch bytes apart and hold width BGRA pixels each; the spans bound every read.

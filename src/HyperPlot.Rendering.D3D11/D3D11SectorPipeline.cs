@@ -108,7 +108,7 @@ internal sealed unsafe class D3D11SectorPipeline
         }
 
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(_backend.Context->Map((ID3D11Resource*)_instances, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(_backend.Context, (ID3D11Resource*)_instances, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         sectors.CopyTo(new Span<SectorInstance>(mapped.pData, _instanceCapacity));
         _backend.Context->Unmap((ID3D11Resource*)_instances, 0);
     }
@@ -169,7 +169,7 @@ internal sealed unsafe class D3D11SectorPipeline
             Bottom = bottom,
         };
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(context->Map((ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(context, (ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         *(SectorConstants*)mapped.pData = values;
         context->Unmap((ID3D11Resource*)_constants, 0);
 

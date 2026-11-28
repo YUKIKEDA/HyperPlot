@@ -127,6 +127,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
 
     internal ID3D11DeviceContext* Context => _context;
 
+    /// <summary>Gets or sets the Issue #677 spike's fence.</summary>
+    internal SpikeLead? Lead { get; set; }
+
     internal D3D11LinePipeline Lines => _lines;
 
     internal D3D11GlyphPipeline Glyphs => _glyphs;
@@ -204,6 +207,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         if (_depth == 1)
         {
             // The outermost frame: it gets a number and, if a query set is free, its GPU time (design §5.2).
+            Lead?.Begin(_frames);
             _timer.Begin(_frames++);
         }
 
@@ -222,7 +226,19 @@ public sealed unsafe class D3D11Backend : IGpuBackend
 
         own.ThrowIfDisposed();
         using var frame = BeginFrame();
+        var spikeStart = TimeProvider.System.GetTimestamp();
+        try
+        {
+            DrawSpike(own, list);
+        }
+        finally
+        {
+            SpikeWaits.DrawTicks += TimeProvider.System.GetTimestamp() - spikeStart;
+        }
+    }
 
+    private void DrawSpike(D3D11RenderTarget own, RenderList list)
+    {
         // Shaping and the atlas come first, so that a text that fails draws nothing of the list (design §5.6).
         var width = own.Description.Width;
         var height = own.Description.Height;
@@ -408,7 +424,10 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         // and the timer made again has no frame open (design §5.2).
         if (_depth == 0)
         {
+            var spikeEnd = TimeProvider.System.GetTimestamp();
+            Lead?.Signal();
             _timer.End();
+            SpikeWaits.End(spikeEnd);
         }
     }
 

@@ -157,7 +157,8 @@ internal sealed unsafe class D3D11ImagePipeline
             var face = cache.Face(upload);
             fixed (uint* source = face)
             {
-                context->UpdateSubresource(
+                SpikeWaits.Update(
+                    context,
                     (ID3D11Resource*)page.Texture,
                     (uint)(upload.Slot % ResidencyCache.PageSlots),
                     null,
@@ -180,7 +181,7 @@ internal sealed unsafe class D3D11ImagePipeline
             var box = new D3D11_BOX(0, index, 0, 256, index + 1, 1);
             fixed (uint* source = row)
             {
-                context->UpdateSubresource((ID3D11Resource*)_tables, 0, &box, source, 256 * 4, 0);
+                SpikeWaits.Update(context, (ID3D11Resource*)_tables, 0, &box, source, 256 * 4, 0);
             }
         }
 
@@ -196,7 +197,7 @@ internal sealed unsafe class D3D11ImagePipeline
         }
 
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(context->Map((ID3D11Resource*)_instances, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(context, (ID3D11Resource*)_instances, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         images.CopyTo(new Span<ImageInstance>(mapped.pData, _instanceCapacity));
         context->Unmap((ID3D11Resource*)_instances, 0);
     }
@@ -260,7 +261,7 @@ internal sealed unsafe class D3D11ImagePipeline
             First = (uint)step.Index,
         };
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(context->Map((ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(context, (ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         *(ImageConstants*)mapped.pData = values;
         context->Unmap((ID3D11Resource*)_constants, 0);
         context->DrawInstanced(4, (uint)step.Count, 0, 0);

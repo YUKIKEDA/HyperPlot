@@ -140,7 +140,8 @@ public sealed unsafe class D3D11ReadbackSurface : IDisposable, IDeviceResource
             }
 
             D3D11_MAPPED_SUBRESOURCE mapped;
-            var result = _backend.Context->Map(
+            var result = SpikeWaits.Map(
+                _backend.Context,
                 (ID3D11Resource*)slot.Texture,
                 0,
                 D3D11_MAP.D3D11_MAP_READ,

@@ -77,7 +77,7 @@ internal sealed unsafe class D3D11Highlights
         // The mapped memory holds the capacity; the span bounds the copy to the items there are.
         D3D11_MAPPED_SUBRESOURCE mapped;
         var context = _backend.Context;
-        _backend.Check(context->Map((ID3D11Resource*)buffer.Data, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        _backend.Check(SpikeWaits.Map(context, (ID3D11Resource*)buffer.Data, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         items.CopyTo(new Span<T>(mapped.pData, buffer.Capacity));
         context->Unmap((ID3D11Resource*)buffer.Data, 0);
     }
