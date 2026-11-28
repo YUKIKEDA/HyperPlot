@@ -15,8 +15,8 @@ namespace HyperPlot.E2E;
 /// each stage of a thinned frame (the choice of the share and the steps, the recording, the least step drawn), then the hit
 /// tests at seeded places in both modes. "pan": drawn on the hardware, the prototype's pan off the data and back (Issue
 /// #567's "edge" script), at the steps of a ratio and a band given: the bytes sent, the pages put again, and the frames
-/// until the provisional mark goes. "sway": the frames recorded and not drawn on the default budget, the view moved every
-/// frame so that the share crosses the edge of a step: the pages put again with the band and without.
+/// until the provisional mark goes. "sway": the frames on the default budget, the view moved every
+/// frame so that the share crosses the edge of a step, drawn on the hardware too (a backend that does not draw sends no page): the pages put again with the band and without.
 /// </summary>
 internal static class ShareScene
 {
@@ -32,7 +32,7 @@ internal static class ShareScene
     public static int Run(ReadOnlySpan<string> args)
     {
         const string Usage =
-            "share still <dir> <count> <budget MiB> [frame file] | share pan|sway <dir> <count> <steps a halving> <band> [frame file]";
+            "share still <dir> <count> <budget MiB> [frame file] | share pan|sway <dir> <count> <steps a halving> <band> [frame file] [depth of the pan, 0.6 by default]";
         if (args.Length < 4)
         {
             Console.Error.WriteLine(Usage);
@@ -52,7 +52,8 @@ internal static class ShareScene
                     count,
                     int.Parse(args[3], CultureInfo.InvariantCulture),
                     double.Parse(args[4], CultureInfo.InvariantCulture),
-                    args.Length > 5 ? args[5] : null
+                    args.Length > 5 && args[5].Length > 0 ? args[5] : null,
+                    args.Length > 6 ? double.Parse(args[6], CultureInfo.InvariantCulture) : 0.6
                 ),
                 _ => Fail(Usage),
             };
@@ -216,9 +217,9 @@ internal static class ShareScene
 
     /// <summary>
     /// The pan off the data and back (Issue #567's "edge" script), drawn on the hardware, or the sway that crosses the edge
-    /// of a step every frame, recorded and not drawn: the bytes staged, the pages put again, and the frames provisional.
+    /// of a step every frame, drawn too: the bytes staged, the pages put again, and the frames provisional.
     /// </summary>
-    private static int Moving(bool pan, string directory, long count, int perHalving, double band, string? frameFile)
+    private static int Moving(bool pan, string directory, long count, int perHalving, double band, string? frameFile, double depth)
     {
         var (x, y, plot) = Data(directory, count);
         using var xs = x;
@@ -226,7 +227,7 @@ internal static class ShareScene
         using var inner = D3D11Backend.Create();
         inner.Images.StepsPerHalving = perHalving;
         inner.Images.StepBand = band;
-        var backend = new PointsScene.CountingBackend(inner) { Skips = !pan };
+        var backend = new PointsScene.CountingBackend(inner);
         var cache = inner.Images;
         var pool = new PlotWorkerPool(Math.Max(1, Environment.ProcessorCount - 1));
         try
@@ -242,8 +243,8 @@ internal static class ShareScene
             var layer = (IndexedPointPlan)engine.Plan!.Layers[0];
             var settled = (Step: layer.DrawnStep, Held: cache.Points.BytesInUse, Share: engine.Plan.Budget.LastShare, Points: backend.Points);
 
-            // The pan: 45 frames off the data by 0.6 of the side (2/5 of the view keeps data), 105 still, 45 back, 105 still,
-            // twice. The sway: the whole view and one 4 % of the side off it, in turn.
+            // The pan: 45 frames off the data by the depth, 0.6 of the side by default (2/5 of the view keeps data), 105 still, 45 back, 105 still,
+            // twice. The sway: the whole view and one 15 % of the side off it, in turn (a 4 % view still holds a block of every page).
             var offsets = new double[Measured];
             for (var f = 0; f < Measured; f++)
             {
@@ -251,14 +252,14 @@ internal static class ShareScene
                 offsets[f] =
                     pan
                         ? PointFiles.Side
-                            * 0.6
+                            * depth
                             * (
                                 t < 45 ? (t + 1) / 45.0
                                 : t < 150 ? 1
                                 : t < 195 ? 1 - ((t - 149) / 45.0)
                                 : 0
                             )
-                    : f % 2 == 0 ? PointFiles.Side * 0.04
+                    : f % 2 == 0 ? PointFiles.Side * 0.15
                     : 0;
             }
 
@@ -320,7 +321,7 @@ internal static class ShareScene
             Console.WriteLine(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"{(pan ? "pan" : "sway")}: count={count} steps_a_halving={perHalving} band={band} ran {began:HH:mm:ss.fff} to {ended:HH:mm:ss.fff}; settled step={settled.Step} share={settled.Share:F4} held={settled.Held} ({settled.Held / (double)cache.Budget:P1} of the budget) points={settled.Points}; pages put again {cache.Points.Rebuilt - before}; bytes staged {sent.Sum()} ({sent.Sum() / 1048576.0:F1} MiB), the most a frame {sent.Max()}; provisional frames {provisional.Count(p => p)}; other processes' cores {others:F2}, this process's {own:F2}"
+                    $"{(pan ? "pan" : "sway")}: count={count} steps_a_halving={perHalving} band={band} depth={depth} ran {began:HH:mm:ss.fff} to {ended:HH:mm:ss.fff}; settled step={settled.Step} share={settled.Share:F4} held={settled.Held} ({settled.Held / (double)cache.Budget:P1} of the budget) points={settled.Points}; pages put again {cache.Points.Rebuilt - before}; bytes staged {sent.Sum()} ({sent.Sum() / 1048576.0:F1} MiB), the most a frame {sent.Max()}; provisional frames {provisional.Count(p => p)}; other processes' cores {others:F2}, this process's {own:F2}"
                 )
             );
             if (pan)
@@ -441,7 +442,7 @@ internal static class ShareScene
 
         public IRenderTarget CreateRenderTarget(in RenderTargetDescription description) => inner.CreateRenderTarget(description);
 
-        public FrameScope BeginFrame() => new(this, 0);
+        public FrameScope BeginFrame() => new(this, 1);
 
         public void Draw(IRenderTarget target, RenderList list) => cache.Sent();
 

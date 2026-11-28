@@ -51,9 +51,10 @@
 #           places, on a cache of 256 MiB (thinned to 1/2) and of 1 GiB (every point), alternated
 #   ratio   (Issue #674) the same points drawn on the hardware and panned off the data and back (Issue #567's "edge"
 #           script), at the steps of the ratio 2 and of the ratio √2, alternated: the bytes sent, the pages put again, and
-#           the frames until the provisional mark goes
-#   sway    (Issue #674) 4.5e7 points (the share 0.497 at the whole view), recorded and not drawn, the view moved every frame
-#           by 4 % of the side so that the share crosses 1/2: the pages put again with the band of 0.8 and without one
+#           the frames until the provisional mark goes; ratiodeep: the same with the pan 0.8 of the side deep (a fifth of the
+#           view keeps data), so that the share passes the band of the ratio 2 too
+#   sway    (Issue #674) 4.5e7 points (the share 0.497 at the whole view), drawn on the hardware, the view moved every frame
+#           by 15 % of the side so that the share crosses 1/2: the pages put again with the band of 0.8 and without one
 #   The data files of share, ratio, and sway go under .dev/r3b2p6-data and are deleted at the end.
 # Usage, from PowerShell 7: pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b2-overlap-budget.ps1 <output file> [sets]
 # The machine log and the GPU clock log go next to the output file (<output>.machine.log, <output>.clocks.csv), and so
@@ -354,6 +355,15 @@ try {
         foreach ($perHalving in @('1', '2', '2', '1', '1', '2')) {
             $round++
             Invoke-Scene "ratio pan 4.4e7 steps a halving $perHalving, run $round" @('pan', $data6, '4.4e7', $perHalving, '0.8', "$Out.ratio-$perHalving-r$round.csv") $exe 'share'
+        }
+    }
+
+    if ($Sets -contains 'ratiodeep') {
+        New-Item -ItemType Directory -Force -Path $data6 | Out-Null
+        $round = 0
+        foreach ($perHalving in @('1', '2', '2', '1', '1', '2')) {
+            $round++
+            Invoke-Scene "ratio deep pan 4.4e7 steps a halving $perHalving, run $round" @('pan', $data6, '4.4e7', $perHalving, '0.8', "$Out.ratiodeep-$perHalving-r$round.csv", '0.8') $exe 'share'
         }
     }
 

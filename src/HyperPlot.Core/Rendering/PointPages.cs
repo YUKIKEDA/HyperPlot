@@ -312,7 +312,7 @@ internal sealed class PointPages
         var r = FindRead(snapshot, page, block);
         if (r < 0)
         {
-            Ask(key, frame, step, again: false);
+            Ask(key, frame, step, ReadKind.New);
             return -1;
         }
 
@@ -334,7 +334,7 @@ internal sealed class PointPages
         {
             // Read for a snapshot given back, or before the device was lost: asked again.
             read.Release();
-            Ask(key, frame, step, again: false);
+            Ask(key, frame, step, ReadKind.New);
             return -1;
         }
 
@@ -394,7 +394,7 @@ internal sealed class PointPages
         var r = FindRead(key.Snapshot, key.Page, key.Block);
         if (r < 0)
         {
-            Ask(key, frame, step, again: true);
+            Ask(key, frame, step, step > _steps[slot] ? ReadKind.Shrink : ReadKind.Grow);
             return;
         }
 
@@ -415,7 +415,7 @@ internal sealed class PointPages
         if (read.Lost || read.Generation != read.AskedGeneration)
         {
             read.Release();
-            Ask(key, frame, step, again: true);
+            Ask(key, frame, step, step > _steps[slot] ? ReadKind.Shrink : ReadKind.Grow);
             return;
         }
 
@@ -695,10 +695,12 @@ internal sealed class PointPages
     }
 
     // Takes a free read for a page, if one is, for a worker of the snapshot's index's pool: the request goes to the next
-    // frame otherwise (design §5.5.2 "同時に読む数とステージング"). A page not on the GPU takes, when no read is free, a read
-    // asked for to put a page again that no worker has taken (design §5.5.2 "送り直し": a block with nothing is a hole, and
-    // a short one only a fainter picture).
-    private void Ask(in Key key, long frame, int step, bool again)
+    // frame otherwise (design §5.5.2 "同時に読む数とステージング"). When no read is free (design §5.5.2 "送り直し"): a page
+    // not on the GPU takes a read asked for to put a page again at more points that no worker has taken (a block with
+    // nothing is a hole, and a short one only a fainter picture); a page put again at fewer points, which frees the room
+    // the pages not on the GPU wait for, takes a read of one of those that no worker has taken, or that was read and not
+    // staged.
+    private void Ask(in Key key, long frame, int step, ReadKind kind)
     {
         ReadSlot? free = null;
         foreach (var read in _reads)
@@ -710,15 +712,23 @@ internal sealed class PointPages
             }
         }
 
-        if (free is null && !again)
+        for (var r = 0; free is null && kind != ReadKind.Grow && r < _reads.Length; r++)
         {
-            foreach (var read in _reads)
+            var read = _reads[r];
+            var yields = kind == ReadKind.New ? read.Kind == ReadKind.Grow : read.Kind != ReadKind.Shrink;
+            if (yields && Volatile.Read(ref read.State) == Asked && read.Withdraw())
             {
-                if (read.Again && Volatile.Read(ref read.State) == Asked && read.Withdraw())
-                {
-                    free = read;
-                    break;
-                }
+                free = read;
+            }
+        }
+
+        for (var r = 0; free is null && kind == ReadKind.Shrink && r < _reads.Length; r++)
+        {
+            var read = _reads[r];
+            if (read.Kind == ReadKind.New && !read.Scheduled && Volatile.Read(ref read.State) == Read)
+            {
+                read.Release();
+                free = read;
             }
         }
 
@@ -732,7 +742,7 @@ internal sealed class PointPages
         _staging ??= new ResidentPoint[StagingPoints];
         var points = PointsOf(key.Snapshot, key.Page);
         (free.Key, free.Pool, free.Points, free.Wanted) = (key, pool, points, frame);
-        (free.Step, free.Count, free.Again) = (step, KeptOfPage(points, key.Block, step, _owner.StepsPerHalving), again);
+        (free.Step, free.Count, free.Kind) = (step, KeptOfPage(points, key.Block, step, _owner.StepsPerHalving), kind);
         (free.AskedGeneration, free.Failure, free.Lost) = (free.Generation, null, false);
 
         // The fields are written before the state: a worker that sees the request sees them. The exchange is a full barrier
@@ -942,6 +952,14 @@ internal sealed class PointPages
 
     private readonly record struct Key(SpatialSnapshot Snapshot, int Page, int Block);
 
+    // What a read is for (design §5.5.2 "送り直し"): a page not on the GPU, a page put again at more points, or at fewer.
+    private enum ReadKind
+    {
+        New,
+        Grow,
+        Shrink,
+    }
+
     /// <summary>
     /// A read of a page (design §5.5.2 "読みの場所"): its state, which the frame's thread and the workers move, and what the
     /// frame wrote before it asked. A worker writes only the state, the failure, and whether the copy was gone; the frame's
@@ -959,8 +977,8 @@ internal sealed class PointPages
         public int Count;
         public int Step;
 
-        // Asked for to put a page on the GPU again at another step: a page not on the GPU may take the read before a worker does.
-        public bool Again;
+        // What the read is for: a page not on the GPU, or one put again at more points or at fewer (Ask).
+        public ReadKind Kind;
 
         // The frame that last asked for the page.
         public long Wanted;
