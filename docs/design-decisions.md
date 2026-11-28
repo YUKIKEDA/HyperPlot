@@ -686,7 +686,7 @@ Rejected:
 ## End-to-end の計測と GPU 時間（行 S2）
 
 Decision:
-  `benchmarks/HyperPlot.E2E` は表示の範囲の列を台本どおりに流し、P-1 は 1 系列で判定する。GPU 時間は公開の `IGpuBackend.LastFrameTime`（4 フレームの輪、待たずに読む）で、`BeginFrame` / `EndFrame` は入れ子にできる。P-1 を満たさなければ、内訳を測ってオーナーに選択肢を出す（設計書 §5.2・§5.3・§9、Issue #58）。
+  `benchmarks/HyperPlot.E2E` は表示の範囲の列を台本どおりに流し、P-1 は 1 系列で判定する。GPU 時間は公開の `IGpuBackend.LastFrameTime`（クエリの輪、待たずに読む）で、`BeginFrame` / `EndFrame` は入れ子にできる。P-1 を満たさなければ、内訳を測ってオーナーに選択肢を出す（設計書 §5.2・§5.3・§9、Issue #58）。
 
 Reason:
   入力のモデル（I1）とホバー（I2）はまだないが、P-1 のズームとパンは表示の範囲の列で表せる。要件 P-1 は 1 本の時系列を指している。GPU 時間は S2 の E2E のあとも、ホストと利用者の診断に要る。同じフレームで待つと GPU のクロックが下がる（R2 の計測）。
