@@ -289,6 +289,59 @@ public sealed class PointShareTests : IDisposable
     }
 
     /// <summary>
+    /// A step goes up to the greatest step at most 0.8 times the share, not at most the share (design §5.5.2 "段の帯と、f が飛
+    /// ぶ所", Issue #674): a share that jumps from 0.45 to 1.125 lifts the step from 1/4 to 1/2, not to 1.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 9 pages. A Points layer L of 8 pages and a Points layer M of 12.
+    ///
+    /// Steps:
+    /// - Render headless L and M; then L with M as a density.
+    ///
+    /// Expected:
+    /// - Share 0.45, step 2 (1/4); then share 1.125: 0.8 times it is 0.9, and L draws at step 1.
+    /// </remarks>
+    [Fact]
+    public void Band_RaisesToTheStepOfEightTenthsOfTheShare()
+    {
+        var table = Table(8, 12);
+        using var renderer = Render(9, Spec(table, Points(0), Points(1)));
+        Assert.Equal((0.45, 2), (renderer.Plan!.Budget.LastShare, Layer(renderer, 0).DrawnStep));
+
+        renderer.Render(Spec(table, Points(0), Hidden(1)));
+        Assert.Equal((9.0 / 8, 1), (renderer.Plan.Budget.LastShare, Layer(renderer, 0).DrawnStep));
+    }
+
+    /// <summary>
+    /// The room the share divides leaves out the plan's own Auto layers on raw points (design §5.5.2 "f"): with them the
+    /// share stays in the band of the step held, and without them it would pass it.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 12 pages. A Points layer L of 8 pages, a Points layer M of 6, and an Auto layer A of 3.
+    ///
+    /// Steps:
+    /// - Render headless L and M with A as a density; then L with M as a density and A as Auto.
+    ///
+    /// Expected:
+    /// - First the share is 12/14 and L draws at step 1. Then A draws raw points (11 pages are within the budget), the
+    ///   share is (12 − 3)/8 = 1.125, and L stays at step 1; without A's bytes left out it would be 1.5 and L would go to
+    ///   step 0.
+    /// </remarks>
+    [Fact]
+    public void Share_LeavesOutTheOwnAutoLayersOnRawPoints()
+    {
+        var table = Table(8, 6, 3);
+        using var renderer = Render(12, Spec(table, Points(0), Points(1), Hidden(2)));
+        Assert.Equal((12.0 / 14, 1), (renderer.Plan!.Budget.LastShare, Layer(renderer, 0).DrawnStep));
+
+        renderer.Render(Spec(table, Points(0), Hidden(1), Auto(2)));
+        Assert.False(Layer(renderer, 2).DrewDensity);
+        Assert.Equal((9.0 / 8, 1), (renderer.Plan.Budget.LastShare, Layer(renderer, 0).DrawnStep));
+    }
+
+    /// <summary>
     /// A share that crosses the edge of a step back and forth every frame puts the pages again once (design §5.5.2 "段の帯と、
     /// f が飛ぶ所").
     /// </summary>
