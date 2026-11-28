@@ -191,8 +191,8 @@ public sealed class FrameTests
     }
 
     /// <summary>
-    /// A frame is timed while the GPU finishes each frame only 64 frames after it begins, as the driver lets a CPU that waits
-    /// for the GPU run that far ahead (design §5.3, Issue #675).
+    /// A frame is timed while the GPU finishes each frame only 64 frames after it begins, as the reference machine's driver
+    /// let the CPU run that far ahead of a busy GPU (observed; design §5.3, Issue #675).
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -202,7 +202,9 @@ public sealed class FrameTests
     /// - Draw 300 frames, each its own frame.
     ///
     /// Expected:
-    /// - Every frame from 0 to the newest timed one has a time, in order, and at least 200 frames are timed.
+    /// - Every frame from 0 to the newest timed one has a time, in order, and at least 200 frames are timed. The last 64
+    ///   frames are not ready when the draws end, so about 300 − 64 = 236 are timed; 200 leaves room under that and stays far
+    ///   above the few dozen that a ring of 4 sets times.
     /// </remarks>
     [Fact]
     public void Poll_GpuSixtyFourFramesBehind_TimesEveryFrame()
