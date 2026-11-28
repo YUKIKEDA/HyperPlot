@@ -4,16 +4,23 @@ using TerraFX.Interop.Windows;
 namespace HyperPlot.Rendering.D3D11;
 
 /// <summary>
-/// The GPU time of outermost frames (design §5.2, §5.3): a ring of 4 query sets, each a disjoint query and two timestamps.
-/// A frame's set is read some frames later, without waiting; a frame finds the ring full and is not timed rather than wait.
+/// The GPU time of outermost frames (design §5.2, §5.3): a ring of <see cref="Sets"/> query sets, each a disjoint query and
+/// two timestamps. A frame's set is read once the GPU has finished the frame, without waiting; a frame finds the ring full and
+/// is not timed rather than wait.
 /// </summary>
 internal sealed unsafe class D3D11FrameTimer
 {
-    private const int Sets = 4;
+    /// <summary>
+    /// The number of query sets. While the GPU is the bottleneck, the driver lets the CPU run up to 64 outermost frames ahead
+    /// of it, and a set is read only when its frame is done: 4 sets timed 137 of 1,440 frames of Issue #675's two-engine
+    /// scene, and 128 sets left no frame untimed (reference machine, 2026-11-28).
+    /// </summary>
+    internal const int Sets = 128;
 
     private readonly D3D11Backend _backend;
     private readonly QuerySet[] _sets = new QuerySet[Sets];
-    private int _next;
+    private int _oldest;
+    private int _pending;
     private int _current = -1;
 
     internal D3D11FrameTimer(D3D11Backend backend) => _backend = backend;
@@ -52,7 +59,8 @@ internal sealed unsafe class D3D11FrameTimer
             }
         }
 
-        _next = 0;
+        _oldest = 0;
+        _pending = 0;
         _current = -1;
     }
 
@@ -64,24 +72,24 @@ internal sealed unsafe class D3D11FrameTimer
             Release(ref set.Disjoint);
             Release(ref set.Start);
             Release(ref set.End);
-            set.Pending = false;
         }
 
+        _pending = 0;
         _current = -1;
     }
 
     /// <summary>Starts timing an outermost frame, if a set is free; a frame that finds every set pending is not timed.</summary>
     internal void Begin(long frame)
     {
-        ref var set = ref _sets[_next];
-        if (set.Pending || set.Disjoint == null)
+        var next = (_oldest + _pending) % Sets;
+        ref var set = ref _sets[next];
+        if (_pending == Sets || set.Disjoint == null)
         {
             _current = -1;
             return;
         }
 
-        _current = _next;
-        _next = (_next + 1) % Sets;
+        _current = next;
         set.Frame = frame;
         var context = _backend.Context;
         context->Begin((ID3D11Asynchronous*)set.Disjoint);
@@ -100,7 +108,7 @@ internal sealed unsafe class D3D11FrameTimer
             ref var set = ref _sets[_current];
             context->End((ID3D11Asynchronous*)set.End);
             context->End((ID3D11Asynchronous*)set.Disjoint);
-            set.Pending = true;
+            _pending++;
             _current = -1;
         }
 
@@ -129,16 +137,11 @@ internal sealed unsafe class D3D11FrameTimer
     {
         var context = _backend.Context;
 
-        // The oldest pending set is the one after the newest: read in that order, and stop at the first not ready, so
-        // that the times arrive in the order of the frames.
-        for (var k = 1; k <= Sets; k++)
+        // The pending sets follow the oldest in the order of their frames: read from the oldest, and stop at the first not
+        // ready, so that the times arrive in the order of the frames.
+        while (_pending > 0)
         {
-            ref var set = ref _sets[(_next + k - 1) % Sets];
-            if (!set.Pending)
-            {
-                continue;
-            }
-
+            ref var set = ref _sets[_oldest];
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT info;
             ulong start;
             ulong end;
@@ -156,7 +159,8 @@ internal sealed unsafe class D3D11FrameTimer
                 return;
             }
 
-            set.Pending = false;
+            _oldest = (_oldest + 1) % Sets;
+            _pending--;
             if (!info.Disjoint && !TestDisjoint && info.Frequency > 0 && end >= start)
             {
                 // The ticks of the GPU clock over its frequency in Hz (design §5.3).
@@ -173,6 +177,5 @@ internal sealed unsafe class D3D11FrameTimer
         public ID3D11Query* Start;
         public ID3D11Query* End;
         public long Frame;
-        public bool Pending;
     }
 }
