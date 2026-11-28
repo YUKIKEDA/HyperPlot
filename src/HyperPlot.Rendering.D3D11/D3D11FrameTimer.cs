@@ -11,9 +11,10 @@ namespace HyperPlot.Rendering.D3D11;
 internal sealed unsafe class D3D11FrameTimer
 {
     /// <summary>
-    /// The number of query sets. While the GPU is the bottleneck, the driver lets the CPU run up to 64 outermost frames ahead
-    /// of it, and a set is read only when its frame is done: 4 sets timed 137 of 1,440 frames of Issue #675's two-engine
-    /// scene, and 128 sets left no frame untimed (reference machine, 2026-11-28).
+    /// The number of query sets. A set is read only when its frame is done, and on the reference machine, while the GPU was
+    /// the bottleneck, a set became readable 64 outermost frames after its frame began (observed, not a documented driver
+    /// limit): 4 sets timed 137 of 1,440 frames of Issue #675's two-engine scene, and 128 sets left no frame untimed
+    /// (2026-11-28).
     /// </summary>
     internal const int Sets = 128;
 
