@@ -915,6 +915,18 @@ internal sealed class PointPages
         }
 
         var unit = _destinations!.Take(units);
+
+        // Reads a pool's disposal freed hold their room until this thread lets them go: first, since they cost no read.
+        for (var r = 0; unit < 0 && r < _top; r++)
+        {
+            var read = _reads[r];
+            if (read.Held && read.Units > 0 && Volatile.Read(ref read.State) == Free)
+            {
+                Let(read);
+                unit = _destinations.Take(units);
+            }
+        }
+
         for (var r = 0; unit < 0 && kind != ReadKind.Grow && r < _top; r++)
         {
             var read = _reads[r];
@@ -1023,8 +1035,9 @@ internal sealed class PointPages
     }
 
     // A worker's turn: the first read asked for of a snapshot of its pool, taken by the exchange from Asked to Reading,
-    // with a sort source (design §5.5.2 "並べ替えの元"). With no read asked for, it looks at none; with no source free, it
-    // takes no read, and says so to the worker that gives the next source back.
+    // with a sort source (design §5.5.2 "並べ替えの元"). With no read asked for, it looks at none; it takes a source only
+    // once it has met a read of its pool, and with no source free, it takes no read and says so to the worker that gives
+    // the next source back.
     private int Take(PlotWorkerPool pool)
     {
         if (Volatile.Read(ref _detached) || Volatile.Read(ref _asked) == 0)
@@ -1032,19 +1045,7 @@ internal sealed class PointPages
             return -1;
         }
 
-        var source = TakeSource();
-        if (source < 0)
-        {
-            // The flag is written with a full barrier before the sources are read again, as a worker that gives a source back
-            // writes the sources before it reads the flag: either this finds the source, or that one sees the flag.
-            _ = Interlocked.Exchange(ref _starved, 1);
-            source = TakeSource();
-            if (source < 0)
-            {
-                return -1;
-            }
-        }
-
+        var source = -1;
         var reads = Shared;
         for (var r = 0; r < reads.Length; r++)
         {
@@ -1052,6 +1053,23 @@ internal sealed class PointPages
             if (Volatile.Read(ref read.State) != Asked || read.Pool != pool)
             {
                 continue;
+            }
+
+            if (source < 0)
+            {
+                source = TakeSource();
+                if (source < 0)
+                {
+                    // The flag is written with a full barrier before the sources are read again, as a worker that gives a
+                    // source back writes the sources before it reads the flag: either this finds the source, or that one
+                    // sees the flag.
+                    _ = Interlocked.Exchange(ref _starved, 1);
+                    source = TakeSource();
+                    if (source < 0)
+                    {
+                        return -1;
+                    }
+                }
             }
 
             if (Interlocked.CompareExchange(ref read.State, Reading, Asked) != Asked)
@@ -1075,7 +1093,11 @@ internal sealed class PointPages
             owner?.Wake();
         }
 
-        GiveSource(source);
+        if (source >= 0)
+        {
+            GiveSource(source);
+        }
+
         return -1;
     }
 
@@ -1154,9 +1176,13 @@ internal sealed class PointPages
             read.Failure = exception;
             snapshot.Index.FailRead(exception);
         }
-
-        GiveSource(read.Source);
-        Ended(read);
+        finally
+        {
+            // On every path, a throw of the record of the failure included: a source kept would be one of ten fewer for
+            // good, and a read left Reading would never end (PR #693's review).
+            GiveSource(read.Source);
+            Ended(read);
+        }
     }
 
     // The pool was disposed: a read asked for of it is read by no worker, and is freed (design §5.5.2 "読みの例外", Issue

@@ -201,7 +201,10 @@ public sealed class PointPagesTests
             }
         }
 
-        Assert.Equal((11, 7_274_496), (pages.ReadsInUse, pages.ReadBytesInUse));
+        // 9 whole pages and two last pages of 6,784 points, 64 units of 128 points each: the reads asked for in the order
+        // of the requests, until the second index's page 3 finds no room.
+        const long Held = ((9L * PointPages.PagePoints) + (2 * 64 * PointPages.ReadUnit)) * PointPages.PointBytes;
+        Assert.Equal((11, Held), (pages.ReadsInUse, pages.ReadBytesInUse));
         hold.WaitEntered(2);
         hold.Release();
         _ = pages.AwaitReads();

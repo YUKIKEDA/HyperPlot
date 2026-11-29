@@ -120,4 +120,114 @@ public sealed class BuddyBlocksTests
         var empty = Enumerable.Range(0, Trees).Where(t => owner.AsSpan(t * TreeUnits, TreeUnits).IndexOfAnyExcept(0) < 0).ToArray();
         Assert.Equal(empty.Length == 0 ? -1 : empty[0] * TreeUnits, whole);
     }
+
+    /// <summary>
+    /// A seeded run of blocks handed out and given back agrees with a plain model of the region at every step (design
+    /// §5.5.2 "送り先", PR #693's review): a block is the lowest free run of its units on a multiple of them inside a tree,
+    /// blocks never share a unit, and once every block is back the ten trees are whole again.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A region of 10 trees of 512 units, and a model: an array of the units in use.
+    ///
+    /// Steps:
+    /// - 20,000 steps of a generator seeded 693: two in three hand out a block of 1 to 512 units (a power of two drawn at
+    ///   random), the rest give back a block handed out, drawn at random. Then give back every block left, and take 10
+    ///   blocks of 512.
+    ///
+    /// Expected:
+    /// - Each block handed out begins where the model's lowest free run of its units on a multiple of them does, or both
+    ///   say none; the free units agree with the model after every step; the 10 trees come back at 0, 512, ..., 4,608.
+    /// </remarks>
+    [Fact]
+    public void Blocks_AgreeWithAModelOfTheRegion_OverASeededRun()
+    {
+        var blocks = new BuddyBlocks(Trees, TreeUnits);
+        var used = new bool[Trees * TreeUnits];
+        var held = new List<(int At, int Units)>();
+        var random = new Random(693);
+        for (var step = 0; step < 20_000; step++)
+        {
+            if (held.Count == 0 || random.Next(3) < 2)
+            {
+                var units = 1 << random.Next(10);
+                var at = blocks.Take(units);
+                Assert.Equal(LowestFree(used, units), at);
+                if (at >= 0)
+                {
+                    Array.Fill(used, true, at, units);
+                    held.Add((at, units));
+                }
+            }
+            else
+            {
+                var b = random.Next(held.Count);
+                blocks.Give(held[b].At, held[b].Units);
+                Array.Fill(used, false, held[b].At, held[b].Units);
+                held.RemoveAt(b);
+            }
+
+            Assert.Equal(used.Count(u => !u), blocks.FreeUnits);
+        }
+
+        foreach (var (at, units) in held)
+        {
+            blocks.Give(at, units);
+        }
+
+        for (var tree = 0; tree < Trees; tree++)
+        {
+            Assert.Equal(tree * TreeUnits, blocks.Take(TreeUnits));
+        }
+    }
+
+    /// <summary>
+    /// A block given back twice, or with other units than it was handed out with, throws in every build rather than
+    /// breaking the trees (PR #693's review), and so does a block of units that is not a power of two of at most a tree's.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A region of 10 trees of 512 units; blocks of 4 units at 0 and 4 handed out.
+    ///
+    /// Steps:
+    /// - Give back 8 units at 0 (over both blocks). Give back the block at 0; give it back again. Give back 2 units at 4 (inside the block there), 8 units at 0 (over both),
+    ///   and 4 units at 5.
+    ///   Take 3 units, and 1,024. Give back the block at 4 with its 4 units.
+    ///
+    /// Expected:
+    /// - The first give of 8 units (whose node holds 0, as both its children are handed out), the second give at 0, and the
+    ///   gives with 2 and 8 units throw <see cref="InvalidOperationException"/>; the give at 5
+    ///   and the takes of 3 and 1,024 throw <see cref="ArgumentOutOfRangeException"/>; the last give is taken, and the
+    ///   region is whole again.
+    /// </remarks>
+    [Fact]
+    public void Give_TwiceOrWithOtherUnits_Throws()
+    {
+        var blocks = new BuddyBlocks(Trees, TreeUnits);
+        Assert.Equal((0, 4), (blocks.Take(4), blocks.Take(4)));
+        _ = Assert.Throws<InvalidOperationException>(() => blocks.Give(0, 8));
+        blocks.Give(0, 4);
+        _ = Assert.Throws<InvalidOperationException>(() => blocks.Give(0, 4));
+        _ = Assert.Throws<InvalidOperationException>(() => blocks.Give(4, 2));
+        _ = Assert.Throws<InvalidOperationException>(() => blocks.Give(0, 8));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => blocks.Give(5, 4));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => blocks.Take(3));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => blocks.Take(1_024));
+        blocks.Give(4, 4);
+        Assert.Equal(Trees * TreeUnits, blocks.FreeUnits);
+    }
+
+    // The model's block: the lowest run of free units on a multiple of their count; −1 when none is.
+    private static int LowestFree(bool[] used, int units)
+    {
+        for (var at = 0; at < used.Length; at += units)
+        {
+            if (Array.IndexOf(used, true, at, units) < 0)
+            {
+                return at;
+            }
+        }
+
+        return -1;
+    }
 }

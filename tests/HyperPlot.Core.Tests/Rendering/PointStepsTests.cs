@@ -802,7 +802,7 @@ public sealed class PointStepsTests
     /// <summary>
     /// The reads a pool's disposal frees give their room back (design §5.5.2 "読みの例外", "送り先"): the disposal frees them
     /// on its own thread, and the frame's thread lets them go of their destinations and snapshots when the next frame
-    /// starts, or when their snapshot is given back.
+    /// starts, when their snapshot is given back, or when a request finds no room in the same frame (PR #693's review).
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -812,18 +812,20 @@ public sealed class PointStepsTests
     /// Steps:
     /// - In a frame, ask for the first index's 10 whole pages (all the reads' bytes), and wait until the worker holds the
     ///   first. Dispose of the first pool on another thread; once it is disposing, let the read go, and wait for the
-    ///   disposal, which frees the nine reads asked for. Then, by the case, give the first index's snapshot back, or start
-    ///   the next frame; ask for page 0 of the second index.
+    ///   disposal, which frees the nine reads asked for. Then, by the case, give the first index's snapshot back, start the
+    ///   next frame, or neither; ask for page 0 of the second index.
     ///
     /// Expected:
-    /// - One read left, read; then the request takes a read in the room the freed reads held: 2 reads after the frame starts,
-    ///   and 1 once the snapshot is given back, which lets the read go too.
+    /// - One read left, read; then the request takes a read in the room the freed reads held: 2 reads after the frame starts
+    ///   (two pages' room held) or with neither (the request lets go of one freed read, and the eight others keep their room
+    ///   until the next frame starts), and 1 once the snapshot is given back, which lets the read go too.
     /// - Without the frame's thread letting the freed reads go, their room stays taken and the request takes none.
     /// </remarks>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Reads_OfADisposedPool_GiveTheirRoomBack(bool forget)
+    [InlineData(Then.Forget)]
+    [InlineData(Then.BeginFrame)]
+    [InlineData(Then.Nothing)]
+    public async Task Reads_OfADisposedPool_GiveTheirRoomBack(Then then)
     {
         var (xs, ys) = SpatialData.Uniform(700_000, seed: 693);
         using var built = SpatialBuilt.Of(xs, ys, workers: 1);
@@ -845,17 +847,26 @@ public sealed class PointStepsTests
         hold.Release();
         await disposal.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         Assert.Equal(1, cache.Points.ReadsInUse);
-        if (forget)
+        if (then == Then.Forget)
         {
             cache.Points.Forget(built.Snapshot);
         }
-        else
+        else if (then == Then.BeginFrame)
         {
             cache.BeginFrame();
         }
 
         Assert.True(cache.Points.Request(other.Snapshot, 0, Block) < 0);
-        Assert.Equal((forget ? 1 : 2, (forget ? 1 : 2) * Page), (cache.Points.ReadsInUse, cache.Points.ReadBytesInUse));
+
+        // With neither, the request lets go of the freed reads only until its room is free: the rest keep theirs until the
+        // next frame starts.
+        var pages = then switch
+        {
+            Then.Forget => 1,
+            Then.BeginFrame => 2,
+            _ => PointPages.ReadPages,
+        };
+        Assert.Equal((then == Then.Forget ? 1 : 2, pages * Page), (cache.Points.ReadsInUse, cache.Points.ReadBytesInUse));
     }
 
     /// <summary>
@@ -876,6 +887,9 @@ public sealed class PointStepsTests
     ///   read ended, the second index's included, and no source in use.
     /// - Without the wake, the second pool's worker, which found no source, sleeps through the end of the reads, and the
     ///   wait does not end.
+    /// - The test waits for ten of the twelve workers to be in the hook at once, so its time is the machine's time to
+    ///   schedule them: 2.4 to 4.6 s a run alone, 24.7 s once under a process at a higher priority, past 30 s once in the
+    ///   gate. The hook's watchdog is two minutes for that (PR #693's review).
     /// </remarks>
     [Fact]
     public async Task Readers_AreTenAtOnce_AndWakeThePoolsThatFoundNoSource()
@@ -952,6 +966,14 @@ public sealed class PointStepsTests
             }
         });
         Assert.Equal(Pages, cache.Points.PagesInUse);
+    }
+
+    // What a test does after a pool's disposal freed its reads (Reads_OfADisposedPool_GiveTheirRoomBack).
+    public enum Then
+    {
+        Forget,
+        BeginFrame,
+        Nothing,
     }
 
     private static void InterlockedMax(ref int most, int value)
