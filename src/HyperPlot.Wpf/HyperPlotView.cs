@@ -240,6 +240,7 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
             if (_wanted)
             {
                 _wanted = false;
+                bool skipped;
                 using (_backend.BeginFrame())
                 {
                     if (_resizing)
@@ -251,21 +252,27 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
 
                     Engine.RenderFrame();
 
-                    if (shared)
+                    // A skipped tick (design §7.2 "飛ばした tick") sends no copy, so that the outer frame sends nothing; the
+                    // engine asked for the frame again, which stays wanted for the next tick.
+                    skipped = Engine.LastFrameSkipped;
+                    if (!skipped && shared)
                     {
                         Shared().Present(Engine.Target);
                     }
-                    else
+                    else if (!skipped)
                     {
                         Readback().Present(Engine.Target);
                     }
                 }
 
-                // Counted once drawn and copied: a frame that a device loss stopped is not one.
-                FramesDrawn++;
-                FrameDrawnForSummary();
+                if (!skipped)
+                {
+                    // Counted once drawn and copied: a frame that a device loss stopped is not one.
+                    FramesDrawn++;
+                    FrameDrawnForSummary();
 
-                (_polling, _pollingShared) = (true, shared);
+                    (_polling, _pollingShared) = (true, shared);
+                }
             }
 
             if (_polling)

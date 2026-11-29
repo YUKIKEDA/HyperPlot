@@ -75,6 +75,10 @@ public sealed class ResidencyCache
     // The tiles' slots used in the frame before this one, for the budget's sum (design §5.5.2 "予算").
     private int _tilesUsedLastFrame;
 
+    // The engines' drawing tick and its choice (design §7.1 "tick を飛ばす"): a number apart from the cache's frame.
+    private long _tick;
+    private bool _tickSkips;
+
     internal ResidencyCache()
         : this(DefaultBudget) { }
 
@@ -262,6 +266,38 @@ public sealed class ResidencyCache
         _frame++;
         Points.BeginFrame();
     }
+
+    /// <summary>
+    /// Joins an engine to the drawing tick and returns whether the tick is skipped (design §7.1 "tick を飛ばす" "tick の見分け
+    /// 方"): an engine in the current tick already moves the tick on and chooses again from the backend's unfinished
+    /// outermost frames, skipping at <see cref="SkipAt"/> or more; one that is not in it joins it and takes its choice.
+    /// Engines drawn in turn on the same ticks so share one choice a tick. The number is apart from <see cref="Frame"/>: a
+    /// skipped tick does not move the cache's frame. Searches nothing, and allocates nothing.
+    /// </summary>
+    /// <param name="tick">The engine's last drawing tick, 0 before its first; set to the tick it joins.</param>
+    /// <param name="backend">The backend whose frames are counted: the cache's.</param>
+    /// <returns>True when the tick is skipped.</returns>
+    internal bool JoinTick(ref long tick, IGpuBackend backend)
+    {
+        // An engine starts at tick 0, and so does the cache, so the first engine's first frame moves on and chooses.
+        if (tick == _tick)
+        {
+            _tick++;
+            _tickSkips = backend.FramesInFlight >= SkipAt;
+        }
+
+        tick = _tick;
+        return _tickSkips;
+    }
+
+    /// <summary>
+    /// The unfinished outermost frames at which the engines skip a tick (design §7.1 "2 つの理由", Issue #677's decision of
+    /// 2026-11-29): 1 left the GPU idle between frames and halved the frames one engine drew.
+    /// </summary>
+    internal const int SkipAt = 2;
+
+    /// <summary>Gets the number of the engines' current drawing tick (design §7.1 "tick を飛ばす"). Tests only.</summary>
+    internal long Tick => _tick;
 
     /// <summary>
     /// Counts the bytes of a page of points staged in the current frame (<see cref="BytesThisTick"/>). A page staged and let

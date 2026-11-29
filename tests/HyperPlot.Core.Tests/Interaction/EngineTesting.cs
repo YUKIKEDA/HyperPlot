@@ -26,10 +26,20 @@ internal sealed class ManualTime : TimeProvider
 internal sealed class NullBackend : IGpuBackend
 {
     private long _frame;
+    private int _depth;
 
     public bool IsWarp => true;
 
     public GpuFrameTime? LastFrameTime => null;
+
+    /// <summary>
+    /// Gets or sets the closed outermost frames the GPU has not finished (design §5.2 "終わっていないフレーム"): 0 unless a test
+    /// sets it, so that the engines draw every tick; <see cref="CountsFrames"/> adds the frames that close.
+    /// </summary>
+    public int FramesInFlight { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether each outermost frame that closes adds one to <see cref="FramesInFlight"/>, as on a GPU that finishes none.</summary>
+    public bool CountsFrames { get; set; }
 
     public TextEngine Text { get; } = new(new FakeTextBackend { RecordShapes = false });
 
@@ -55,6 +65,7 @@ internal sealed class NullBackend : IGpuBackend
     public FrameScope BeginFrame()
     {
         Frames++;
+        _depth++;
         DrawsInFrame = 0;
         CopiesInFrame = 0;
         return new(this, ++_frame);
@@ -86,7 +97,13 @@ internal sealed class NullBackend : IGpuBackend
 
     public void Copy(IRenderTarget source, IRenderTarget destination) => CopiesInFrame++;
 
-    public void EndFrame(long token) { }
+    public void EndFrame(long token)
+    {
+        if (_depth > 0 && --_depth == 0 && CountsFrames)
+        {
+            FramesInFlight++;
+        }
+    }
 
     public void Dispose() { }
 

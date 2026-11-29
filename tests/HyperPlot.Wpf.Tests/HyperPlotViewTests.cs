@@ -1346,6 +1346,138 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
         }
     }
 
+    /// <summary>
+    /// A tick the engine skips sends no copy and counts no frame drawn, and the view keeps waiting for the next tick, which
+    /// draws and copies once the GPU has caught up; a tick drawn adds one unfinished frame (design §7.2 "飛ばした tick", §5.3
+    /// "WPF の道の 2 回の送り").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The scene's view, shown, through the shared textures or read back; the GPU's frames done (a read back, then the
+    ///   count read until 0); then the timer reads every set as not ready.
+    ///
+    /// Steps:
+    /// - Zoom and tick, twice, reading the count and the frames drawn after each. Zoom and tick. Let the sets be read and read
+    ///   the count until it is below 2; tick; draw until shown.
+    ///
+    /// Expected:
+    /// - The two ticks draw: the count goes 0, 1, 2, and the frames drawn grow by one each. The third tick skips: the count
+    ///   and the frames drawn stay, and the view waits for the tick. The tick after the GPU caught up draws one more frame,
+    ///   and the copy shown holds the target's pixels (shared textures) or the view shows a bitmap (read back).
+    /// </remarks>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SkippedTick_SendsNoCopyAndDrawsAtTheNextTick(bool shared) =>
+        wpf.Run(() =>
+        {
+            using var scene = new Scene();
+            var view = scene.View;
+            DrawUntilShown(view);
+            if (!shared)
+            {
+                view.FrontBuffer = false;
+                view.FrontBufferChanged();
+                DrawUntilShown(view);
+            }
+
+            Assert.Equal(shared, view.UsesSharedTextures);
+            var backend = view.Backend;
+            _ = Target(view);
+            Assert.True(SpinWait.SpinUntil(() => backend.FramesInFlight == 0, 30_000), "The frames before the test did not end.");
+            backend.Timer.TestHold = _ => true;
+            try
+            {
+                var counts = new List<(int Count, int Drawn)> { (backend.FramesInFlight, view.FramesDrawn) };
+                for (var i = 0; i < 3; i++)
+                {
+                    Zoom(view);
+                    view.Tick();
+                    counts.Add((backend.FramesInFlight, view.FramesDrawn));
+                }
+
+                var drawn = counts[0].Drawn;
+                Assert.Equal(new[] { (0, drawn), (1, drawn + 1), (2, drawn + 2), (2, drawn + 2) }, counts);
+                Assert.True(view.Engine.LastFrameSkipped, "The third tick did not skip.");
+                Assert.True(view.Hooked, "The view stopped waiting for the tick after a skipped tick.");
+            }
+            finally
+            {
+                backend.Timer.TestHold = null;
+            }
+
+            Assert.True(SpinWait.SpinUntil(() => backend.FramesInFlight < 2, 30_000), "The GPU did not catch up.");
+            var before = view.FramesDrawn;
+            view.Tick();
+            Assert.Equal((false, before + 1), (view.Engine.LastFrameSkipped, view.FramesDrawn));
+            DrawUntilShown(view);
+            if (shared)
+            {
+                using var d3d9 = new D3D9Reader();
+                AssertShown(view, d3d9);
+            }
+            else
+            {
+                _ = Assert.IsType<WriteableBitmap>(view.Shown);
+            }
+        });
+
+    /// <summary>
+    /// The view's ticks that skip allocate nothing once warm, between ticks that draw (design §7.2 "飛ばした tick", invariant
+    /// 3): the skipped tick opens and closes an outermost frame with nothing in it, and the engine's skip.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The scene's view, shown through the shared textures; the timer reads every set as not ready, and two zoomed ticks
+    ///   drawn, so that the count is 2.
+    ///
+    /// Steps:
+    /// - 20 ticks as a warm-up (each skipped tick asks for the next); collect; count the bytes of 20 more.
+    ///
+    /// Expected:
+    /// - 0 bytes, and every one of the ticks skipped: the frames drawn stay.
+    /// </remarks>
+    [Fact]
+    public void SkippedTicks_AllocateNothing() =>
+        wpf.Run(() =>
+        {
+            using var scene = new Scene();
+            var view = scene.View;
+            DrawUntilShown(view);
+            var backend = view.Backend;
+            backend.Timer.TestHold = _ => true;
+            try
+            {
+                for (var i = 0; i < 2; i++)
+                {
+                    Zoom(view);
+                    view.Tick();
+                }
+
+                Assert.True(backend.FramesInFlight >= 2, $"The count is {backend.FramesInFlight} after two held ticks.");
+                var drawn = view.FramesDrawn;
+                Ticks();
+                GC.Collect();
+                var bytes = GC.GetAllocatedBytesForCurrentThread();
+                Ticks();
+                bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+                Assert.Equal((0L, drawn, true), (bytes, view.FramesDrawn, view.Engine.LastFrameSkipped));
+            }
+            finally
+            {
+                backend.Timer.TestHold = null;
+            }
+
+            void Ticks()
+            {
+                // A skipped tick asks for the frame again, so each tick is wanted with no input.
+                for (var i = 0; i < 20; i++)
+                {
+                    view.Tick();
+                }
+            }
+        });
+
     private static void DrawUntilShown(HyperPlotView view)
     {
         // The ticks WPF would run, without waiting for them: each stops waiting, then draws or shows the copy.
