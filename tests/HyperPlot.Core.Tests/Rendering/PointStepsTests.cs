@@ -896,11 +896,12 @@ public sealed class PointStepsTests
         }
 
         hold.WaitEntered(10);
+
         Assert.Equal(10, cache.Points.SourcesInUse);
         _ = cache.Points.Request(other.Snapshot, 0, Block, step: 1);
         hold.Release();
         _ = await Task.Run(cache.Points.AwaitReads, TestContext.Current.CancellationToken)
-            .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            .WaitAsync(Hold.Watchdog, TestContext.Current.CancellationToken);
         Assert.Equal((0, 20), (cache.Points.SourcesInUse, cache.Points.ReadsInUse));
         Assert.InRange(Volatile.Read(ref most), 1, PointPages.Sources);
     }
@@ -972,7 +973,9 @@ public sealed class PointStepsTests
     /// <summary>Holds each read that calls its hook until the test lets it go, and counts the reads it holds.</summary>
     private sealed class Hold : IDisposable
     {
-        private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(30);
+        // Two minutes: the ten workers of a test have to be scheduled, which a machine whose cores another process holds at a
+        // higher priority delayed past 30 s in a run of the gate (Issue #682).
+        public static readonly TimeSpan Watchdog = TimeSpan.FromMinutes(2);
         private readonly ManualResetEventSlim _release = new(initialState: false);
         private int _entered;
 
@@ -987,7 +990,10 @@ public sealed class PointStepsTests
             };
 
         public void WaitEntered(int count) =>
-            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref _entered) >= count, Watchdog), $"{count} reads did not come in 30 s.");
+            Assert.True(
+                SpinWait.SpinUntil(() => Volatile.Read(ref _entered) >= count, Watchdog),
+                $"{count} reads did not come in {Watchdog.TotalSeconds} s."
+            );
 
         public void Release() => _release.Set();
 
