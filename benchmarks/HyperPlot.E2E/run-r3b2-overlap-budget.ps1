@@ -56,6 +56,12 @@
 #   sway    (Issue #674) 4.5e7 points (the share 0.497 at the whole view), drawn on the hardware, the view moved every frame
 #           by 15 % of the side so that the share crosses 1/2: the pages put again with the band of 0.8 and without one
 #   The data files of share, ratio, and sway go under .dev/r3b2p6-data and are deleted at the end.
+#   back    (Issue #682) ratiodeep's pan at the ratio 2 against -Baseline (an executable of main), alternated head, main,
+#           main, head, head, main: the frames until the provisional mark goes after the pan back
+#   fill    (Issue #682) 1e9 uniform points drawn as points at the whole view, past the budget (step 1/64): the frames from
+#           the index's full snapshot until none is provisional, and the time of the pages' start of a frame, against
+#           -Baseline (an executable of main with this scene and the time of that start), alternated head, main, main,
+#           head, head, main; its 8 GB of data files go under .dev/r3b2p682-data and are deleted at the end
 # Usage, from PowerShell 7: pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b2-overlap-budget.ps1 <output file> [sets]
 # The machine log and the GPU clock log go next to the output file (<output>.machine.log, <output>.clocks.csv), and so
 # does a file of one row a frame for each run (<output>.<run>.csv). The published build goes under .dev/ and is deleted at
@@ -159,7 +165,7 @@ function Get-Arguments([string] $distribution, [int] $categories, [string] $view
     @('10000000', '6', '0.6', $distribution, '600', "$categories", $view, $channel, 'Circle', $form, $frames)
 }
 
-Set-Content -Path $Out -Value "# r3b2 run (Issues #577, #600, #603, #624, #627, #563, #650, and #674), $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), commit $(git -C $repo rev-parse --short HEAD), sets $($Sets -join ' ')" -Encoding utf8
+Set-Content -Path $Out -Value "# r3b2 run (Issues #577, #600, #603, #624, #627, #563, #650, #674, and #682), $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), commit $(git -C $repo rev-parse --short HEAD), sets $($Sets -join ' ')" -Encoding utf8
 $watcher = $null
 $clocks = $null
 try {
@@ -367,6 +373,20 @@ try {
         }
     }
 
+    if ($Sets -contains 'back') {
+        if (-not (Test-Path $Baseline)) {
+            throw "the back set needs -Baseline, an executable of main"
+        }
+
+        New-Item -ItemType Directory -Force -Path $data6 | Out-Null
+        $round = 0
+        foreach ($side in @('head', 'main', 'main', 'head', 'head', 'main')) {
+            $round++
+            $program = if ($side -eq 'head') { $exe } else { $Baseline }
+            Invoke-Scene "back deep pan 4.4e7 $side, run $round" @('pan', $data6, '4.4e7', '1', '0.8', "$Out.back-$side-r$round.csv", '0.8') $program 'share'
+        }
+    }
+
     if ($Sets -contains 'sway') {
         New-Item -ItemType Directory -Force -Path $data6 | Out-Null
         $round = 0
@@ -378,6 +398,26 @@ try {
 
     if (Test-Path $data6) {
         Remove-Item -LiteralPath $data6 -Recurse -Force
+    }
+
+    if ($Sets -contains 'fill') {
+        if (-not (Test-Path $Baseline)) {
+            throw "the fill set needs -Baseline, an executable of main with the fill scene"
+        }
+
+        $data682 = Join-Path $dev 'r3b2p682-data'
+        New-Item -ItemType Directory -Force -Path $data682 | Out-Null
+        try {
+            $round = 0
+            foreach ($side in @('head', 'main', 'main', 'head', 'head', 'main')) {
+                $round++
+                $program = if ($side -eq 'head') { $exe } else { $Baseline }
+                Invoke-Scene "fill 1e9 uniform $side, run $round" @('fill', $data682, '1e9', "$Out.fill-$side-r$round.csv") $program 'budget'
+            }
+        }
+        finally {
+            Remove-Item -LiteralPath $data682 -Recurse -Force
+        }
     }
 
     if ($Sets -contains 'two') {

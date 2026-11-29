@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace HyperPlot.Rendering;
@@ -12,10 +13,10 @@ namespace HyperPlot.Rendering;
 /// page is drawn by whole blocks.
 /// </summary>
 /// <remarks>
-/// The frame's thread never reads a copy (design §5.5.2 "ページの読み出し", row R3b2): a page not on the GPU takes one of
-/// <see cref="ReadSlots"/> reads, a worker of the snapshot's index's pool reads it into the staging, and a later frame sends
-/// it. The members other than the readers' are called by one thread at a time. Allocates nothing after the first request,
-/// but for the first request of a pool, which registers the pool's reader.
+/// The frame's thread never reads a copy (design §5.5.2 "ページの読み出し", row R3b2): a page not on the GPU takes a read
+/// of the bytes it holds, out of <see cref="ReadPages"/> pages' worth, a worker of the snapshot's index's pool reads it into
+/// the staging, and a later frame sends it. The members other than the readers' are called by one thread at a time.
+/// Allocates nothing after the first request, but for the first request of a pool, which registers the pool's reader.
 /// </remarks>
 internal sealed class PointPages
 {
@@ -32,14 +33,33 @@ internal sealed class PointPages
     internal const int MinBlockPoints = 512;
 
     /// <summary>
-    /// The reads asked for, being read, and read but not yet sent, at once (design §5.5.2 "同時に読む数とステージング"): two
-    /// frames of <see cref="ResidencyCache.FrameUpload"/>, so that a copy not in the page cache still sends five pages a frame.
-    /// One set a cache, shared by every plot and layer that draws with it, whatever their pools.
+    /// The whole pages' worth of points the reads asked for, being read, and read but not yet sent hold at once (design
+    /// §5.5.2 "同時に読む数とステージング", Issue #682): two frames of <see cref="ResidencyCache.FrameUpload"/>, so that a copy
+    /// not in the page cache still sends five whole pages a frame, and as many bytes of thinned pages. One set a cache, shared
+    /// by every plot and layer that draws with it, whatever their pools.
     /// </summary>
-    internal const int ReadSlots = 10;
+    internal const int ReadPages = 10;
 
-    /// <summary>The points of the staging: a page to read into and a page to send from, for each read.</summary>
-    internal const int StagingPoints = 2 * ReadSlots * PagePoints;
+    /// <summary>
+    /// The points a read's destination is counted in (design §5.5.2 "送り先"): those of a page at the least step, 1/512 of a
+    /// page; a read takes a power of two of them.
+    /// </summary>
+    internal const int ReadUnit = PagePoints >> Halvings;
+
+    /// <summary>
+    /// The reads a cache keeps (design §5.5.2 "読みの記録"): enough for <see cref="ReadPages"/> pages' worth of pages at the
+    /// least step, 5,120.
+    /// </summary>
+    internal const int Reads = ReadPages * (PagePoints / ReadUnit);
+
+    /// <summary>
+    /// The whole pages a read sorts from (design §5.5.2 "並べ替えの元"): one for each read being read, shared, so that at most
+    /// ten workers read at once.
+    /// </summary>
+    internal const int Sources = 10;
+
+    /// <summary>The points of the staging: the pages to read into, then the pages' worth to send from.</summary>
+    internal const int StagingPoints = (Sources + ReadPages) * PagePoints;
 
     /// <summary>
     /// The step through a block's points in the copy's order: point k of the block on the GPU is point k × 104,729 modulo
@@ -71,11 +91,32 @@ internal sealed class PointPages
     private readonly Dictionary<Key, int> _slots = [];
     private readonly List<PointUpload> _uploads = [];
     private readonly List<int> _dropped = [];
-    private readonly ReadSlot[] _reads = new ReadSlot[ReadSlots];
     private readonly List<PageReader> _readers = [];
+
+    // The smallest destination, in units, a read of each kind could not find room for in this frame once it had withdrawn
+    // what yields to it (Ask): a later request of the kind at as many units or more searches nothing until a read lets
+    // room go.
+    private readonly int[] _roomless = [int.MaxValue, int.MaxValue, int.MaxValue];
 
     // The headless render waits on it for the reads in flight; a worker pulses it when one ends and someone waits.
     private readonly object _readGate = new();
+
+    // The reads, the index of each read held from its key, the destinations, and the reads staged to send, made with the
+    // staging at the first request (design §5.5.2 "読みの記録"). The workers read the array.
+    private ReadSlot[] _reads = [];
+    private Dictionary<Key, int>? _readOf;
+    private BuddyBlocks? _destinations;
+    private List<int>? _scheduled;
+
+    // Where the search for a read not held begins: after the last one taken.
+    private int _cursor;
+
+    // The reads asked for, which a worker's turn reads first (design §5.5.2 "読みの記録"); the sort sources being read
+    // from, a bit each; and whether a worker found every source taken and did not read. Interlocked.
+    private int _asked;
+    private int _sources;
+    private int _starved;
+
     private Key?[] _keys = [];
     private long[] _lastUsed = [];
 
@@ -95,14 +136,7 @@ internal sealed class PointPages
     // Written by the frame's thread, read by the workers: volatile reads and writes.
     private bool _detached;
 
-    internal PointPages(ResidencyCache owner)
-    {
-        _owner = owner;
-        for (var r = 0; r < _reads.Length; r++)
-        {
-            _reads[r] = new ReadSlot();
-        }
-    }
+    internal PointPages(ResidencyCache owner) => _owner = owner;
 
     /// <summary>Gets the bytes of the pages that are on the GPU or staged for it.</summary>
     internal long BytesInUse { get; private set; }
@@ -139,6 +173,19 @@ internal sealed class PointPages
             return count;
         }
     }
+
+    /// <summary>
+    /// Gets the bytes of the destinations the reads asked for, being read, or read and not yet sent hold, at most
+    /// <see cref="ReadPages"/> whole pages (design §5.5.2 "送り先"). Tests and measurements only.
+    /// </summary>
+    internal long ReadBytesInUse =>
+        _destinations is null ? 0 : ((long)ReadPages * PagePoints * PointBytes) - ((long)_destinations.FreeUnits * ReadUnit * PointBytes);
+
+    /// <summary>Gets the number of sort sources a worker reads into now (design §5.5.2 "並べ替えの元"). Tests only.</summary>
+    internal int SourcesInUse => BitOperations.PopCount((uint)Volatile.Read(ref _sources));
+
+    /// <summary>Gets the ticks of the last <see cref="BeginFrame"/>, which looks at every read (design §9, Issue #682). Measurements only.</summary>
+    internal long BeginTicks { get; private set; }
 
     /// <summary>Gets the number of requests of the current frame that found their page not on the GPU.</summary>
     internal int MissedThisFrame { get; private set; }
@@ -309,7 +356,7 @@ internal sealed class PointPages
         }
 
         SearchesThisFrame++;
-        var r = FindRead(snapshot, page, block);
+        var r = FindRead(key);
         if (r < 0)
         {
             Ask(key, frame, step, ReadKind.New);
@@ -326,14 +373,14 @@ internal sealed class PointPages
         if (read.Failure is not null)
         {
             // The index records the failure (design §5.5.2 "読みの例外"): the layer fails at its next poll.
-            read.Release();
+            Release(read);
             return -1;
         }
 
         if (read.Lost || read.Generation != read.AskedGeneration)
         {
             // Read for a snapshot given back, or before the device was lost: asked again.
-            read.Release();
+            Release(read);
             Ask(key, frame, step, ReadKind.New);
             return -1;
         }
@@ -391,7 +438,7 @@ internal sealed class PointPages
     /// </summary>
     private void Rebuild(in Key key, int slot, int step, long frame)
     {
-        var r = FindRead(key.Snapshot, key.Page, key.Block);
+        var r = FindRead(key);
         if (r < 0)
         {
             Ask(key, frame, step, step > _steps[slot] ? ReadKind.Shrink : ReadKind.Grow);
@@ -408,7 +455,7 @@ internal sealed class PointPages
         if (read.Failure is not null || read.Step == _steps[slot])
         {
             // A failure the index records; or a read of the step the slot holds, which sends nothing new.
-            read.Release();
+            Release(read);
             return;
         }
 
@@ -417,7 +464,7 @@ internal sealed class PointPages
         // it would lose points the page is asked to keep, or take room the page no longer needs.
         if (read.Lost || read.Generation != read.AskedGeneration || (read.Step > _steps[slot]) != (step > _steps[slot]))
         {
-            read.Release();
+            Release(read);
             Ask(key, frame, step, step > _steps[slot] ? ReadKind.Shrink : ReadKind.Grow);
             return;
         }
@@ -441,7 +488,8 @@ internal sealed class PointPages
     {
         read.Scheduled = true;
         ScheduledThisFrame++;
-        _uploads.Add(new PointUpload(slot, DestinationOf(r), read.Count));
+        _scheduled!.Add(r);
+        _uploads.Add(new PointUpload(slot, read.Destination, read.Count));
         _staged += read.Count;
         _owner.Stage((long)read.Count * PointBytes);
         (_counts[slot], _steps[slot]) = (read.Count, read.Step);
@@ -453,14 +501,21 @@ internal sealed class PointPages
     /// </summary>
     internal void BeginFrame()
     {
+        var began = TimeProvider.System.GetTimestamp();
         var last = _owner.Frame - 1;
         (MissedThisFrame, ScheduledThisFrame, UsedThisFrame, SearchesThisFrame, WaitingThisFrame) = (0, 0, 0, 0, 0);
+        Array.Fill(_roomless, int.MaxValue);
         foreach (var read in _reads)
         {
             var state = Volatile.Read(ref read.State);
             if (state == Asked && read.Wanted < last)
             {
-                _ = read.Withdraw();
+                _ = Withdraw(read);
+            }
+            else if (state == Free && read.Held)
+            {
+                // Freed by a pool's disposal, which leaves the bookkeeping to this thread (Abandon).
+                Let(read);
             }
             else if (
                 state == Read
@@ -468,9 +523,11 @@ internal sealed class PointPages
                 && (read.Wanted < last || read.Failure is not null || read.Lost || read.Generation != read.AskedGeneration)
             )
             {
-                read.Release();
+                Release(read);
             }
         }
+
+        BeginTicks = TimeProvider.System.GetTimestamp() - began;
     }
 
     /// <summary>
@@ -490,7 +547,7 @@ internal sealed class PointPages
 
         foreach (var read in _reads)
         {
-            if (Volatile.Read(ref read.State) != Free && ReferenceEquals(read.Key.Snapshot, snapshot))
+            if (read.Held && ReferenceEquals(read.Key.Snapshot, snapshot))
             {
                 Forget(read);
             }
@@ -500,12 +557,17 @@ internal sealed class PointPages
     /// <summary>Says that the backend made the buffers of the uploads and released the dropped ones: the staging is free again.</summary>
     internal void Sent()
     {
-        foreach (var read in _reads)
+        if (_scheduled is not null)
         {
-            if (read.Scheduled)
+            foreach (var r in _scheduled)
             {
-                read.Release();
+                if (_reads[r].Scheduled)
+                {
+                    Release(_reads[r]);
+                }
             }
+
+            _scheduled.Clear();
         }
 
         _uploads.Clear();
@@ -575,7 +637,7 @@ internal sealed class PointPages
         _readers.Clear();
         foreach (var read in _reads)
         {
-            if (read.Withdraw())
+            if (Withdraw(read))
             {
                 Woken();
             }
@@ -630,22 +692,60 @@ internal sealed class PointPages
         }
     }
 
-    // Where a read's points go: the page it reads into first, and the page it sends from after it.
-    private static int SourceOf(int read) => 2 * read * PagePoints;
+    // Where a sort source begins: the sources come first in the staging, the destinations after them.
+    private static int SourceOf(int source) => source * PagePoints;
 
-    private static int DestinationOf(int read) => ((2 * read) + 1) * PagePoints;
+    // Lets a read go of its key, its destination, its snapshot, and its pool, once no worker writes it (design §5.5.2
+    // "読みの場所の状態"): room for another read, which a request that found none may search for again.
+    private void Let(ReadSlot read)
+    {
+        _ = _readOf!.Remove(read.Key);
+        if (read.Units > 0)
+        {
+            _destinations!.Give(read.Unit, read.Units);
+        }
 
-    private static void Forget(ReadSlot read)
+        (read.Held, read.Units, read.Key, read.Pool) = (false, 0, default, null);
+        Array.Fill(_roomless, int.MaxValue);
+    }
+
+    // The frame's thread lets a read go once no worker writes it: it holds neither the snapshot nor the pool.
+    private void Release(ReadSlot read)
+    {
+        (read.Scheduled, read.Failure) = (false, null);
+        Let(read);
+        Volatile.Write(ref read.State, Free);
+    }
+
+    // The frame's thread withdraws a request a worker has not taken; one taken is read to the end. True when withdrawn: the
+    // read is the frame's again, and holds neither the snapshot nor the pool.
+    private bool Withdraw(ReadSlot read)
+    {
+        if (Interlocked.CompareExchange(ref read.State, Free, Asked) != Asked)
+        {
+            return false;
+        }
+
+        _ = Interlocked.Decrement(ref _asked);
+        Let(read);
+        return true;
+    }
+
+    private void Forget(ReadSlot read)
     {
         read.Generation++;
         var state = Volatile.Read(ref read.State);
         if (state == Asked)
         {
-            _ = read.Withdraw();
+            _ = Withdraw(read);
         }
         else if (state == Read)
         {
-            read.Release();
+            Release(read);
+        }
+        else if (state == Free && read.Held)
+        {
+            Let(read);
         }
     }
 
@@ -669,79 +769,85 @@ internal sealed class PointPages
         }
     }
 
-    private int FindRead(SpatialSnapshot snapshot, int page, int block)
+    // The read of a page held now, from the key's index (design §5.5.2 "読みの記録"); −1 when none. A read a pool's disposal
+    // freed is let go of here.
+    private int FindRead(in Key key)
     {
-        for (var r = 0; r < _reads.Length; r++)
+        if (_readOf is null || !_readOf.TryGetValue(key, out var r))
         {
-            var read = _reads[r];
-            if (
-                Volatile.Read(ref read.State) != Free
-                && ReferenceEquals(read.Key.Snapshot, snapshot)
-                && read.Key.Page == page
-                && read.Key.Block == block
-            )
-            {
-                return r;
-            }
+            return -1;
         }
 
-        return -1;
+        var read = _reads[r];
+        if (Volatile.Read(ref read.State) == Free)
+        {
+            Let(read);
+            return -1;
+        }
+
+        return r;
     }
 
-    // Takes a free read for a page, if one is, for a worker of the snapshot's index's pool: the request goes to the next
-    // frame otherwise (design §5.5.2 "同時に読む数とステージング"). When no read is free (design §5.5.2 "送り直し"): a page
-    // not on the GPU takes a read asked for to put a page again at more points that no worker has taken (a block with
-    // nothing is a hole, and a short one only a fainter picture); a page put again at fewer points, which frees the room
-    // the pages not on the GPU wait for, takes a read of one of those that no worker has taken, or that was read and not
-    // staged.
+    // Takes a read for a page, if its destination finds room, for a worker of the snapshot's index's pool: the request
+    // goes to the next frame otherwise (design §5.5.2 "同時に読む数とステージング"). Without room (design §5.5.2 "送り直し"),
+    // a read that yields is let go of, one at a time, until the room is free: a page not on the GPU takes the room of reads
+    // asked for to put a page again at more points that no worker has taken (a block with nothing is a hole, and a short
+    // one only a fainter picture); a page put again at fewer points, which frees the room the pages not on the GPU wait
+    // for, takes that of reads of those or of the pages put again at more points that no worker has taken, then of those
+    // of pages not on the GPU that were read and not staged.
     private void Ask(in Key key, long frame, int step, ReadKind kind)
     {
-        ReadSlot? free = null;
-        foreach (var read in _reads)
-        {
-            if (Volatile.Read(ref read.State) == Free)
-            {
-                free = read;
-                break;
-            }
-        }
-
-        for (var r = 0; free is null && kind != ReadKind.Grow && r < _reads.Length; r++)
-        {
-            var read = _reads[r];
-            var yields = kind == ReadKind.New ? read.Kind == ReadKind.Grow : read.Kind != ReadKind.Shrink;
-            if (yields && Volatile.Read(ref read.State) == Asked && read.Withdraw())
-            {
-                free = read;
-            }
-        }
-
-        for (var r = 0; free is null && kind == ReadKind.Shrink && r < _reads.Length; r++)
-        {
-            var read = _reads[r];
-            if (read.Kind == ReadKind.New && !read.Scheduled && Volatile.Read(ref read.State) == Read)
-            {
-                read.Release();
-                free = read;
-            }
-        }
-
         var pool = key.Snapshot.Index.Pool;
-        if (free is null || !Readies(pool))
+        if (!Readies(pool))
         {
             return;
         }
 
-        // The staging, made once (design §5.5.2): a page to read into and a page to send from, for each read.
-        _staging ??= new ResidentPoint[StagingPoints];
+        // The staging, the reads, and the destinations, made once (design §5.5.2 "読みの記録").
+        if (_staging is null)
+        {
+            Make();
+        }
+
         var points = PointsOf(key.Snapshot, key.Page);
+        var count = KeptOfPage(points, key.Block, step, _owner.StepsPerHalving);
+        var units = BuddyBlocks.UnitsOf(count, ReadUnit);
+        if (units >= _roomless[(int)kind])
+        {
+            return;
+        }
+
+        var unit = Room(units, kind);
+        if (unit < 0)
+        {
+            _roomless[(int)kind] = units;
+            return;
+        }
+
+        var r = Unheld();
+        if (r < 0)
+        {
+            // Every read is held by pages of no point, which take no room: the room goes back.
+            if (units > 0)
+            {
+                _destinations!.Give(unit, units);
+            }
+
+            return;
+        }
+
+        var free = _reads[r];
+        _readOf!.Add(key, r);
+        (free.Held, free.Unit, free.Units) = (true, unit, units);
         (free.Key, free.Pool, free.Points, free.Wanted) = (key, pool, points, frame);
-        (free.Step, free.Count, free.Kind) = (step, KeptOfPage(points, key.Block, step, _owner.StepsPerHalving), kind);
+        (free.Step, free.Count, free.Kind) = (step, count, kind);
         (free.AskedGeneration, free.Failure, free.Lost) = (free.Generation, null, false);
 
-        // The fields are written before the state: a worker that sees the request sees them. The exchange is a full barrier
-        // before the pool's flag is read, as the pool's disposal writes the flag before it abandons the reads: if the
-        // disposal began meanwhile, either it sees the request, or this sees the flag and abandons the request itself.
+        // The fields are written before the state: a worker that sees the request sees them. The count comes first, so a
+        // worker that sees the request does not pass it over for a count of none. The exchange is a full barrier before the
+        // pool's flag is read, as the pool's disposal writes the flag before it abandons the reads: if the disposal began
+        // meanwhile, either it sees the request, or this sees the flag and abandons the request itself.
+        _ = Interlocked.Increment(ref _asked);
         _ = Interlocked.Exchange(ref free.State, Asked);
         if (pool.IsDisposed)
         {
@@ -750,6 +856,77 @@ internal sealed class PointPages
         }
 
         pool.Wake();
+    }
+
+    // The staging, the reads with the index of their keys, the destinations, and the list of reads staged, made at the
+    // first request (design §5.5.2 "読みの記録"): nothing of them is made again.
+    private void Make()
+    {
+        var reads = new ReadSlot[Reads];
+        for (var r = 0; r < reads.Length; r++)
+        {
+            reads[r] = new ReadSlot();
+        }
+
+        (_readOf, _scheduled) = (new Dictionary<Key, int>(Reads), new List<int>(Reads));
+        _destinations = new BuddyBlocks(ReadPages, PagePoints / ReadUnit);
+        _staging = new ResidentPoint[StagingPoints];
+        Volatile.Write(ref _reads, reads);
+    }
+
+    // Room for a destination of a count of units (Ask): the unit it begins at, or −1. None is taken for a page of no point.
+    private int Room(int units, ReadKind kind)
+    {
+        if (units == 0)
+        {
+            return 0;
+        }
+
+        var unit = _destinations!.Take(units);
+        for (var r = 0; unit < 0 && kind != ReadKind.Grow && r < _reads.Length; r++)
+        {
+            var read = _reads[r];
+            var yields = kind == ReadKind.New ? read.Kind == ReadKind.Grow : read.Kind != ReadKind.Shrink;
+            if (read.Held && yields && read.Units > 0 && Volatile.Read(ref read.State) == Asked && Withdraw(read))
+            {
+                unit = _destinations.Take(units);
+            }
+        }
+
+        for (var r = 0; unit < 0 && kind == ReadKind.Shrink && r < _reads.Length; r++)
+        {
+            var read = _reads[r];
+            if (read.Held && read.Kind == ReadKind.New && read.Units > 0 && !read.Scheduled && Volatile.Read(ref read.State) == Read)
+            {
+                Release(read);
+                unit = _destinations.Take(units);
+            }
+        }
+
+        return unit;
+    }
+
+    // A read not held, from where the last search ended; −1 when every read is held. A read a pool's disposal freed is let
+    // go of first.
+    private int Unheld()
+    {
+        for (var i = 0; i < _reads.Length; i++)
+        {
+            var r = (_cursor + i) % _reads.Length;
+            var read = _reads[r];
+            if (read.Held && Volatile.Read(ref read.State) == Free)
+            {
+                Let(read);
+            }
+
+            if (!read.Held)
+            {
+                _cursor = r + 1;
+                return r;
+            }
+        }
+
+        return -1;
     }
 
     // The pool's reader, registered the first time a page of its snapshots is asked for (design §5.5.2 "プール"): once a
@@ -808,17 +985,33 @@ internal sealed class PointPages
         return false;
     }
 
-    // A worker's turn: the first read asked for of a snapshot of its pool, taken by the exchange from Asked to Reading.
+    // A worker's turn: the first read asked for of a snapshot of its pool, taken by the exchange from Asked to Reading,
+    // with a sort source (design §5.5.2 "並べ替えの元"). With no read asked for, it looks at none; with no source free, it
+    // takes no read, and says so to the worker that gives the next source back.
     private int Take(PlotWorkerPool pool)
     {
-        if (Volatile.Read(ref _detached))
+        if (Volatile.Read(ref _detached) || Volatile.Read(ref _asked) == 0)
         {
             return -1;
         }
 
-        for (var r = 0; r < _reads.Length; r++)
+        var source = TakeSource();
+        if (source < 0)
         {
-            var read = _reads[r];
+            // The flag is written with a full barrier before the sources are read again, as a worker that gives a source back
+            // writes the sources before it reads the flag: either this finds the source, or that one sees the flag.
+            _ = Interlocked.Exchange(ref _starved, 1);
+            source = TakeSource();
+            if (source < 0)
+            {
+                return -1;
+            }
+        }
+
+        var reads = Volatile.Read(ref _reads);
+        for (var r = 0; r < reads.Length; r++)
+        {
+            var read = reads[r];
             if (Volatile.Read(ref read.State) != Asked || read.Pool != pool)
             {
                 continue;
@@ -832,24 +1025,68 @@ internal sealed class PointPages
             // The frame may have withdrawn the request and asked for another of another pool before the exchange: the
             // fields are read again now that they cannot change. Put back, the request's pool is woken, since its workers
             // may have passed the read over while this one held it.
+            _ = Interlocked.Decrement(ref _asked);
             var owner = read.Pool;
             if (owner == pool)
             {
+                read.Source = source;
                 return r;
             }
 
+            _ = Interlocked.Increment(ref _asked);
             Volatile.Write(ref read.State, Asked);
             owner?.Wake();
         }
 
+        GiveSource(source);
         return -1;
     }
 
+    // A sort source no worker reads into, taken by the exchange of its bit; −1 when all are.
+    private int TakeSource()
+    {
+        while (true)
+        {
+            var taken = Volatile.Read(ref _sources);
+            var source = BitOperations.TrailingZeroCount(~taken);
+            if (source >= Sources)
+            {
+                return -1;
+            }
+
+            if (Interlocked.CompareExchange(ref _sources, taken | (1 << source), taken) == taken)
+            {
+                return source;
+            }
+        }
+    }
+
+    // Gives a sort source back. A worker that found none, of this pool or another, may have gone to sleep: the pools of the
+    // reads asked for are woken.
+    private void GiveSource(int source)
+    {
+        _ = Interlocked.And(ref _sources, ~(1 << source));
+        if (Volatile.Read(ref _starved) == 0 || Interlocked.Exchange(ref _starved, 0) == 0)
+        {
+            return;
+        }
+
+        PlotWorkerPool? woken = null;
+        foreach (var read in Volatile.Read(ref _reads))
+        {
+            if (Volatile.Read(ref read.State) == Asked && read.Pool is { } owner && owner != woken)
+            {
+                owner.Wake();
+                woken = owner;
+            }
+        }
+    }
+
     // Reads a page on a worker (design §5.5.2 "ページの読み出し"): with a reference of its own to the snapshot, which stays
-    // readable until it is given back, into the read's first page, then in steps into its second.
+    // readable until it is given back, into the read's sort source, then in steps into its destination.
     private void ReadPage(int r)
     {
-        var read = _reads[r];
+        var read = Volatile.Read(ref _reads)[r];
         var snapshot = read.Key.Snapshot;
         try
         {
@@ -864,9 +1101,9 @@ internal sealed class PointPages
                 {
                     TestRead?.Invoke(snapshot, read.Key.Page);
                     var staging = _staging!;
-                    var ordered = staging.AsSpan(SourceOf(r), read.Points);
+                    var ordered = staging.AsSpan(SourceOf(read.Source), read.Points);
                     snapshot.ReadBlock((long)read.Key.Page * PagePoints, ordered);
-                    Place(ordered, staging.AsSpan(DestinationOf(r), read.Count), read.Key.Block, read.Step, _owner.StepsPerHalving);
+                    Place(ordered, staging.AsSpan(read.Destination, read.Count), read.Key.Block, read.Step, _owner.StepsPerHalving);
                 }
                 finally
                 {
@@ -881,18 +1118,21 @@ internal sealed class PointPages
             snapshot.Index.FailRead(exception);
         }
 
+        GiveSource(read.Source);
         Ended(read);
     }
 
     // The pool was disposed: a read asked for of it is read by no worker, and is freed (design §5.5.2 "読みの例外", Issue
     // #603's decision of 2026-11-27). It is no read's failure: the layer does not fail, and its page is not asked for again,
-    // since a disposed pool takes no request. Called by the pool's disposal, and by a request that saw the disposal begin.
+    // since a disposed pool takes no request. Called by the pool's disposal, and by a request that saw the disposal begin;
+    // the frame's thread lets the read go of its key and its destination when it next meets it.
     private void Abandon(PlotWorkerPool pool)
     {
-        foreach (var read in _reads)
+        foreach (var read in Volatile.Read(ref _reads))
         {
             if (read.Pool == pool && Interlocked.CompareExchange(ref read.State, Free, Asked) == Asked)
             {
+                _ = Interlocked.Decrement(ref _asked);
                 Woken();
             }
         }
@@ -955,9 +1195,9 @@ internal sealed class PointPages
     }
 
     /// <summary>
-    /// A read of a page (design §5.5.2 "読みの場所"): its state, which the frame's thread and the workers move, and what the
-    /// frame wrote before it asked. A worker writes only the state, the failure, and whether the copy was gone; the frame's
-    /// thread writes the rest, the generation also while a worker reads.
+    /// A read of a page (design §5.5.2 "読みの場所", "読みの記録"): its state, which the frame's thread and the workers move,
+    /// and what the frame wrote before it asked. A worker writes only the state, the failure, whether the copy was gone, and
+    /// its sort source; the frame's thread writes the rest, the generation also while a worker reads.
     /// </summary>
     private sealed class ReadSlot
     {
@@ -989,25 +1229,19 @@ internal sealed class PointPages
         public bool Lost;
         public Exception? Failure;
 
-        // The frame's thread withdraws a request a worker has not taken; one taken is read to the end. True when withdrawn:
-        // the read is the frame's again, and holds neither the snapshot nor the pool.
-        public bool Withdraw()
-        {
-            if (Interlocked.CompareExchange(ref State, Free, Asked) != Asked)
-            {
-                return false;
-            }
+        // The read is the frame's thread's, from its request until the thread lets it go (Let): its key is in the index of
+        // the reads, and its destination taken. A read a pool's disposal frees is held until the thread meets it.
+        public bool Held;
 
-            (Key, Pool) = (default, null);
-            return true;
-        }
+        // The destination, in units from the destinations' start, and its units: 0 for a page of no point.
+        public int Unit;
+        public int Units;
 
-        // The frame's thread lets a read go once no worker writes it: it holds neither the snapshot nor the pool.
-        public void Release()
-        {
-            (Scheduled, Failure, Key, Pool) = (false, null, default, null);
-            Volatile.Write(ref State, Free);
-        }
+        // The sort source the worker reads into: written by the worker that takes the read.
+        public int Source;
+
+        // Where the destination's points begin in the staging, after the sort sources.
+        public int Destination => (Sources * PagePoints) + (Unit * ReadUnit);
     }
 
     /// <summary>The pool's work of reading pages (design §8.1 "ページの読み出しの仕事"): a request a turn, before the builds' turns.</summary>

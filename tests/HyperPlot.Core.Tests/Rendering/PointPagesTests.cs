@@ -152,14 +152,15 @@ public sealed class PointPagesTests
     }
 
     /// <summary>
-    /// The reads asked for, being read, and read but not sent are 10 at most, over the plots of two pools that share the
-    /// cache, and a request past them waits for a later frame (design §5.5.2 "同時に読む数とステージング"); each pool's worker
-    /// reads only the pages of its own pool's indexes.
+    /// The reads asked for, being read, and read but not sent hold ten whole pages' bytes at most, over the plots of two
+    /// pools that share the cache, and a request past them waits for a later frame (design §5.5.2 "同時に読む数とステージング",
+    /// Issue #682); each pool's worker reads only the pages of its own pool's indexes.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - The built indexes of 400,000 uniform points (7 pages) each, on two pools of 1 worker each; one residency cache with
-    ///   no frame budget. The cache's hook holds every read, and records the thread and the pool of the snapshot read.
+    /// - The built indexes of 400,000 uniform points (6 whole pages and a last of 6,784 points, whose destination takes 64
+    ///   units of 128 points) each, on two pools of 1 worker each; one residency cache with no frame budget. The cache's
+    ///   hook holds every read, and records the thread and the pool of the snapshot read.
     ///
     /// Steps:
     /// - Start a frame and ask for the 7 pages of the first index, then the 7 of the second. Wait until both workers hold a
@@ -168,12 +169,13 @@ public sealed class PointPagesTests
     ///   again until every page is staged.
     ///
     /// Expected:
-    /// - The first 10 requests take reads and the other 4 do not: 10 reads in use, every request −1.
-    /// - Once read, the 10 pages are staged and the 4 others are not; the next frames read and stage those 4.
+    /// - The 7 pages of the first index and pages 0 to 2 and 6 of the second take reads, 9 whole pages and two of 64 units
+    ///   (7,274,496 B of 7,864,320): 11 reads in use, every request −1. Pages 3 to 5 of the second find no room.
+    /// - Once read, the 11 pages are staged and the 3 others are not; the next frames read and stage those 3.
     /// - Every thread that read read the pages of one pool only, and two threads read.
     /// </remarks>
     [Fact]
-    public void Reads_AreTenAtOnceOverPools()
+    public void Reads_HoldTenPagesBytesAtOnceOverPools()
     {
         var (ax, ay) = SpatialData.Uniform(400_000, seed: 87);
         var (bx, by) = SpatialData.Uniform(400_000, seed: 89);
@@ -199,7 +201,7 @@ public sealed class PointPagesTests
             }
         }
 
-        Assert.Equal(10, pages.ReadsInUse);
+        Assert.Equal((11, 7_274_496), (pages.ReadsInUse, pages.ReadBytesInUse));
         hold.WaitEntered(2);
         hold.Release();
         _ = pages.AwaitReads();
@@ -212,8 +214,8 @@ public sealed class PointPagesTests
             }
         }
 
-        Assert.Equal(10, staged);
-        Assert.Equal(10, pages.Uploads.Length);
+        Assert.Equal(11, staged);
+        Assert.Equal(11, pages.Uploads.Length);
         cache.Sent();
         for (var round = 0; round < 4 && pages.PagesInUse < 14; round++)
         {

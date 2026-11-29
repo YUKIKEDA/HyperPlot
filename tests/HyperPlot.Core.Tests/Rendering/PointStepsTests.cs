@@ -1,4 +1,5 @@
 using HyperPlot.Rendering;
+using HyperPlot.Testing;
 
 namespace HyperPlot.Tests;
 
@@ -191,23 +192,23 @@ public sealed class PointStepsTests
     }
 
     /// <summary>
-    /// A page not on the GPU takes a read before a page put again (design §5.5.2 "送り直し"): with every read taken, its
-    /// request takes a read asked for to put a page again that no worker has started.
+    /// A page not on the GPU takes a read before a page put again (design §5.5.2 "送り直し", "送り先"): with the reads' bytes
+    /// all taken, its request takes the room of a read asked for to put a page again that no worker has started.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - The built index of 1,000,000 uniform points (16 pages) on a pool of one worker; pages 0 to 8 on the GPU at step 2;
+    /// - The built index of 1,000,000 uniform points (16 pages) on a pool of one worker; pages 0 to 8 on the GPU at step 1;
     ///   a hook that holds the worker's next read.
     ///
     /// Steps:
-    /// - In a frame: ask for page 10 at step 2, and wait until the worker holds its read; ask for pages 0 to 8 at step 1 (9
-    ///   reads to put them again); ask for page 11 at step 2. Let the reads go and wait for them; in the next frame, ask for
-    ///   pages 10 and 11 again.
+    /// - In a frame: ask for page 10 at step 0, and wait until the worker holds its read; ask for pages 0 to 8 at step 0 (9
+    ///   reads to put them again, whole pages); ask for page 11 at step 0. Let the reads go and wait for them; in the next
+    ///   frame, ask for pages 10 and 11 again.
     ///
     /// Expected:
-    /// - The ten reads are taken before page 11 asks, and still ten after. Page 11 was read in the frame it asked: the next
-    ///   frame sends it, with page 10. Of the nine pages, eight are put again in the next frame.
-    /// - Without the rule, page 11 finds no read in its frame and is −1 in the next.
+    /// - Ten reads of whole pages, 7,864,320 B, are taken before page 11 asks, and still ten after. Page 11 was read in the
+    ///   frame it asked: the next frame sends it, with page 10. Of the nine pages, eight are put again in the next frame.
+    /// - Without the rule, page 11 finds no room in its frame and is −1 in the next.
     /// </remarks>
     [Fact]
     public void Reads_OfPagesNotOnTheGpu_ComeBeforeThoseOfPagesPutAgain()
@@ -219,40 +220,41 @@ public sealed class PointStepsTests
         cache.BeginFrame();
         for (var page = 0; page < 9; page++)
         {
-            _ = cache.Resident(snapshot, page, Block, step: 2);
+            _ = cache.Resident(snapshot, page, Block, step: 1);
         }
 
         using var hold = new Hold();
         cache.Points.TestRead = hold.Hook;
         cache.BeginFrame();
-        Assert.Equal(-1, cache.Points.Request(snapshot, 10, Block, step: 2));
+        Assert.Equal(-1, cache.Points.Request(snapshot, 10, Block));
         hold.WaitEntered(1);
         for (var page = 0; page < 9; page++)
         {
-            Assert.True(cache.Points.Request(snapshot, page, Block, step: 1) >= 0);
+            Assert.True(cache.Points.Request(snapshot, page, Block) >= 0);
         }
 
-        Assert.Equal(10, cache.Points.ReadsInUse);
-        Assert.Equal(-1, cache.Points.Request(snapshot, 11, Block, step: 2));
+        Assert.Equal((10, PointPages.ReadPages * Page), (cache.Points.ReadsInUse, cache.Points.ReadBytesInUse));
+        Assert.Equal(-1, cache.Points.Request(snapshot, 11, Block));
         Assert.Equal(10, cache.Points.ReadsInUse);
 
         hold.Release();
         _ = cache.Points.AwaitReads();
         cache.BeginFrame();
         cache.Unbounded = true;
-        Assert.True(cache.Points.Request(snapshot, 10, Block, step: 2) >= 0);
-        Assert.True(cache.Points.Request(snapshot, 11, Block, step: 2) >= 0);
+        Assert.True(cache.Points.Request(snapshot, 10, Block) >= 0);
+        Assert.True(cache.Points.Request(snapshot, 11, Block) >= 0);
         for (var page = 0; page < 9; page++)
         {
-            _ = cache.Points.Request(snapshot, page, Block, step: 1);
+            _ = cache.Points.Request(snapshot, page, Block);
         }
 
         Assert.Equal(8, cache.Points.Rebuilt);
     }
 
     /// <summary>
-    /// A page put again at fewer points takes a read before a page not on the GPU (design §5.5.2 "送り直し", Issue #674):
-    /// the room the pages not on the GPU wait for comes only from the pages that shrink.
+    /// A page put again at fewer points takes a read before a page not on the GPU (design §5.5.2 "送り直し", "送り先", Issue
+    /// #674): the room the pages not on the GPU wait for comes only from the pages that shrink. A read that yields is let go
+    /// of one at a time, until the room is free (Issue #682).
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -260,14 +262,15 @@ public sealed class PointStepsTests
     ///   pages 0 to 9 on the GPU at step 0, which fill the budget; a hook that holds the worker's next read.
     ///
     /// Steps:
-    /// - In a frame: ask for pages 10 to 19 at step 1 (10 reads; the worker holds the first); ask for pages 0 to 9 at step
-    ///   1, whose pages hold more points while the cache has no room. Let the reads go and wait for them; in the next frame,
-    ///   ask for pages 0 to 9 at step 1 again.
+    /// - In a frame: ask for pages 10 to 19 at step 0 (10 reads of whole pages, all the reads' bytes; the worker holds the
+    ///   first); ask for pages 0 to 9 at step 1, whose pages hold more points while the cache has no room. Let the reads go
+    ///   and wait for them; in the next frame, ask for pages 0 to 9 at step 1 again.
     ///
     /// Expected:
-    /// - Ten reads are taken after each round of requests: the nine pages not on the GPU whose reads no worker had taken
-    ///   give them to nine of the pages that shrink. In the next frame those nine pages are put again at step 1.
-    /// - Without the rule, the pages that shrink find no read, and none is put again.
+    /// - Ten reads are taken after the pages not on the GPU, and fifteen after the pages that shrink: each read of a page not
+    ///   on the GPU that no worker had taken gives its whole page's room to two of the pages that shrink, half a page each,
+    ///   so five give theirs. In the next frame the ten pages are put again at step 1.
+    /// - Without the rule, the pages that shrink find no room, and none is put again.
     /// </remarks>
     [Fact]
     public void Reads_OfPagesThatShrink_ComeBeforeThoseOfPagesNotOnTheGpu()
@@ -285,11 +288,11 @@ public sealed class PointStepsTests
         using var hold = new Hold();
         cache.Points.TestRead = hold.Hook;
         cache.BeginFrame();
-        Assert.Equal(-1, cache.Points.Request(snapshot, 10, Block, step: 1));
+        Assert.Equal(-1, cache.Points.Request(snapshot, 10, Block));
         hold.WaitEntered(1);
         for (var page = 11; page < 20; page++)
         {
-            Assert.Equal(-1, cache.Points.Request(snapshot, page, Block, step: 1));
+            Assert.Equal(-1, cache.Points.Request(snapshot, page, Block));
         }
 
         Assert.Equal(10, cache.Points.ReadsInUse);
@@ -298,7 +301,7 @@ public sealed class PointStepsTests
             Assert.True(cache.Points.Request(snapshot, page, Block, step: 1) >= 0);
         }
 
-        Assert.Equal(10, cache.Points.ReadsInUse);
+        Assert.Equal(15, cache.Points.ReadsInUse);
         hold.Release();
         _ = cache.Points.AwaitReads();
         cache.BeginFrame();
@@ -308,12 +311,62 @@ public sealed class PointStepsTests
             _ = cache.Points.Request(snapshot, page, Block, step: 1);
         }
 
-        Assert.Equal(9, cache.Points.Rebuilt);
+        Assert.Equal(10, cache.Points.Rebuilt);
     }
 
     /// <summary>
-    /// The pages put again and the pages not on the GPU share a frame's upload and the ten reads (design §5.5.2 "送り直し"):
-    /// no frame stages more than 4,194,304 B, and no more than ten reads are taken at once, until every page holds the step.
+    /// A page put again at fewer points takes the room of a page not on the GPU that was read and not staged, once no read
+    /// that yields is left asked for (design §5.5.2 "6 本目の実装" "読みの順", "送り先"): such a page could be put only in the
+    /// room the pages that shrink free.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A cache of a budget of 10 pages; the built index of 1,300,000 uniform points (20 pages); pages 0 to 9 on the GPU at
+    ///   step 0, which fill the budget.
+    ///
+    /// Steps:
+    /// - In a frame, ask for pages 10 to 19 at step 0 (10 reads of whole pages, all the reads' bytes), and wait for the
+    ///   reads. In the next frame, ask for pages 0 to 9 at step 1, whose pages hold more points while the cache has no room.
+    ///
+    /// Expected:
+    /// - Ten reads, read, before the next frame; fifteen after it: five of the pages read give their whole page's room to two
+    ///   of the pages that shrink each.
+    /// - Without the rule, the pages that shrink find no room, and ten reads stay.
+    /// </remarks>
+    [Fact]
+    public void Reads_OfPagesThatShrink_TakeTheRoomOfPagesReadAndNotStaged()
+    {
+        var (xs, ys) = SpatialData.Uniform(1_300_000, seed: 690);
+        using var built = SpatialBuilt.Of(xs, ys);
+        var snapshot = built.Snapshot;
+        var cache = new ResidencyCache(10 * Page);
+        cache.BeginFrame();
+        for (var page = 0; page < 10; page++)
+        {
+            _ = cache.Resident(snapshot, page, Block);
+        }
+
+        cache.BeginFrame();
+        for (var page = 10; page < 20; page++)
+        {
+            Assert.Equal(-1, cache.Points.Request(snapshot, page, Block));
+        }
+
+        _ = cache.Points.AwaitReads();
+        Assert.Equal(10, cache.Points.ReadsInUse);
+        cache.BeginFrame();
+        for (var page = 0; page < 10; page++)
+        {
+            Assert.True(cache.Points.Request(snapshot, page, Block, step: 1) >= 0);
+        }
+
+        Assert.Equal((15, PointPages.ReadPages * Page), (cache.Points.ReadsInUse, cache.Points.ReadBytesInUse));
+    }
+
+    /// <summary>
+    /// The pages put again and the pages not on the GPU share a frame's upload and the reads' bytes (design §5.5.2 "送り直し",
+    /// "同時に読む数とステージング"): no frame stages more than 4,194,304 B, and the reads hold no more than ten whole pages'
+    /// bytes at once, until every page holds the step.
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -324,7 +377,7 @@ public sealed class PointStepsTests
     ///   until every page is on the GPU at step 0.
     ///
     /// Expected:
-    /// - In each frame the bytes staged are at most 4,194,304 and the reads taken at most 10; the 20 pages were put again
+    /// - In each frame the bytes staged are at most 4,194,304 and the reads hold at most 7,864,320 B; the 20 pages were put again
     ///   once each, and the 31 pages are in use at step 0.
     /// </remarks>
     [Fact]
@@ -350,7 +403,7 @@ public sealed class PointStepsTests
             {
                 var slot = cache.Points.Request(snapshot, page, Block);
                 done &= slot >= 0 && cache.Points.StepOf(slot) == 0;
-                Assert.InRange(cache.Points.ReadsInUse, 0, PointPages.ReadSlots);
+                Assert.InRange(cache.Points.ReadBytesInUse, 0, PointPages.ReadPages * Page);
             }
 
             Assert.InRange(cache.BytesThisTick, 0, ResidencyCache.FrameUpload);
@@ -573,6 +626,335 @@ public sealed class PointStepsTests
         Assert.Equal(Array.IndexOf(marked, true), drawn.First(0, Count));
         Assert.True(new DrawnPoints(Count, block, 0, 1).Draws(1));
         Assert.False(new DrawnPoints(Count, block, 0, 1).Thins);
+    }
+
+    /// <summary>
+    /// The reads hold ten whole pages' bytes at once, whatever the step (design §5.5.2 "同時に読む数とステージング", Issue
+    /// #682): ten whole pages, or twenty pages of step 1; the next request asks for no read.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The built index of 1,400,000 uniform points (21 whole pages) on a pool of one worker; a hook that holds every read.
+    ///
+    /// Steps:
+    /// - In a frame, ask for pages 0 to 20 at the step of the case.
+    ///
+    /// Expected:
+    /// - 10 reads at step 0 and 20 at step 1, holding 7,864,320 B; every request −1.
+    /// - With the reads counted as pages, step 1 takes 10 reads, 3,932,160 B.
+    /// </remarks>
+    [Theory]
+    [InlineData(0, 10)]
+    [InlineData(1, 20)]
+    public void Reads_HoldTenWholePagesBytes_AtAnyStep(int step, int reads)
+    {
+        var (xs, ys) = SpatialData.Uniform(1_400_000, seed: 684);
+        using var built = SpatialBuilt.Of(xs, ys, workers: 1);
+        var cache = new ResidencyCache();
+        using var hold = new Hold();
+        cache.Points.TestRead = hold.Hook;
+        cache.BeginFrame();
+        for (var page = 0; page < 21; page++)
+        {
+            Assert.Equal(-1, cache.Points.Request(built.Snapshot, page, Block, step));
+        }
+
+        Assert.Equal((reads, PointPages.ReadPages * Page), (cache.Points.ReadsInUse, cache.Points.ReadBytesInUse));
+    }
+
+    /// <summary>
+    /// Pages of step 1 fill every frame's upload once the first reads are in (design §5.5.2 "同時に読む数とステージング",
+    /// Issue #682): the reads hold two frames of them, so no frame between sends nothing.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The built index of 2,000,000 uniform points (30 whole pages and a last of 33,920 points).
+    ///
+    /// Steps:
+    /// - Frames that each ask for pages 0 to 30 at step 1, the reads waited for and the uploads counted as sent after each,
+    ///   until every page is on the GPU; read the bytes each frame staged.
+    ///
+    /// Expected:
+    /// - The first frame stages nothing (it asks for reads), and each frame after it until the last stages 10 pages of step
+    ///   1 (3,932,160 B) or the rest: 0, 10, 10, 10, then the last page, in 5 frames.
+    /// - With the reads counted as pages, the frames stage 0 and 10 pages in turn, and take 8 frames.
+    /// </remarks>
+    [Fact]
+    public void PagesOfStepOne_FillEveryFramesUpload()
+    {
+        const int Pages = 31;
+        var (xs, ys) = SpatialData.Uniform(2_000_000, seed: 685);
+        using var built = SpatialBuilt.Of(xs, ys);
+        var cache = new ResidencyCache();
+        var staged = new List<long>();
+        for (var frame = 0; frame < 20 && cache.Points.PagesInUse < Pages; frame++)
+        {
+            cache.BeginFrame();
+            for (var page = 0; page < Pages; page++)
+            {
+                _ = cache.Points.Request(built.Snapshot, page, Block, step: 1);
+            }
+
+            staged.Add(cache.BytesThisTick);
+            _ = cache.Points.AwaitReads();
+            cache.Sent();
+        }
+
+        const long Ten = 10 * Page / 2;
+        Assert.Equal([0, Ten, Ten, Ten, PointPages.KeptOfPage(33_920, Block, 1, 1) * (long)PointPages.PointBytes], staged);
+    }
+
+    /// <summary>
+    /// A read without room lets go of the reads that yield to it one at a time, until its room is free (design §5.5.2
+    /// "送り先", Issue #682's decision 3): the buddy of a read let go of joins it only when the buddy is free too.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The built index of 1,500,000 uniform points (22 whole pages) on a pool of one worker; pages 0 to 19 on the GPU at
+    ///   step 2; a hook that holds the worker's next read.
+    ///
+    /// Steps:
+    /// - In a frame: ask for pages 0 to 19 at step 1 (20 reads to put them again at more points, half a page each, the
+    ///   reads' bytes all taken), and wait until the worker holds the first. Ask for page 20 at step 0 (a whole page), then
+    ///   for page 21 at step 1.
+    ///
+    /// Expected:
+    /// - Page 20 lets go of the reads of pages 1, 2, and 3: page 1's half joins nothing, since the worker reads page 0's,
+    ///   and pages 2's and 3's join into the whole page it takes. 18 reads, 7,471,104 B. Page 21 takes page 1's half without
+    ///   letting another go: 19 reads, 7,864,320 B.
+    /// </remarks>
+    [Fact]
+    public void Read_WithoutRoom_LetsGoOfThoseThatYieldUntilTheRoomIsFree()
+    {
+        var (xs, ys) = SpatialData.Uniform(1_500_000, seed: 686);
+        using var built = SpatialBuilt.Of(xs, ys, workers: 1);
+        var snapshot = built.Snapshot;
+        var cache = new ResidencyCache();
+        cache.BeginFrame();
+        for (var page = 0; page < 20; page++)
+        {
+            _ = cache.Resident(snapshot, page, Block, step: 2);
+        }
+
+        using var hold = new Hold();
+        cache.Points.TestRead = hold.Hook;
+        cache.BeginFrame();
+        for (var page = 0; page < 20; page++)
+        {
+            Assert.True(cache.Points.Request(snapshot, page, Block, step: 1) >= 0);
+        }
+
+        hold.WaitEntered(1);
+        Assert.Equal((20, PointPages.ReadPages * Page), (cache.Points.ReadsInUse, cache.Points.ReadBytesInUse));
+        Assert.Equal(-1, cache.Points.Request(snapshot, 20, Block));
+        Assert.Equal((18, (PointPages.ReadPages * Page) - (Page / 2)), (cache.Points.ReadsInUse, cache.Points.ReadBytesInUse));
+        Assert.Equal(-1, cache.Points.Request(snapshot, 21, Block, step: 1));
+        Assert.Equal((19, PointPages.ReadPages * Page), (cache.Points.ReadsInUse, cache.Points.ReadBytesInUse));
+    }
+
+    /// <summary>
+    /// A request that found no room searches again in the same frame once a read lets room go (design §5.5.2 "送り先"): the
+    /// frame skips the search only while nothing was freed since a request of the kind and size found none.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The built indexes of 700,000 uniform points (10 whole pages) on a pool of one worker, and of 100,000 points; a hook
+    ///   that holds the worker's next read.
+    ///
+    /// Steps:
+    /// - In a frame: ask for the 10 whole pages of the first index (all the reads' bytes); ask for page 0 of the second.
+    ///   Give the first index's snapshot back (its reads asked for are withdrawn), and ask for page 0 of the second again.
+    ///
+    /// Expected:
+    /// - The first request of the second index takes no read: 10 reads. After the first index is given back, one read is
+    ///   being read and the second request of the second index takes a read: 2 reads.
+    /// - With the search skipped for the rest of the frame, the second request takes none either.
+    /// </remarks>
+    [Fact]
+    public void Request_AfterRoomWasLetGo_SearchesAgainInTheFrame()
+    {
+        var (xs, ys) = SpatialData.Uniform(700_000, seed: 691);
+        using var built = SpatialBuilt.Of(xs, ys, workers: 1);
+        var (ox, oy) = SpatialData.Uniform(100_000, seed: 692);
+        using var other = SpatialBuilt.Of(ox, oy);
+        var cache = new ResidencyCache();
+        using var hold = new Hold();
+        cache.Points.TestRead = hold.Hook;
+        cache.BeginFrame();
+        for (var page = 0; page < 10; page++)
+        {
+            _ = cache.Points.Request(built.Snapshot, page, Block);
+        }
+
+        _ = cache.Points.Request(other.Snapshot, 0, Block);
+        Assert.Equal(10, cache.Points.ReadsInUse);
+        hold.WaitEntered(1);
+        cache.Points.Forget(built.Snapshot);
+        _ = cache.Points.Request(other.Snapshot, 0, Block);
+        Assert.Equal(2, cache.Points.ReadsInUse);
+    }
+
+    /// <summary>
+    /// The reads a pool's disposal frees give their room back (design §5.5.2 "読みの例外", "送り先"): the disposal frees them
+    /// on its own thread, and the frame's thread lets them go of their destinations and snapshots when the next frame
+    /// starts, or when their snapshot is given back.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The built index of 700,000 uniform points (10 whole pages) on a pool of one worker, and that of 100,000 points on
+    ///   another; a hook that holds the worker's next read.
+    ///
+    /// Steps:
+    /// - In a frame, ask for the first index's 10 whole pages (all the reads' bytes), and wait until the worker holds the
+    ///   first. Dispose of the first pool on another thread; once it is disposing, let the read go, and wait for the
+    ///   disposal, which frees the nine reads asked for. Then, by the case, give the first index's snapshot back, or start
+    ///   the next frame; ask for page 0 of the second index.
+    ///
+    /// Expected:
+    /// - One read left, read; then the request takes a read in the room the freed reads held: 2 reads after the frame starts,
+    ///   and 1 once the snapshot is given back, which lets the read go too.
+    /// - Without the frame's thread letting the freed reads go, their room stays taken and the request takes none.
+    /// </remarks>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reads_OfADisposedPool_GiveTheirRoomBack(bool forget)
+    {
+        var (xs, ys) = SpatialData.Uniform(700_000, seed: 693);
+        using var built = SpatialBuilt.Of(xs, ys, workers: 1);
+        var (ox, oy) = SpatialData.Uniform(100_000, seed: 694);
+        using var other = SpatialBuilt.Of(ox, oy);
+        var cache = new ResidencyCache();
+        using var hold = new Hold();
+        cache.Points.TestRead = hold.Hook;
+        cache.BeginFrame();
+        for (var page = 0; page < 10; page++)
+        {
+            _ = cache.Points.Request(built.Snapshot, page, Block);
+        }
+
+        hold.WaitEntered(1);
+        var pool = built.Index.Pool;
+        var disposal = Task.Run(pool.Dispose, TestContext.Current.CancellationToken);
+        Assert.True(SpinWait.SpinUntil(() => pool.IsDisposed, TimeSpan.FromSeconds(30)), "The pool was not disposed in 30 s.");
+        hold.Release();
+        await disposal.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Assert.Equal(1, cache.Points.ReadsInUse);
+        if (forget)
+        {
+            cache.Points.Forget(built.Snapshot);
+        }
+        else
+        {
+            cache.BeginFrame();
+        }
+
+        Assert.True(cache.Points.Request(other.Snapshot, 0, Block) < 0);
+        Assert.Equal((forget ? 1 : 2, (forget ? 1 : 2) * Page), (cache.Points.ReadsInUse, cache.Points.ReadBytesInUse));
+    }
+
+    /// <summary>
+    /// At most ten workers read at once, one a sort source (design §5.5.2 "並べ替えの元", Issue #682): the reads past them
+    /// wait for a source, and a worker that gives one back wakes the pool of a read that found none, of another pool too.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The built index of 1,400,000 uniform points (21 whole pages) on a pool of 12 workers, and that of 100,000 points on
+    ///   a pool of one worker; a hook that holds every read and counts the reads in it at once.
+    ///
+    /// Steps:
+    /// - In a frame, ask for pages 0 to 18 of the first index at step 1 (19 reads), and wait until ten reads are held. Ask
+    ///   for page 0 of the second index at step 1. Let the reads go, and wait for them on another thread, with a watchdog.
+    ///
+    /// Expected:
+    /// - Ten sources in use while ten reads are held; at most ten reads were in the hook at once; the wait ends, with every
+    ///   read ended, the second index's included, and no source in use.
+    /// - Without the wake, the second pool's worker, which found no source, sleeps through the end of the reads, and the
+    ///   wait does not end.
+    /// </remarks>
+    [Fact]
+    public async Task Readers_AreTenAtOnce_AndWakeThePoolsThatFoundNoSource()
+    {
+        var (xs, ys) = SpatialData.Uniform(1_400_000, seed: 687);
+        using var built = SpatialBuilt.Of(xs, ys, workers: 12);
+        var (ox, oy) = SpatialData.Uniform(100_000, seed: 688);
+        using var other = SpatialBuilt.Of(ox, oy, workers: 1);
+        var cache = new ResidencyCache();
+        using var hold = new Hold();
+        var (inside, most) = (0, 0);
+        cache.Points.TestRead = (snapshot, page) =>
+        {
+            var now = Interlocked.Increment(ref inside);
+            InterlockedMax(ref most, now);
+            hold.Hook(snapshot, page);
+            _ = Interlocked.Decrement(ref inside);
+        };
+        cache.BeginFrame();
+        for (var page = 0; page < 19; page++)
+        {
+            _ = cache.Points.Request(built.Snapshot, page, Block, step: 1);
+        }
+
+        hold.WaitEntered(10);
+        Assert.Equal(10, cache.Points.SourcesInUse);
+        _ = cache.Points.Request(other.Snapshot, 0, Block, step: 1);
+        hold.Release();
+        _ = await Task.Run(cache.Points.AwaitReads, TestContext.Current.CancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Assert.Equal((0, 20), (cache.Points.SourcesInUse, cache.Points.ReadsInUse));
+        Assert.InRange(Volatile.Read(ref most), 1, PointPages.Sources);
+    }
+
+    /// <summary>
+    /// The frames that read and send pages of a step allocate nothing once the reads are made (design §5.5.2 "読みの記録",
+    /// invariant 3, Issue #682): the index of the reads, the destinations, and the list of the reads staged take nothing.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The built index of 2,000,000 uniform points (31 pages); a cache whose first request made its reads.
+    ///
+    /// Steps:
+    /// - The measured run: let every page go, as a lost device does, and run frames that ask for the 31 pages at step 1,
+    ///   wait for the reads, and count the uploads as sent, until every page is on the GPU. Warm up once, and count one run.
+    ///
+    /// Expected:
+    /// - 0 bytes; the counted run put the 31 pages on the GPU.
+    /// </remarks>
+    [Fact]
+    public void FramesThatReadPagesOfAStep_AllocateNothing()
+    {
+        const int Pages = 31;
+        var (xs, ys) = SpatialData.Uniform(2_000_000, seed: 689);
+        using var built = SpatialBuilt.Of(xs, ys);
+        var cache = new ResidencyCache();
+        cache.BeginFrame();
+        _ = cache.Points.Request(built.Snapshot, 0, Block, step: 1);
+        _ = cache.Points.AwaitReads();
+        PerformanceAssert.DoesNotAllocate(() =>
+        {
+            cache.Reset();
+            for (var frame = 0; frame < 50 && cache.Points.PagesInUse < Pages; frame++)
+            {
+                cache.BeginFrame();
+                for (var page = 0; page < Pages; page++)
+                {
+                    _ = cache.Points.Request(built.Snapshot, page, Block, step: 1);
+                }
+
+                _ = cache.Points.AwaitReads();
+                cache.Sent();
+            }
+        });
+        Assert.Equal(Pages, cache.Points.PagesInUse);
+    }
+
+    private static void InterlockedMax(ref int most, int value)
+    {
+        var seen = Volatile.Read(ref most);
+        while (value > seen && Interlocked.CompareExchange(ref most, value, seen) is var was && was != seen)
+        {
+            seen = was;
+        }
     }
 
     // Stages a page at a step in a frame of a cache and returns its staged points.
