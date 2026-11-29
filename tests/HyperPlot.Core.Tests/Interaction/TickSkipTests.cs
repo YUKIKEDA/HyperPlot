@@ -417,8 +417,9 @@ public sealed class TickSkipTests : IDisposable
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - One engine, or two, of a line on one null backend; the first engine's view moves between two whole views each tick
-    ///   it draws, so that it records.
+    /// - One engine, or two, of a line on one null backend, whose frames wait for the indexes, so that the plots are settled
+    ///   before the warm-up (.cursor/rules/bench.mdc); the first engine's view moves between two whole views each tick it
+    ///   draws, so that it records.
     ///
     /// Steps:
     /// - 20 ticks, the count 2 and 0 in turn: move the view, draw each engine. Warm up twice, collect, and count one run.
@@ -436,7 +437,9 @@ public sealed class TickSkipTests : IDisposable
         for (var k = 0; k < engines; k++)
         {
             all[k] = Engine(backend, Line());
+            all[k].WaitsForIndexes = true;
             all[k].RenderFrame();
+            Assert.False(all[k].IsProvisional, "The first frame of an engine that waits for its indexes is provisional.");
         }
 
         var (turn, skipped) = (0, 0);

@@ -1100,3 +1100,63 @@ HyperPlot.E2E.exe budget engines <1|2> <move|still> [1 tick 1 行のファイル
 ### 再現
 
 `dotnet publish benchmarks/HyperPlot.E2E -c Release -r win-x64 -o <dir>` の後、`<dir>/HyperPlot.E2E.exe views auto uniform uniform`、`views auto cluster:10 cluster:10`、`views auto uniform cluster:10`、`views auto cluster:14 cluster:14`、`views auto uniform tiny`、`views auto figure uniform uniform`、`views points figure uniform uniform`。B は、`origin/main` の作業ツリーに `ViewsScene.cs`、`Program.cs` の `views` の分岐、`HyperPlot.Rendering.D3D11.csproj` の `HyperPlot.E2E` への `InternalsVisibleTo` を足して発行した。生の出力は `.dev/out/p680-views.txt`
+
+## GPU の先行: 終わっていないフレームが 2 つ以上なら tick を飛ばす（Issue #686）
+
+設計 §9 の「GPU の先行（Issue #677）」の場面を、実装の後に、入れる前の `main`（01b4820）と交互に測った。直す前と試作の (c) の値は Issue #677 の Result（試作のブランチの b287609、タグ `r3b2-gpu-lead-spike`）。
+
+### 条件
+
+| 項目 | 値 |
+| --- | --- |
+| 機械 | 参照機（要件 §5）: Intel Core i5-13400F、GeForce RTX 3060 Ti、Windows 11 |
+| ビルド | `HyperPlot.E2E` の NativeAOT Release（win-x64、発行の警告 0、優先度 High）。この形はブランチ `feat/686-skip-tick` の 9f38b93（4,695,040 B）。`main` は 01b4820 に `LeadScene.cs` と `Program.cs` の場面の登録だけを足した木（4,693,504 B）で、`LeadScene.Skipped` が偽を返す 1 行だけが違う（`main` には `LastFrameSkipped` がない） |
+| 場面 | `lead`（`benchmarks/HyperPlot.E2E/LeadScene.cs`）: 1 つの `D3D11Backend` に 1,920 × 1,080 のエンジン、`Points` の層（6 DIP、不透明度 0.6、円、シード k + 1）。ビューを tick ごとに動かし、tick は 16.7 ms ごと（`timeBeginPeriod(1)`）。ウォームアップ 120 tick の後に、2 つのエンジンは 600 tick、1 つは 1,200 tick |
+| データ | 「2 つ」: σ 10 の塊の 8e6 点を 2 つ。「1 つ」: σ 10 の塊の 1e7 点。「詰まらない」: 一様な 8e6 点。「WPF の形」: σ 10 の塊の 1e7 点を、外のフレームの中で `RenderFrame` と `D3D11SharedSurface.Present`（飛ばした tick は `Present` しない）、その後に `TryTakeCompleted` |
+| 遅れ | tick f で `SetView` した時刻から、そのビューを描いた最初のフレームの問い合わせの組を、フレームのタイマーが読めた時刻まで。場面は tick の間に約 1 ms ごとにタイマーの読み（private の `Poll`）を呼ぶ。試作のイベントの問い合わせの代わりで、両方のビルドで同じ読み方である |
+| 先行 | そのフレームが終わったと読めた時刻までに、それより後に閉じたフレームの数 |
+| 順 | 1 巡に 4 場面、場面ごとに `main`、この形、この形、`main`（`M B B M`） |
+| ほかのプロセス | 1 巡目 1.35〜5.88 コア、3 巡目 3.76〜12.59 コア |
+| GPU のクロック | 3 巡目: 2,017 標本のうち 1,983 が P0、1,665〜1,950 MHz（p50 1,935）。1 巡目と 2 巡目の記録は 3 巡目の記録で上書きした（場面の GPU 時間は両方のビルドで同じ） |
+
+### 数えない巡
+
+2 巡目は、両方のビルドのどの回も、GPU が詰まらない場面も含めて、tick の間隔が 26.30〜26.84 ms だった（1 巡目と 3 巡目のこの形は 16.86〜18.13 ms）。16.7 ms ごとの場面になっておらず、1 つのエンジンでも GPU が詰まらない（`main` の先行が 0〜52 フレーム）ので、数えない。1 巡目の 2 つ（詰まらない場面の 1 回目の `main` 22.07 ms、WPF の形の 2 回目の `main` 26.88 ms）も同じく数えない。tick の間隔は場面が回ごとに書く（`tick_period_ms`）。
+
+### 結果（1 巡目と 3 巡目、ms）
+
+| 場面 | ビルド | 回 | 遅れ p50 | 遅れ p95 | 先行 p50 / p95 | 描いた数 /s | 飛ばした tick | tick の CPU p50 / p95 | GPU／フレーム p50 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2 つ | `main` | 4 | 879.2〜922.0 | 905.4〜952.8 | 63 / 63 | 73.9〜77.1 | 0 | 27.08〜28.36 / 27.94〜29.49 | 13.55〜14.20 |
+| 2 つ | この形 | 4 | 32.32〜33.33 | 49.65〜51.37 | 1 / 2 | 70.6〜71.8 | 233〜240 / 600（エンジンごとに同じ） | 0.73〜1.17 / 1.58〜2.68 | 13.61〜13.94 |
+| 1 つ | `main` | 4 | 1,126.5〜1,209.0 | 1,225.8〜1,251.8 | 60〜63 / 63 | 55.4〜56.5 | 0 | 1.20〜18.30 / 19.16〜19.63 | 18.46〜18.82 |
+| 1 つ | この形 | 4 | 29.78〜31.20 | 38.48〜40.19 | 1 / 1 | 52.9〜54.4 | 76〜107 / 1,200 | 0.50〜0.54 / 2.57〜2.62 | 18.40〜18.85 |
+| 詰まらない | `main` | 3 | 10.00〜10.08 | 10.83〜11.17 | 0 / 0 | 58.9〜59.3 | 0 | 0.47〜0.70 / 0.62〜0.91 | 8.39〜8.65 |
+| 詰まらない | この形 | 4 | 10.00〜10.01 | 10.62〜10.85 | 0 / 0 | 59.2〜59.3 | 0 | 0.44〜0.50 / 0.63〜0.77 | 8.38〜8.61 |
+| WPF の形 | `main` | 3 | 610.9〜616.8 | 636.8〜645.7 | 31 / 31 | 54.1〜54.7 | 0 | 18.51〜18.70 / 19.41〜19.70 | 18.57〜18.79 |
+| WPF の形 | この形 | 4 | 30.22〜31.26 | 39.04〜40.03 | 1 / 1 | 51.7〜54.1 | 75〜99 / 1,200 | 0.49〜0.53 / 2.52〜2.57 | 18.50〜18.75 |
+
+- **遅れ**: 試作の (c)（2 つ 32.4〜33.4 / 50.2〜51.5 ms、1 つ 30.6〜31.9 / 40.1〜42.0 ms）と同じくらいで、`main` の 0.6〜1.2 s から下がった。WPF の形（試作は直す前だけを測った）も 30〜31 / 39〜40 ms になった
+- **描いた数**: 同じ巡の `main` との比で、2 つのエンジンは 1 巡目 −6.5 %、3 巡目 −5.2 %、1 つは −3.6 % と −4.3 %、WPF の形は −3.3 % と −1.8 %（試作は −7 % と −5 %）。2 つのエンジンは 1 tick に GPU で 27 ms ほど働くので、16.7 ms の tick の約 6 割しか描けず、飛ばした tick は 2 つのエンジンで同じ数だった（tick 単位でそろえる決めのとおり）
+- **UI のスレッドの待ち**: tick の CPU 時間は p50 0.44〜1.17 ms、p95 0.63〜2.68 ms で、`main` が 2 つのエンジンで待つ 27〜28 ms（`Flush` の中、Issue #677 の Result）はない。この形の tick の最大は 4.02 ms。`Flush` の中の待ちだけを分けては測っていないが、tick の時間がその上限である
+- **飛ばす決めの段**: 飛ばした `RenderFrame`（`FramesInFlight` を読んで決め、描き直しを求めるまで）の時間は、エンジンの道で p50 0.000〜0.002 ms、p95 0.008〜0.031 ms、WPF の形（外のフレームを開いて閉じる分を含む）で p50 0.005〜0.006 ms、p95 0.018〜0.084 ms。最大は、飛ばした tick のある 12 回のうち 10 回で 1.96〜2.45 ms だった（ほかの 2 回は 0.014 ms と 0.088 ms）。その呼び出しのどこで時間がかかったかは、この記録では分けていない（下の「残り」）
+- **GPU が詰まらない場面**: 遅れ・描いた数・tick の時間は `main` と同じで、飛ばした tick は 0
+- **確保**: どの回も、ウォームアップの後の tick で 0 B（数える前にガベージコレクションは入れていない）
+- **AMD と Intel の GPU**: 測れる機械がなく、測っていない。N = 2 が過剰に飛ばすか、`Flush` の待ちが残るかは、参照機の値だけである
+
+### 残り
+
+- 飛ばした `RenderFrame` の最大の 2 ms ほどの呼び出しの内訳（上の「飛ばす決めの段」）
+- 2 巡目の tick の間隔が 26 ms になったこと（上の「数えない巡」）。場面が tick の間隔を見張り、外れた回を数えない形にするか
+
+### 再現
+
+```powershell
+# 両方のビルドを発行する（main は 01b4820 の worktree に、この形の LeadScene.cs と Program.cs を写し、Skipped を false にする）
+dotnet publish benchmarks/HyperPlot.E2E -c Release -r win-x64 -o <dir>
+# 1 回（host は engine か shared、層はエンジンの数だけ）
+<dir>/HyperPlot.E2E.exe lead engine 600 cluster:10 cluster:10
+<dir>/HyperPlot.E2E.exe lead engine 1200 cluster:10@1e7
+<dir>/HyperPlot.E2E.exe lead engine 1200 uniform
+<dir>/HyperPlot.E2E.exe lead shared 1200 cluster:10@1e7
+```
