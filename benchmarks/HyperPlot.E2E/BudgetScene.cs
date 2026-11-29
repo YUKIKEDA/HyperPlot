@@ -76,9 +76,10 @@ internal static class BudgetScene
     }
 
     /// <summary>
-    /// The fill of the whole view of a Points layer past the budget (design §9, Issue #682): once the index has its full
-    /// snapshot, the frames until none is provisional, with the bytes sent and the reads in flight a frame, and the time of
-    /// the pages' start of a frame, which looks at every read, during the fill and over 300 frames after it.
+    /// The fill of the whole view of a Points layer past the budget (design §9, Issue #682): once the index has published
+    /// its last full snapshot, the frames until one finds every page it asks for on the GPU and is not provisional, with the
+    /// bytes sent and the reads in flight a frame, and the time of the pages' start of a frame, which looks at every read,
+    /// during the fill and over 300 frames after it.
     /// </summary>
     private static int Fill(string directory, long count, string? frameFile)
     {
@@ -111,13 +112,14 @@ internal static class BudgetScene
             var cache = backend.Images;
             var pages = cache.Points;
 
-            // Until the index has its full snapshot.
+            // Until the index publishes its last full snapshot, the one the pages are read from to the end: the fill is
+            // counted from the frame after it (the index completes a few frames later).
             var built = 0;
-            while (engine.Plan?.Layers is not { Count: > 0 } layers || layers[0] is not IndexedPointPlan { SpatialIndex.IsComplete: true })
+            while (!Final(engine))
             {
                 if (shown.Elapsed > Deadline)
                 {
-                    Console.Error.WriteLine("fill: the index did not complete before the deadline");
+                    Console.Error.WriteLine("fill: the index did not publish its last snapshot before the deadline");
                     return 1;
                 }
 
@@ -131,7 +133,9 @@ internal static class BudgetScene
             var (cpu, begin, sent) = (new List<double>(), new List<double>(), 0L);
             var filling = Stopwatch.StartNew();
             var frames = 0;
-            while (engine.IsProvisional || frames == 0)
+
+            // Until a frame finds every page it asks for on the GPU and is not provisional.
+            while (frames == 0 || engine.IsProvisional || pages.MissedThisFrame > 0)
             {
                 if (filling.Elapsed > Deadline)
                 {
@@ -171,7 +175,7 @@ internal static class BudgetScene
             Console.WriteLine(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"fill: index complete after {builtAt.TotalSeconds:F1} s, {built} frames; filled in {frames} frames, {filled.TotalSeconds:F2} s; pages {pages.PagesInUse} ({pages.BytesInUse} bytes of a budget of {cache.Budget}), points fraction {engine.PointFraction:F6}; sent {sent} bytes, {sent / (double)frames:F0} a frame; cpu p50={PointsScene.Percentile([.. cpu], 0.5):F3} p95={PointsScene.Percentile([.. cpu], 0.95):F3} max={cpu.Max():F3} ms; pages' start of a frame filling p50={PointsScene.Percentile([.. begin], 0.5):F2} p95={PointsScene.Percentile([.. begin], 0.95):F2} max={begin.Max():F2} us, settled p50={PointsScene.Percentile([.. settled], 0.5):F2} p95={PointsScene.Percentile([.. settled], 0.95):F2} max={settled.Max():F2} us; other processes' cores {others:F2}, this process's {own:F2}"
+                    $"fill: last snapshot after {builtAt.TotalSeconds:F1} s, {built} frames; filled in {frames} frames, {filled.TotalSeconds:F2} s; pages {pages.PagesInUse} ({pages.BytesInUse} bytes of a budget of {cache.Budget}), points fraction {engine.PointFraction:F6}; sent {sent} bytes, {sent / (double)frames:F0} a frame; cpu p50={PointsScene.Percentile([.. cpu], 0.5):F3} p95={PointsScene.Percentile([.. cpu], 0.95):F3} max={cpu.Max():F3} ms; pages' start of a frame filling p50={PointsScene.Percentile([.. begin], 0.5):F2} p95={PointsScene.Percentile([.. begin], 0.95):F2} max={begin.Max():F2} us, settled p50={PointsScene.Percentile([.. settled], 0.5):F2} p95={PointsScene.Percentile([.. settled], 0.95):F2} max={settled.Max():F2} us; other processes' cores {others:F2}, this process's {own:F2}"
                 )
             );
             return 0;
@@ -179,6 +183,25 @@ internal static class BudgetScene
         finally
         {
             pool.Dispose();
+        }
+    }
+
+    // Whether the first layer's index has published its last full snapshot: full and not provisional.
+    private static bool Final(PlotEngine engine)
+    {
+        if (engine.Plan?.Layers is not { Count: > 0 } layers || layers[0] is not IndexedPointPlan { SpatialIndex: { } index })
+        {
+            return false;
+        }
+
+        var snapshot = index.Acquire();
+        try
+        {
+            return snapshot.Stage == SpatialStage.Full && !snapshot.IsProvisional;
+        }
+        finally
+        {
+            snapshot.Release();
         }
     }
 

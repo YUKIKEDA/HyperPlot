@@ -678,6 +678,7 @@ public sealed class PointStepsTests
     /// - The first frame stages nothing (it asks for reads), and each frame after it until the last stages 10 pages of step
     ///   1 (3,932,160 B) or the rest: 0, 10, 10, 10, then the last page, in 5 frames.
     /// - With the reads counted as pages, the frames stage 0 and 10 pages in turn, and take 8 frames.
+    /// - Once every page is on the GPU, the next frame looks at no read.
     /// </remarks>
     [Fact]
     public void PagesOfStepOne_FillEveryFramesUpload()
@@ -702,6 +703,10 @@ public sealed class PointStepsTests
 
         const long Ten = 10 * Page / 2;
         Assert.Equal([0, Ten, Ten, Ten, PointPages.KeptOfPage(33_920, Block, 1, 1) * (long)PointPages.PointBytes], staged);
+
+        // The reads looked at go down to none once every read is let go of.
+        cache.BeginFrame();
+        Assert.Equal(0, cache.Points.ReadsLookedAt);
     }
 
     /// <summary>

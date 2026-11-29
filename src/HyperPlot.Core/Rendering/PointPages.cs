@@ -108,8 +108,11 @@ internal sealed class PointPages
     private BuddyBlocks? _destinations;
     private List<int>? _scheduled;
 
-    // Where the search for a read not held begins: after the last one taken.
-    private int _cursor;
+    // The lowest read that may not be held, where the search for one begins; and one past the last read held, which every
+    // look over the reads stops at (a frame with no read held looks at none). Held reads are kept low: a read is taken
+    // from the lowest free one. The workers read the second: volatile writes.
+    private int _firstFree;
+    private int _top;
 
     // The reads asked for, which a worker's turn reads first (design §5.5.2 "読みの記録"); the sort sources being read
     // from, a bit each; and whether a worker found every source taken and did not read. Interlocked.
@@ -138,6 +141,20 @@ internal sealed class PointPages
 
     internal PointPages(ResidencyCache owner) => _owner = owner;
 
+    // The reads up to the last held, for the frame's thread.
+    private ReadOnlySpan<ReadSlot> Live => _reads.AsSpan(0, _top);
+
+    // The same for the workers and a pool's disposal: the top is read first, as the frame writes the reads before it.
+    private ReadOnlySpan<ReadSlot> Shared
+    {
+        get
+        {
+            var top = Volatile.Read(ref _top);
+            var reads = Volatile.Read(ref _reads);
+            return reads.AsSpan(0, Math.Min(top, reads.Length));
+        }
+    }
+
     /// <summary>Gets the bytes of the pages that are on the GPU or staged for it.</summary>
     internal long BytesInUse { get; private set; }
 
@@ -165,7 +182,7 @@ internal sealed class PointPages
         get
         {
             var count = 0;
-            foreach (var read in _reads)
+            foreach (var read in Live)
             {
                 count += Volatile.Read(ref read.State) != Free ? 1 : 0;
             }
@@ -180,6 +197,12 @@ internal sealed class PointPages
     /// </summary>
     internal long ReadBytesInUse =>
         _destinations is null ? 0 : ((long)ReadPages * PagePoints * PointBytes) - ((long)_destinations.FreeUnits * ReadUnit * PointBytes);
+
+    /// <summary>
+    /// Gets the number of reads a look over them sees: up to the last one held (design §5.5.2 "読みの記録"), none once every
+    /// read is let go of and a frame has started. Tests only.
+    /// </summary>
+    internal int ReadsLookedAt => _top;
 
     /// <summary>Gets the number of sort sources a worker reads into now (design §5.5.2 "並べ替えの元"). Tests only.</summary>
     internal int SourcesInUse => BitOperations.PopCount((uint)Volatile.Read(ref _sources));
@@ -505,7 +528,7 @@ internal sealed class PointPages
         var last = _owner.Frame - 1;
         (MissedThisFrame, ScheduledThisFrame, UsedThisFrame, SearchesThisFrame, WaitingThisFrame) = (0, 0, 0, 0, 0);
         Array.Fill(_roomless, int.MaxValue);
-        foreach (var read in _reads)
+        foreach (var read in Live)
         {
             var state = Volatile.Read(ref read.State);
             if (state == Asked && read.Wanted < last)
@@ -527,6 +550,14 @@ internal sealed class PointPages
             }
         }
 
+        // The reads let go of at the top no longer count: the next looks stop lower.
+        var top = _top;
+        while (top > 0 && !_reads[top - 1].Held)
+        {
+            top--;
+        }
+
+        Volatile.Write(ref _top, top);
         BeginTicks = TimeProvider.System.GetTimestamp() - began;
     }
 
@@ -545,7 +576,7 @@ internal sealed class PointPages
             }
         }
 
-        foreach (var read in _reads)
+        foreach (var read in Live)
         {
             if (read.Held && ReferenceEquals(read.Key.Snapshot, snapshot))
             {
@@ -584,7 +615,7 @@ internal sealed class PointPages
         _slots.Clear();
         Array.Clear(_keys);
         (BytesInUse, UsedThisFrame) = (0, 0);
-        foreach (var read in _reads)
+        foreach (var read in Live)
         {
             Forget(read);
         }
@@ -635,7 +666,7 @@ internal sealed class PointPages
         }
 
         _readers.Clear();
-        foreach (var read in _reads)
+        foreach (var read in Live)
         {
             if (Withdraw(read))
             {
@@ -706,6 +737,7 @@ internal sealed class PointPages
         }
 
         (read.Held, read.Units, read.Key, read.Pool) = (false, 0, default, null);
+        _firstFree = Math.Min(_firstFree, read.Index);
         Array.Fill(_roomless, int.MaxValue);
     }
 
@@ -865,7 +897,7 @@ internal sealed class PointPages
         var reads = new ReadSlot[Reads];
         for (var r = 0; r < reads.Length; r++)
         {
-            reads[r] = new ReadSlot();
+            reads[r] = new ReadSlot { Index = r };
         }
 
         (_readOf, _scheduled) = (new Dictionary<Key, int>(Reads), new List<int>(Reads));
@@ -883,7 +915,7 @@ internal sealed class PointPages
         }
 
         var unit = _destinations!.Take(units);
-        for (var r = 0; unit < 0 && kind != ReadKind.Grow && r < _reads.Length; r++)
+        for (var r = 0; unit < 0 && kind != ReadKind.Grow && r < _top; r++)
         {
             var read = _reads[r];
             var yields = kind == ReadKind.New ? read.Kind == ReadKind.Grow : read.Kind != ReadKind.Shrink;
@@ -893,7 +925,7 @@ internal sealed class PointPages
             }
         }
 
-        for (var r = 0; unit < 0 && kind == ReadKind.Shrink && r < _reads.Length; r++)
+        for (var r = 0; unit < 0 && kind == ReadKind.Shrink && r < _top; r++)
         {
             var read = _reads[r];
             if (read.Held && read.Kind == ReadKind.New && read.Units > 0 && !read.Scheduled && Volatile.Read(ref read.State) == Read)
@@ -910,9 +942,8 @@ internal sealed class PointPages
     // go of first.
     private int Unheld()
     {
-        for (var i = 0; i < _reads.Length; i++)
+        for (var r = _firstFree; r < _reads.Length; r++)
         {
-            var r = (_cursor + i) % _reads.Length;
             var read = _reads[r];
             if (read.Held && Volatile.Read(ref read.State) == Free)
             {
@@ -921,11 +952,17 @@ internal sealed class PointPages
 
             if (!read.Held)
             {
-                _cursor = r + 1;
+                _firstFree = r + 1;
+                if (r >= _top)
+                {
+                    Volatile.Write(ref _top, r + 1);
+                }
+
                 return r;
             }
         }
 
+        _firstFree = _reads.Length;
         return -1;
     }
 
@@ -960,7 +997,7 @@ internal sealed class PointPages
     // A page read that the next recording can send: one this frame did not try and refuse for the frame's upload or the budget.
     private bool Ready()
     {
-        foreach (var read in _reads)
+        foreach (var read in Live)
         {
             if (Volatile.Read(ref read.State) == Read && !read.Scheduled && read.Refused != _owner.Frame)
             {
@@ -973,7 +1010,7 @@ internal sealed class PointPages
 
     private bool InFlight()
     {
-        foreach (var read in _reads)
+        foreach (var read in Live)
         {
             var state = Volatile.Read(ref read.State);
             if (state is Asked or Reading)
@@ -1008,7 +1045,7 @@ internal sealed class PointPages
             }
         }
 
-        var reads = Volatile.Read(ref _reads);
+        var reads = Shared;
         for (var r = 0; r < reads.Length; r++)
         {
             var read = reads[r];
@@ -1072,7 +1109,7 @@ internal sealed class PointPages
         }
 
         PlotWorkerPool? woken = null;
-        foreach (var read in Volatile.Read(ref _reads))
+        foreach (var read in Shared)
         {
             if (Volatile.Read(ref read.State) == Asked && read.Pool is { } owner && owner != woken)
             {
@@ -1128,7 +1165,7 @@ internal sealed class PointPages
     // the frame's thread lets the read go of its key and its destination when it next meets it.
     private void Abandon(PlotWorkerPool pool)
     {
-        foreach (var read in Volatile.Read(ref _reads))
+        foreach (var read in Shared)
         {
             if (read.Pool == pool && Interlocked.CompareExchange(ref read.State, Free, Asked) == Asked)
             {
@@ -1239,6 +1276,9 @@ internal sealed class PointPages
 
         // The sort source the worker reads into: written by the worker that takes the read.
         public int Source;
+
+        // The read's place among the reads.
+        public int Index;
 
         // Where the destination's points begin in the staging, after the sort sources.
         public int Destination => (Sources * PagePoints) + (Unit * ReadUnit);
