@@ -1,9 +1,20 @@
 ---
-description: When a problem is pointed out, check for the same kind of gap elsewhere too
+description: Find the root cause of a problem, find every other place it shows, and fix the root once; then check for the same kind of gap elsewhere
 alwaysApply: true
 ---
 
-# Fix similar findings together
+# Fix the root cause, and every place it shows
+
+## Find the root cause first
+
+A defect, a limit, or a figure that is off is a symptom. Before fixing it, find why the design let it happen.
+
+- Ask why until the answer is a decision that is missing or wrong: a model the design does not have (who owns a resource, when it is counted, what a frame is), an invariant that does not hold, a contract nobody wrote. A line of code is not a root cause; the decision that let the line be written that way is. Write the root cause on the Issue, in one sentence, before the fix.
+- Then do the lateral check (横展開) at the level of the root, not of the line: list every place where the same root shows, the symptoms already seen and the paths that share the root but have not failed yet. Search the code and the design for every user of the missing model. Write the list on the Issue.
+- Fix the root once (the missing model or decision, as one design), and close the symptoms with it. Do not open one Issue, one design PR, and one fix per symptom.
+- A second symptom of the same root after a fix means the root was not fixed. Stop the next fix, and go back to the root.
+- Row R3b2's 7 planned PRs became about 30. After part 5 made one LRU, each problem with several plans sharing one GPU and one cache in a tick was fixed alone as it appeared: an unchanged plot's items evicted (#636), one budget per plan (#656, #664), the tick's GPU time (#661, #680), the CPU's lead over the GPU (#677, #686), the frame timer's ring (#675), the reads counted in pages (#682), the waiting headless Render's rounds (#688, #694). They had one root: the design had no model of the resources that plans share per tick. The first symptom was the time to name it, list its other users, and design the model once (owner, 2026-11-29; row R3b4 now holds that design).
+## Fix similar findings together
 
 When a problem is pointed out, do not fix only the cited spot and stop. Before fixing, check whether the same kind of gap exists elsewhere.
 
