@@ -150,10 +150,12 @@ public sealed class FrameTests
     /// - A WARP backend and a target; the timer reads every query as not ready.
     ///
     /// Steps:
-    /// - Draw 20 frames; let the queries be read; draw until a time arrives.
+    /// - Draw the ring's number of frames and 20 more; let the queries be read; draw until a time of a frame after the ring's
+    ///   arrives.
     ///
     /// Expected:
-    /// - The 20 frames end with no time; afterwards the first 4 times are those of frames 0 to 3, the 4 the ring held.
+    /// - The frames end with no time; afterwards the first times are those of frames 0 to 127, the 128 the ring held, and
+    ///   the next is of a frame after 148, so the frames that found the ring full have no time.
     /// </remarks>
     [Fact]
     public void Close_RingFull_GoesOnWithoutWaiting()
@@ -166,7 +168,7 @@ public sealed class FrameTests
         using var target = backend.CreateRenderTarget(new RenderTargetDescription(8, 8));
         var list = Line();
 
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < D3D11FrameTimer.Sets + 20; i++)
         {
             backend.Draw(target, list);
         }
@@ -174,13 +176,57 @@ public sealed class FrameTests
         Assert.Empty(times);
         Assert.Null(backend.LastFrameTime);
         backend.Timer.TestHold = null;
-        for (var i = 0; i < MaxFrames && times.Count < 4; i++)
+        for (var i = 0; i < MaxFrames && !times.Exists(t => t.Frame >= D3D11FrameTimer.Sets); i++)
         {
             backend.Draw(target, list);
         }
 
-        // Frame 0 was CreateRenderTarget's; the ring held the first 4 frames, 0 to 3, while every read was held.
-        Assert.Equal([0L, 1, 2, 3], times.Take(4).Select(t => t.Frame));
+        // Frame 0 was CreateRenderTarget's; the ring held the first 128 frames, 0 to 127, while every read was held; frames
+        // 128 to 148 found it full, and so did 149, whose close read it.
+        Assert.Equal(Enumerable.Range(0, D3D11FrameTimer.Sets).Select(f => (long)f), times.Take(D3D11FrameTimer.Sets).Select(t => t.Frame));
+        Assert.True(
+            times[D3D11FrameTimer.Sets].Frame > D3D11FrameTimer.Sets + 20,
+            $"Frame {times[D3D11FrameTimer.Sets].Frame} was timed while the ring was full."
+        );
+    }
+
+    /// <summary>
+    /// A frame is timed while the GPU finishes each frame only 64 frames after it begins, as the reference machine's driver
+    /// let the CPU run that far ahead of a busy GPU (observed; design §5.3, Issue #675).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A WARP backend and a target; the timer reads the queries of a frame as not ready until 64 more frames have begun.
+    ///
+    /// Steps:
+    /// - Draw 300 frames, each its own frame.
+    ///
+    /// Expected:
+    /// - Every frame from 0 to the newest timed one has a time, in order, and at least 200 frames are timed. The last 64
+    ///   frames are not ready when the draws end, so about 300 − 64 = 236 are timed; 200 leaves room under that and stays far
+    ///   above the few dozen that a ring of 4 sets times.
+    /// </remarks>
+    [Fact]
+    public void Poll_GpuSixtyFourFramesBehind_TimesEveryFrame()
+    {
+        const int Behind = 64;
+        using var backend = D3D11Backend.Create(useWarp: true);
+        var times = new List<GpuFrameTime>();
+        long begun = 1;
+        backend.Timer.TestTimed = times.Add;
+        backend.Timer.TestHold = frame => begun - frame <= Behind;
+        using var target = backend.CreateRenderTarget(new RenderTargetDescription(8, 8));
+        var list = Line();
+
+        // Frame 0 was CreateRenderTarget's; the draws are frames 1 to 300.
+        for (var i = 0; i < 300; i++)
+        {
+            begun++;
+            backend.Draw(target, list);
+        }
+
+        Assert.True(times.Count >= 200, $"{times.Count} frames of 301 were timed.");
+        Assert.Equal(Enumerable.Range(0, times.Count).Select(f => (long)f), times.Select(t => t.Frame));
     }
 
     /// <summary>
