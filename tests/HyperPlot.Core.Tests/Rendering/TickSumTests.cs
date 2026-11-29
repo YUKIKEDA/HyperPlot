@@ -755,6 +755,173 @@ public sealed class TickSumTests : IDisposable
             new(ViewRange.FromValues(50 - (side / 2), 50 + (side / 2)), ViewRange.FromValues(50 - (side / 2), 50 + (side / 2)));
     }
 
+    /// <summary>
+    /// Ticks of A then B with an input that does not change keep both drawings and record nothing (design §5.5.2 "替わる側"):
+    /// the density of B, which would go back alone, stays one while A's value is in the sum.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Engines A and B, settled at 1 DIP, then A sized to 9.86 ms and B to 7 ms (a tick's sum of 15.30 ms; B alone, 7 ms
+    ///   and with four times its bin under 14.1 ms, would go back).
+    ///
+    /// Steps:
+    /// - Draw a tick of A then B, then ticks until neither is provisional, then 50 ticks of A then B.
+    ///
+    /// Expected:
+    /// - B draws a density and A raw points in every one of the 50 ticks, and neither records.
+    /// </remarks>
+    [Fact]
+    public void Ticks_InTurnOfAnInputThatStays_KeepTheDrawings()
+    {
+        var table = Table(Count, Count);
+        var backend = new NullBackend();
+        using var a = Engine(backend, Spec(table, Auto(table, 0, 1)));
+        using var b = Engine(backend, Spec(table, Auto(table, 1, 1)));
+        Settle(backend, a, b);
+        a.SetPlot(Spec(table, Auto(table, 0, SizeFor(a, 9.86))));
+        b.SetPlot(Spec(table, Auto(table, 1, SizeFor(b, 7))));
+        Tick(backend, a, b);
+        Assert.True(PredictedTime.Clears(Layer(b).Switch.LastTime, Layer(b).Switch.LastTimeAtFourBins));
+        Until(() => !a.IsProvisional && !b.IsProvisional, () => Tick(backend, a, b), "A and B stayed provisional");
+        var recordings = (a.Plan!.Recordings, b.Plan!.Recordings);
+        for (var tick = 0; tick < 50; tick++)
+        {
+            Tick(backend, a, b);
+            Assert.Equal((false, true), (Layer(a).DrewDensity, Layer(b).DrewDensity));
+            Assert.Equal(recordings, (a.Plan.Recordings, b.Plan.Recordings));
+        }
+    }
+
+    /// <summary>
+    /// A plan disposed while it draws raw points leaves the tick's sum at the next choice (design §5.5.2 "計画の登録と外し"),
+    /// before it would turn quiet: the other plan's density goes back in the next tick.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Engines A and B, settled at 1 DIP, then A sized to 9.86 ms and B to 7 ms: B draws a density, A raw points (A's
+    ///   value is its terms, 8.30 ms).
+    ///
+    /// Steps:
+    /// - Draw a tick of A then B. Dispose A. Draw B.
+    ///
+    /// Expected:
+    /// - Before the dispose, B's choice counts A's terms. After it, B's choice counts no other plan, only B is registered,
+    ///   and B draws raw points (A, still registered, would have been counted in this tick: it drew in the frame before).
+    /// </remarks>
+    [Fact]
+    public void Dispose_OfAPlanOfTerms_LeavesTheSum()
+    {
+        var table = Table(Count, Count);
+        var backend = new NullBackend();
+        var a = Engine(backend, Spec(table, Auto(table, 0, 1)));
+        using var b = Engine(backend, Spec(table, Auto(table, 1, 1)));
+        try
+        {
+            Settle(backend, a, b);
+            a.SetPlot(Spec(table, Auto(table, 0, SizeFor(a, 9.86))));
+            b.SetPlot(Spec(table, Auto(table, 1, SizeFor(b, 7))));
+            Tick(backend, a, b);
+            Assert.Equal((false, true), (Layer(a).DrewDensity, Layer(b).DrewDensity));
+            Assert.Equal(Layer(a).Switch.Terms, b.Plan!.Budget.LastOthersTime, 1e-9);
+            Assert.True(Sharing(backend, 0).Time > 0);
+        }
+        finally
+        {
+            a.Dispose();
+        }
+
+        Draw(backend, b);
+        Assert.Equal(1, backend.Images.Plans.Length);
+        Assert.Equal(0, b.Plan!.Budget.LastOthersTime);
+        Assert.False(Layer(b).DrewDensity);
+    }
+
+    /// <summary>
+    /// A waiting headless Render counts another plan's value only in its first rounds (design §5.5.2 "待つヘッドレスの
+    /// `Render`"): each round moves the cache's frame on, and from the third the plan that does not draw is quiet.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Renderers P and Q on one null backend, each an Auto layer over its own 300,000 points, sized from a first render
+    ///   to 9.86 ms (P) and 7 ms (Q): the tick's sum with both is 15.30 ms; Q alone, 7 ms and with four times its bin under
+    ///   14.1 ms, may go back.
+    ///
+    /// Steps:
+    /// - Render P. Render Q with a Points layer of 1,400,000 other points added (22 pages not read yet, so the Render waits
+    ///   for three rounds or more).
+    ///
+    /// Expected:
+    /// - P's value is its terms. Q's last round counts no other plan, and Q draws raw points.
+    /// </remarks>
+    [Fact]
+    public void WaitingRender_LaterRounds_CountNoOtherPlan()
+    {
+        var table = Table(Count, Count, 1_400_000);
+        var backend = new NullBackend();
+        using var p = new HeadlessRenderer(backend, 640, 360, _pool);
+        using var q = new HeadlessRenderer(backend, 640, 360, _pool);
+        p.Render(Spec(table, Auto(table, 0, 1)));
+        q.Render(Spec(table, Auto(table, 1, 1)));
+        var (sizeP, sizeQ) = (SizeFor(Layer(p).Switch, 9.86), SizeFor(Layer(q).Switch, 7));
+
+        p.Render(Spec(table, Auto(table, 0, sizeP)));
+        Assert.False(Layer(p).DrewDensity);
+        Assert.Equal(Layer(p).Switch.Terms, Sharing(backend, 0).Time);
+
+        // A Points layer of 22 pages not read yet: ten reads a round, so the Render waits for three rounds or more.
+        var frame = backend.Images.Frame;
+        q.Render(Spec(table, Auto(table, 1, sizeQ), Auto(table, 2, 1) with { Draw = PointDraw.Points }));
+        Assert.True(backend.Images.Frame - frame >= 3, $"The Render took {backend.Images.Frame - frame} frames.");
+        Assert.Equal(0, q.Plan!.Budget.LastOthersTime);
+        Assert.False(Layer(q).DrewDensity);
+    }
+
+    /// <summary>
+    /// Of a figure's two plots whose layers predict the same time to the bit, the tick's sum makes plot 0's layer the
+    /// density, and of two such densities plot 0's goes back first (design §5.5.2 "同じ値のときの順": the plot's number,
+    /// then the layer's).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A figure of two plots side by side on an engine of 1,280 × 360 that waits for its indexes, each an Auto layer over
+    ///   the same 300,000 points at the same size: the same count, bin, and time. Sized from a first frame to 9 ms (a sum of
+    ///   16.44 ms), then 16 ms, then 3 ms.
+    ///
+    /// Steps:
+    /// - Draw at 9 ms. Draw at 16 ms. Draw at 3 ms.
+    ///
+    /// Expected:
+    /// - At 9 ms the two times are equal bit for bit; plot 0's layer draws a density and plot 1's raw points. At 16 ms both
+    ///   draw densities. At 3 ms plot 0's goes back and plot 1's stays a density.
+    /// </remarks>
+    [Fact]
+    public void Ties_FiguresPlots_ThePlotsNumberFirst()
+    {
+        var table = Table(Count);
+        var backend = new NullBackend();
+        using var engine = new PlotEngine(backend, 1280, 360, 1, _pool) { WaitsForIndexes = true };
+        IndexedPointPlan Of(int plot) => (IndexedPointPlan)engine.Figure!.Plans[plot].Panels[0].Layers[0];
+        void Show(float size)
+        {
+            engine.SetFigure(Figure.HConcat(Spec(table, Auto(table, 0, size)), Spec(table, Auto(table, 0, size))));
+            backend.Images.Sent();
+            engine.RenderFrame();
+        }
+
+        Show(1);
+        var (nine, over, back) = (SizeFor(Of(0).Switch, 9), SizeFor(Of(0).Switch, 16), SizeFor(Of(0).Switch, 3));
+        Show(nine);
+        Assert.Equal(Of(0).Switch.LastTime, Of(1).Switch.LastTime);
+        Assert.Equal((true, false), (Of(0).DrewDensity, Of(1).DrewDensity));
+
+        Show(over);
+        Assert.Equal((true, true), (Of(0).DrewDensity, Of(1).DrewDensity));
+        Show(back);
+        Assert.Equal((false, true), (Of(0).DrewDensity, Of(1).DrewDensity));
+    }
+
+    private static IndexedPointPlan Layer(HeadlessRenderer renderer) => (IndexedPointPlan)renderer.Plan!.Panels[0].Layers[0];
+
     private static IndexedPointPlan Layer(PlotEngine engine, int layer = 0) => (IndexedPointPlan)engine.Plan!.Panels[0].Layers[layer];
 
     private static ResidencyCache.SharingPlan Sharing(NullBackend backend, int index) => backend.Images.Plans[index];
