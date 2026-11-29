@@ -44,8 +44,16 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     private ID3D11DeviceContext* _context;
     private State _state;
 
-    private D3D11Backend(bool useWarp, long? adapterLuid, bool isShared, Func<D3D_DRIVER_TYPE, int>? createDevice, TextEngine? text)
+    private D3D11Backend(
+        bool useWarp,
+        long? adapterLuid,
+        bool isShared,
+        Func<D3D_DRIVER_TYPE, int>? createDevice,
+        TextEngine? text,
+        ResidencyCache? images = null
+    )
     {
+        Images = images ?? new();
         (_useWarp, _adapterLuid) = (useWarp, adapterLuid);
         _isShared = isShared;
         CreateDevice = createDevice;
@@ -112,7 +120,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     public TextEngine Text { get; }
 
     /// <inheritdoc />
-    public ResidencyCache Images { get; } = new();
+    public ResidencyCache Images { get; }
 
     /// <summary>Gets or sets a test hook that replaces the HRESULT of a checked call; the name of the call comes first.</summary>
     internal Func<string, int, int>? CheckResult { get; set; }
@@ -677,4 +685,11 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     /// <summary>Makes a backend for a test: a hook on making the device, and a text engine of the test's own (design §10).</summary>
     internal static D3D11Backend CreateForTest(bool useWarp, Func<D3D_DRIVER_TYPE, int>? createDevice, TextEngine? text = null) =>
         new(useWarp, adapterLuid: null, isShared: false, createDevice, text);
+
+    /// <summary>
+    /// Makes a backend for a test whose residency cache has another budget than <see cref="ResidencyCache.DefaultBudget"/>
+    /// (Issue #674): a host's test draws a <see cref="PointDraw.Points"/> layer past the budget with few points. Tests only.
+    /// </summary>
+    internal static D3D11Backend CreateForTest(bool useWarp, long budget) =>
+        new(useWarp, adapterLuid: null, isShared: false, createDevice: null, text: null, new ResidencyCache(budget));
 }

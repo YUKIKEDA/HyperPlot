@@ -94,6 +94,106 @@ public sealed class IndexedPointHitTests
         }
     }
 
+    /// <summary>
+    /// A Points layer over the budget answers with the points it draws alone (design §6.3 "間引いている `Points` の層", §5.5.2
+    /// "`Points` と予算" "ヒットテスト"): the first share of each block's order on the GPU, a point it does not draw never.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 262,144 seeded points over [0, 100]² (4 pages), drawn as Points of 1 DIP at the whole view, 640 × 360, on a null
+    ///   backend of the budget of the case: 2 pages (the share is 1/2, step 1), or 62,914 bytes (the share is 0.02, step 6,
+    ///   1/64); every page sent at the step.
+    ///
+    /// Steps:
+    /// - Mark the positions of the copy the pages of the step hold, by the pages' walk (point k of a block of n on the GPU
+    ///   is its point k × 104,729 modulo n). At 60 cursors over the panel, hit test with a radius of 8 pixels in XY and in X.
+    /// - Find by a loop the least distance of the marked points in the panel (along alone in X), and of every point.
+    ///
+    /// Expected:
+    /// - A hit is found when the marked points' least distance is below the reach less half a pixel, and only within the
+    ///   reach; its row is a marked point's, at most half a pixel farther than the least; it is not provisional.
+    /// - At some cursors a point not marked is nearer than every marked one by more than half a pixel, and the hit is not it.
+    /// </remarks>
+    /// <param name="step">The step the layer draws.</param>
+    /// <param name="budget">The budget, in bytes.</param>
+    [Theory]
+    [InlineData(1, 2L * HyperPlot.Rendering.PointPages.PagePoints * HyperPlot.Rendering.PointPages.PointBytes)]
+    [InlineData(6, 62_914L)]
+    public void ThinnedPoints_AnswerWithThePointsDrawnAlone(int step, long budget)
+    {
+        const int Count = 4 * HyperPlot.Rendering.PointPages.PagePoints;
+        var (xs, ys, table) = Uniform(Count, seed: 674);
+        var backend = new NullBackend { Images = new HyperPlot.Rendering.ResidencyCache(budget) };
+        using var engine = Drawn(
+            backend,
+            Plot.Create(table).Point(table.Col<double>("x"), table.Col<double>("y"), p => p.Draw(PointDraw.Points).Size(1)),
+            (0, 100, 0, 100)
+        );
+        var plan = (IndexedPointPlan)engine.Plan!.Layers[0];
+        Assert.Equal((step, false), (plan.DrawnStep, plan.DrewDensity));
+
+        // The rows the pages of the step hold, by the walk through each block, and every row's place in the copy.
+        var snapshot = plan.SpatialIndex!.Acquire();
+        var drawn = new bool[Count];
+        try
+        {
+            var rows = new long[Count];
+            snapshot.ReadRows(0, rows);
+            const int Block = HyperPlot.Rendering.PointPages.MaxBlockPoints;
+            for (var start = 0; start < Count; start += Block)
+            {
+                var from = 0;
+                for (var k = 0; k < Block >> step; k++)
+                {
+                    drawn[rows[start + from]] = true;
+                    from = (int)((from + (long)HyperPlot.Rendering.PointPages.Stride) % Block);
+                }
+            }
+        }
+        finally
+        {
+            snapshot.Release();
+        }
+
+        var origin = Pixel(engine, 0, 0);
+        var perUnit = (Pixel(engine, 100, 100) - origin) / 100;
+        var hits = new SeriesHit[2];
+        const float Radius = 8;
+        var marker = 0.5 * engine.Scale;
+        var passed = 0;
+        for (var k = 0; k < 60; k++)
+        {
+            var cursor = Pixel(engine, 100 * ((k % 10) + 0.5) / 10, 100 * ((k / 10) + 0.5) / 6);
+            foreach (var mode in (HitMode[])[HitMode.XY, HitMode.X])
+            {
+                var (least, leastOfAll) = (double.PositiveInfinity, double.PositiveInfinity);
+                for (var i = 0; i < Count; i++)
+                {
+                    var distance = Measure(mode, cursor, origin.X + (xs[i] * perUnit.X), origin.Y + (ys[i] * perUnit.Y));
+                    leastOfAll = Math.Min(leastOfAll, distance);
+                    least = drawn[i] ? Math.Min(least, distance) : least;
+                }
+
+                var reach = mode == HitMode.XY ? Radius + marker : Radius;
+                var found = hits[..engine.HitTest(cursor, Radius, mode, hits)];
+                if (found.Length == 0)
+                {
+                    Assert.True(least >= reach - 0.5 - 1e-3, $"{mode} at {cursor}: nothing found, the least distance {least}");
+                    continue;
+                }
+
+                var hit = Assert.Single(found);
+                Assert.True(drawn[hit.Row], $"{mode} at {cursor}: row {hit.Row} is not drawn");
+                Assert.False(hit.Provisional);
+                var at = Measure(mode, cursor, origin.X + (hit.X * perUnit.X), origin.Y + (hit.Y * perUnit.Y));
+                Assert.True(at <= least + 0.5 + 1e-3, $"{mode} at {cursor}: {at} against the least {least}");
+                passed += leastOfAll < least - 0.5 ? 1 : 0;
+            }
+        }
+
+        Assert.True(passed > 0);
+    }
+
     /// <summary>The kinds of bins a density draws (design §5.5.2 "水準の選び方").</summary>
     public enum BinKind
     {

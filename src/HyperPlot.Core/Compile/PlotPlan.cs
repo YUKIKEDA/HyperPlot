@@ -298,6 +298,19 @@ internal sealed partial class PlotPlan : IDisposable
     /// </summary>
     internal bool IsProvisional { get; private set; }
 
+    /// <summary>
+    /// Gets the least step the plot's <see cref="PointDraw.Points"/> layers drew at in its last recording, as a share of a
+    /// block's points (design §5.5.2 "`Points` と予算"): 1 when none is thinned, 0 when one drew none. A layer that failed is
+    /// not counted. A list kept draws what it drew, so the value is the last recording's.
+    /// </summary>
+    internal double PointFraction { get; private set; } = 1;
+
+    /// <summary>
+    /// Gets the time the last recording took to find <see cref="PointFraction"/>, in ticks of <see cref="TimeProvider.System"/>:
+    /// a stage the measurements of design §9 time (.cursor/rules/open-ends.mdc). Measurements and tests only.
+    /// </summary>
+    internal long FractionTicks { get; private set; }
+
     /// <summary>Gets the failures the last Render found (row W1b1): a layer's position and the exception, once each.</summary>
     internal IReadOnlyList<(int Layer, Exception Error)> Failures => _newFailures;
 
@@ -1074,6 +1087,9 @@ internal sealed partial class PlotPlan : IDisposable
             Recordings++;
             (_keptRelease, _keptResets) = (_context.Images.Releases, _context.Images.Resets);
             _recordAgain = Waits && RecordedProvisional();
+            var least = TimeProvider.System.GetTimestamp();
+            PointFraction = DrawnFraction();
+            FractionTicks = TimeProvider.System.GetTimestamp() - least;
 
             // An image that drew a tile from an ancestor waits for tiles the frame's budget left out (design §5.5.3, Issue
             // #319): the frame is provisional, so that the next one sends more.
@@ -2740,6 +2756,24 @@ internal sealed partial class PlotPlan : IDisposable
         return false;
     }
 
+    /// <summary>Returns the least share of a block's points a layer of the last recording drew (design §5.5.2 "`Points` と予算"), of the layers it drew.</summary>
+    private double DrawnFraction()
+    {
+        var least = 1.0;
+        foreach (var panel in _panels)
+        {
+            for (var i = 0; i < panel.Layers.Length; i++)
+            {
+                if (Drawn(i, panel.Layers[i]))
+                {
+                    least = Math.Min(least, panel.Layers[i].DrawnFraction);
+                }
+            }
+        }
+
+        return least;
+    }
+
     /// <summary>Returns whether a column's values changed between the last extraction and this Render's read of the versions (an Invalidate).</summary>
     private bool ValuesChanged()
     {
@@ -2904,7 +2938,9 @@ internal sealed partial class PlotPlan : IDisposable
                     continue;
                 }
 
-                if (pass == 0 && !cache.Points.Holds(run.Slot, _keptRelease))
+                // A page that waits to be put again at the layer's step is put again only by a request (design §5.5.2 "送
+                // り直し"): the list records again until it holds the step.
+                if (pass == 0 && (!cache.Points.Holds(run.Slot, _keptRelease) || cache.Points.Rebuilds(run.Slot)))
                 {
                     return false;
                 }

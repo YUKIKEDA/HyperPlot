@@ -114,6 +114,32 @@ internal sealed class DensitySwitch(int layer)
     /// <summary>Gets a value indicating whether every panel of the layer has let it go back so far this frame.</summary>
     internal bool MayReturn => _mayReturn;
 
+    /// <summary>
+    /// Gets the step a <see cref="PointDraw.Points"/> layer draws at (design §5.5.2 "`Points` と予算" "段"): 0 for every
+    /// point, up to <see cref="PointPages.LeastStep"/>, or past it for none; −1 before a choice set one, and after the layer's
+    /// drawing changed. The parts' recordings take it; an Auto layer is never thinned.
+    /// </summary>
+    public int Step { get; private set; } = -1;
+
+    /// <summary>
+    /// Sets a <see cref="PointDraw.Points"/> layer's step from the frame's share of the budget (design §5.5.2 "`Points` と予算"
+    /// "段の帯と、f が飛ぶ所"): the step of the largest fraction at most the share at the first choice, and when the share
+    /// falls under the step's fraction; a step of more points only once 0.8 times the share reaches the fraction of the step
+    /// above, the step of the largest fraction at most that.
+    /// </summary>
+    /// <param name="share">The share f of the frame: the room left over the bytes every plan's Points layers need.</param>
+    /// <param name="perHalving">The steps a halving (<see cref="ResidencyCache.StepsPerHalving"/>).</param>
+    /// <param name="band">The share of f that goes up a step (<see cref="ResidencyCache.StepBand"/>, 0.8).</param>
+    internal void Thin(double share, int perHalving, double band)
+    {
+        var at = PointPages.StepFor(share, perHalving);
+        var up = PointPages.StepFor(band * share, perHalving);
+        Step =
+            Step < 0 || at > Step ? at
+            : up < Step ? up
+            : Step;
+    }
+
     /// <summary>Adds a part of the layer, of any panel.</summary>
     public void Add(IndexedPointPlan part) => _parts.Add(part);
 
@@ -238,6 +264,7 @@ internal sealed class DensitySwitch(int layer)
         // A new drawing or threshold forgets the last frame's choice: the layer is counted again from raw points.
         if (point.Draw != _draw || point.DensityThreshold != _threshold)
         {
+            Step = point.Draw != _draw ? -1 : Step;
             (_draw, _threshold, _density) = (point.Draw, point.DensityThreshold, false);
         }
 
@@ -332,6 +359,19 @@ internal sealed class PointBudget
     internal long LastOthers { get; private set; }
 
     /// <summary>
+    /// Gets the share f of the <see cref="PointDraw.Points"/> layers the last choice found (design §5.5.2 "`Points` と予算"
+    /// "f"): infinity when no Points layer needs a byte; a frame with no layer entered leaves it. Tests and measurements only.
+    /// </summary>
+    internal double LastShare { get; private set; } = double.PositiveInfinity;
+
+    /// <summary>
+    /// Gets the time the last choice took for the share of the Points layers and their steps (part of <see cref="DecideTicks"/>),
+    /// in ticks of <see cref="TimeProvider.System"/>: the stage the measurements of design §9 time. Measurements and tests
+    /// only.
+    /// </summary>
+    internal long ShareTicks { get; private set; }
+
+    /// <summary>
     /// Begins a plan's frame of the cache (design §5.5.2 "予算の並び"): the layers entered so far, an earlier plan's of the
     /// same frame or of an earlier frame, are let go of, and the layers entered from now on are the plan's.
     /// </summary>
@@ -377,7 +417,11 @@ internal sealed class PointBudget
         // last choice's.
         if (_entered.Count == 0)
         {
-            _plan?.Raw = 0;
+            if (_plan is { } drawing)
+            {
+                (drawing.Auto, drawing.Points) = (0, 0);
+            }
+
             return;
         }
 
@@ -386,18 +430,19 @@ internal sealed class PointBudget
         _returning.Clear();
 
         // The tiles every plan used in the frame before, and what each other plan that is not quiet drew as raw points at
-        // its last choice, in this frame or the one before (design §5.5.2 "キャッシュを分け合う計画" "予算の合計").
-        var others = 0L;
+        // its last choice, in this frame or the one before (design §5.5.2 "キャッシュを分け合う計画" "予算の合計"): its Auto
+        // layers' bytes and its Points layers' apart, for the share of the Points layers.
+        var (othersAuto, othersPoints) = (0L, 0L);
         foreach (var plan in cache.Plans)
         {
             if (plan != _plan && plan.Frame >= frame - 1)
             {
-                others += plan.Raw;
+                (othersAuto, othersPoints) = (othersAuto + plan.Auto, othersPoints + plan.Points);
             }
         }
 
-        LastOthers = others;
-        var sum = cache.TileBytesLastFrame + others;
+        LastOthers = othersAuto + othersPoints;
+        var sum = cache.TileBytesLastFrame + LastOthers;
         foreach (var layer in CollectionsMarshal.AsSpan(_entered))
         {
             if (layer.Gather(frame) == DensitySwitch.Share.Counted)
@@ -480,17 +525,47 @@ internal sealed class PointBudget
             }
         }
 
-        // What the plan draws as raw points, which the other plans' choices count (design §5.5.2 "ほかの計画の最後の値").
-        var own = 0L;
+        // What the plan draws as raw points, which the other plans' choices count (design §5.5.2 "ほかの計画の最後の値"): its
+        // Auto layers on raw points, and its Points layers before any is thinned.
+        var (auto, points) = (0L, 0L);
         foreach (var layer in CollectionsMarshal.AsSpan(_entered))
         {
-            if (layer.Role == DensitySwitch.Share.Counted || (layer.Role == DensitySwitch.Share.Summed && !layer.Density))
+            if (layer.Role == DensitySwitch.Share.Counted)
             {
-                own += layer.Needed;
+                points += layer.Needed;
+            }
+            else if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
+            {
+                auto += layer.Needed;
             }
         }
 
-        _plan?.Raw = own;
+        // The share f of the Points layers (design §5.5.2 "`Points` と予算" "f", "キャッシュを分け合う計画" "替える層"): the
+        // budget less the last frame's tiles and every plan's Auto layers on raw points, over every plan's Points layers'
+        // bytes before thinning, one share for all of them whichever plan draws; 0 when no room is left. The Auto layers are
+        // all densities before it falls under 1, as the sum above counts the Points layers whole.
+        var shared = TimeProvider.System.GetTimestamp();
+        var room = cache.Budget - cache.TileBytesLastFrame - auto - othersAuto;
+        var need = points + othersPoints;
+        LastShare =
+            need <= 0 ? double.PositiveInfinity
+            : room <= 0 ? 0
+            : (double)room / need;
+        foreach (var layer in CollectionsMarshal.AsSpan(_entered))
+        {
+            if (layer.Role == DensitySwitch.Share.Counted)
+            {
+                layer.Thin(LastShare, cache.StepsPerHalving, cache.StepBand);
+            }
+        }
+
+        ShareTicks = TimeProvider.System.GetTimestamp() - shared;
+
+        if (_plan is { } own)
+        {
+            (own.Auto, own.Points) = (auto, points);
+        }
+
         LastSum = sum;
         DecideTicks = TimeProvider.System.GetTimestamp() - started;
 

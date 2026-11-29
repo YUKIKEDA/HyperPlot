@@ -927,6 +927,52 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
         });
 
     /// <summary>
+    /// The view's PointFraction is the engine's (design §5.5.2 "`Points` と予算", §7.2, Issue #674): the least share of the
+    /// points the last frame drew of a Points layer, below 1 for a layer thinned to fit the budget, read on a disposed view
+    /// too.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A WARP backend for the test whose cache has a budget of 2 pages (1,572,864 bytes), and a view of it, not in a
+    ///   window, at 320 × 200. A Points layer of 262,144 seeded points (4 pages) on the index path.
+    ///
+    /// Steps:
+    /// - Read the value; set the spec; draw the engine's frames, waiting for the reads after each, until its layer has
+    ///   drawn at its step and a frame is not provisional (60 s at most); read the value; dispose the view and read it.
+    ///
+    /// Expected:
+    /// - 1 at first. Then the share is 1/2, the layer draws at step 1, and the view and the engine read 0.5; the disposed
+    ///   view still reads 0.5.
+    /// </remarks>
+    [Fact]
+    public void PointFraction_IsTheEnginesThinnedShare() =>
+        wpf.Run(() =>
+        {
+            const int Count = 4 * 65_536;
+            var random = new Random(674);
+            using var x = Column.Wrap(Enumerable.Range(0, Count).Select(_ => random.NextDouble()).ToArray());
+            using var y = Column.Wrap(Enumerable.Range(0, Count).Select(_ => random.NextDouble()).ToArray());
+            var table = DataTable.Create().Add("x", x).Add("y", y).Build();
+            using var backend = D3D11Backend.CreateForTest(useWarp: true, budget: 2L * 65_536 * 12);
+            using var view = new HyperPlotView(backend);
+            Assert.Equal((1.0, 1.0), (view.PointFraction, view.Engine.PointFraction));
+            view.Engine.Resize(320, 200, 1);
+            view.Spec = Plot.Create(table).Point(table.Col<double>("x"), table.Col<double>("y"), p => p.Draw(PointDraw.Points).Size(1)).Build();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            view.Engine.RenderFrame();
+            while (view.Engine.IsProvisional || view.Engine.PointFraction == 1)
+            {
+                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), "The layer did not settle at its step in 60 s.");
+                _ = backend.Images.Points.AwaitReads();
+                view.Engine.RenderFrame();
+            }
+
+            Assert.Equal((0.5, 0.5), (view.PointFraction, view.Engine.PointFraction));
+            view.Dispose();
+            Assert.Equal(0.5, view.PointFraction);
+        });
+
+    /// <summary>
     /// A disposed view that is still in its window takes no input, size, or spec: each does nothing and throws nothing
     /// (Issue #601, design §7.2). Before the fix, each one that reached the engine threw <see cref="ObjectDisposedException"/>
     /// out of WPF's input, and the others marked the event as the view's.

@@ -508,6 +508,21 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
         }
     }
 
+    /// <summary>Gets the least share of the points its parts' last recordings drew (design §5.5.2 "`Points` と予算").</summary>
+    public override double DrawnFraction
+    {
+        get
+        {
+            var least = 1.0;
+            foreach (var part in _parts)
+            {
+                least = Math.Min(least, part.Plan.DrawnFraction);
+            }
+
+            return least;
+        }
+    }
+
     public override LayerReadiness Poll(LayerIndexes indexes)
     {
         if (_gathers.Length > 0)

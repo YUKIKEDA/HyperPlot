@@ -54,6 +54,12 @@ internal sealed class PointPages
     /// </remarks>
     internal const int Stride = 104_729;
 
+    /// <summary>
+    /// The halvings from the whole of a block to the least step of a <see cref="PointDraw.Points"/> layer over the budget
+    /// (design §5.5.2 "`Points` と予算" "段"): 1/512, at which a block of the fewest points, 512, keeps one.
+    /// </summary>
+    internal const int Halvings = 9;
+
     // The states of a read (design §5.5.2 "読みの場所の状態"): the frame's thread moves Free to Asked and back, and Read to
     // Free; a worker moves Asked to Reading, winning the exchange, and Reading to Read.
     private const int Free = 0;
@@ -77,6 +83,11 @@ internal sealed class PointPages
     // "予算").
     private long[] _lastFreed = [];
     private int[] _counts = [];
+
+    // The step each slot's page holds (design §5.5.2 "`Points` と予算" "ページが持つもの"): one page, one step at a time; and
+    // the step it was last asked for at.
+    private int[] _steps = [];
+    private int[] _wanted = [];
     private ResidentPoint[]? _staging;
     private int _staged;
     private int _waiters;
@@ -145,6 +156,15 @@ internal sealed class PointPages
     internal int SearchesThisFrame { get; private set; }
 
     /// <summary>
+    /// Gets the number of requests of the current frame whose page on the GPU still waits to be put again at the step asked
+    /// for (<see cref="Rebuilds"/>): a render that waits goes on for them (design §5.5.2 "送り直し").
+    /// </summary>
+    internal int WaitingThisFrame { get; private set; }
+
+    /// <summary>Gets the number of pages put on the GPU again in their slots at another step so far (design §5.5.2 "送り直し"). Tests and measurements only.</summary>
+    internal int Rebuilt { get; private set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether a recording draws every block of each page it draws a block of, in view or
     /// not: the form the blocks in view are compared with (design §9 "重なりと予算", §10 R3b2 row). Tests and benchmarks
     /// only.
@@ -176,8 +196,62 @@ internal sealed class PointPages
     /// <summary>Returns the number of points of a page of a snapshot.</summary>
     internal static int PointsOf(SpatialSnapshot snapshot, int page) => (int)Math.Min(PagePoints, snapshot.PointCount - ((long)page * PagePoints));
 
+    /// <summary>
+    /// Returns the least step of a <see cref="PointDraw.Points"/> layer over the budget (design §5.5.2 "`Points` と予算"
+    /// "段"): steps go from 0, the whole of every block, down by a ratio of 2 to the power of 1 over the steps a halving, to
+    /// 1/512 (<see cref="Halvings"/>). A step past it draws no point.
+    /// </summary>
+    /// <param name="perHalving">The steps a halving: 1 for the ratio 2 (<see cref="ResidencyCache.StepsPerHalving"/>).</param>
+    internal static int LeastStep(int perHalving) => Halvings * perHalving;
+
+    /// <summary>Returns the share of a block's points a step keeps: 2^(−step ÷ <paramref name="perHalving"/>), 1 at step 0.</summary>
+    internal static double Fraction(int step, int perHalving)
+    {
+        var (halvings, rest) = Math.DivRem(step, perHalving);
+        var share = rest == 0 ? 1 : Math.Pow(2, -(double)rest / perHalving);
+        return Math.ScaleB(share, -halvings);
+    }
+
+    /// <summary>
+    /// Returns the step of a share (design §5.5.2 "`Points` と予算" "段"): the step of the largest fraction at most the share
+    /// (the lowest number of such steps), 0 for a share of 1 or more, and <see cref="LeastStep"/> plus 1, which draws no point, for a share under the least
+    /// step's or one that is NaN.
+    /// </summary>
+    internal static int StepFor(double share, int perHalving)
+    {
+        var least = LeastStep(perHalving);
+        for (var step = 0; step <= least; step++)
+        {
+            if (Fraction(step, perHalving) <= share)
+            {
+                return step;
+            }
+        }
+
+        return least + 1;
+    }
+
+    /// <summary>
+    /// Returns the points a step keeps of a block (design §5.5.2 "ページが持つもの"): the first ⌊share × the block's points⌋
+    /// of its order on the GPU; none past <see cref="LeastStep"/>.
+    /// </summary>
+    internal static int Kept(int points, int step, int perHalving) =>
+        step == 0 ? points
+        : step > LeastStep(perHalving) ? 0
+        : (int)Math.Floor(points * Fraction(step, perHalving));
+
+    /// <summary>Returns the points a page of a step holds: each block's kept points, block by block, the last block holding the rest.</summary>
+    internal static int KeptOfPage(int points, int block, int step, int perHalving)
+    {
+        var (whole, rest) = Math.DivRem(points, block);
+        return (whole * Kept(block, step, perHalving)) + Kept(rest, step, perHalving);
+    }
+
     /// <summary>Returns the staged points of an upload.</summary>
     internal ReadOnlySpan<ResidentPoint> Staged(in PointUpload upload) => _staging.AsSpan(upload.Offset, upload.Count);
+
+    /// <summary>Returns the step the page in a slot holds (design §5.5.2 "`Points` と予算" "ページが持つもの"): 0 for the whole of each block.</summary>
+    internal int StepOf(int slot) => _steps[slot];
 
     /// <summary>
     /// Returns the slot of a page, or −1 when it is not on the GPU and cannot be sent this frame (design §5.5.2 "ページの
@@ -193,10 +267,19 @@ internal sealed class PointPages
     /// block holds the rest. A page asked for with another block is another page, and the first is let go of as any page
     /// not used.
     /// </param>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="block"/> is 0 or less.</exception>
-    internal int Request(SpatialSnapshot snapshot, int page, int block)
+    /// <param name="step">
+    /// The step the page is asked for at (design §5.5.2 "`Points` と予算"): 0 for the whole of each block, or a step to
+    /// <see cref="LeastStep"/> that keeps the first points of each block. A page on the GPU at another step stays and is
+    /// drawn as it is (<see cref="StepOf"/>), and is put again in its place at this step (design §5.5.2 "送り直し"): at once
+    /// when it holds fewer points, and only while the cache has less room than <see cref="ResidencyCache.FrameUpload"/> when
+    /// it holds more. A page not on the GPU is read at this step.
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="block"/> is 0 or less, or <paramref name="step"/> is outside 0 to <see cref="LeastStep"/>.</exception>
+    internal int Request(SpatialSnapshot snapshot, int page, int block, int step = 0)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(block);
+        ArgumentOutOfRangeException.ThrowIfNegative(step);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(step, LeastStep(_owner.StepsPerHalving));
         var key = new Key(snapshot, page, block);
         var frame = _owner.Frame;
         if (_slots.TryGetValue(key, out var slot))
@@ -207,13 +290,20 @@ internal sealed class PointPages
                 UsedThisFrame++;
             }
 
+            _wanted[slot] = step;
+            if (Rebuilds(slot))
+            {
+                Rebuild(key, slot, step, frame);
+                WaitingThisFrame += Rebuilds(slot) ? 1 : 0;
+            }
+
             return slot;
         }
 
         // A frame known full sends no page more, so the rest of its requests search for none (design §5.5.2 "予算が満ちた
         // フレーム"): every tile and page is this frame's, and the budget has no room for one.
         MissedThisFrame++;
-        if (_owner.IsFull((long)PointsOf(snapshot, page) * PointBytes))
+        if (_owner.IsFull((long)KeptOfPage(PointsOf(snapshot, page), block, step, _owner.StepsPerHalving) * PointBytes))
         {
             return -1;
         }
@@ -222,7 +312,7 @@ internal sealed class PointPages
         var r = FindRead(snapshot, page, block);
         if (r < 0)
         {
-            Ask(key, frame);
+            Ask(key, frame, step, ReadKind.New);
             return -1;
         }
 
@@ -244,11 +334,13 @@ internal sealed class PointPages
         {
             // Read for a snapshot given back, or before the device was lost: asked again.
             read.Release();
-            Ask(key, frame);
+            Ask(key, frame, step, ReadKind.New);
             return -1;
         }
 
-        // The frame's upload is every plan's of the frame (design §5.5.2 "1 tick に送る量").
+        // A page read at another step than this frame asks for is sent at the step it was read at (design §5.5.2 "送り直
+        // し"), and put again in a later frame when it holds fewer points. The frame's upload is every plan's of the frame
+        // (design §5.5.2 "1 tick に送る量").
         var bytes = (long)read.Count * PointBytes;
         if (!_owner.Admits(bytes))
         {
@@ -273,23 +365,86 @@ internal sealed class PointPages
             Array.Resize(ref _lastUsed, length);
             Array.Resize(ref _lastFreed, length);
             Array.Resize(ref _counts, length);
+            Array.Resize(ref _steps, length);
+            Array.Resize(ref _wanted, length);
         }
 
-        // The read stays taken until the backend has sent the page from its staging.
-        read.Scheduled = true;
-        ScheduledThisFrame++;
         MissedThisFrame--;
-        _uploads.Add(new PointUpload(slot, DestinationOf(r), read.Count));
-        _staged += read.Count;
-        _owner.Stage(bytes);
-        (_keys[slot], _lastUsed[slot], _counts[slot]) = (key, frame, read.Count);
+        Schedule(read, r, slot);
+        (_keys[slot], _lastUsed[slot], _wanted[slot]) = (key, frame, step);
         _slots.Add(key, slot);
         BytesInUse += bytes;
         UsedThisFrame++;
 
-        // A slot let go of and taken again in one frame is not released after its new buffer is made.
+        // A slot let go of and taken again in one frame is not released after its new buffer is made. A page read at
+        // another step than this frame asks for waits to be put again.
         _ = _dropped.Remove(slot);
+        WaitingThisFrame += Rebuilds(slot) ? 1 : 0;
         return slot;
+    }
+
+    /// <summary>
+    /// Puts a page on the GPU again in its slot at another step (design §5.5.2 "`Points` と予算" "送り直し"): asks for a read
+    /// at the step, after the reads of pages not on the GPU, or sends one read, at the step it was asked at. The slot keeps
+    /// its page, drawn as it is, until the backend has sent the new one. Only a recording asks, so the list that draws the
+    /// new page is recorded after it was staged.
+    /// </summary>
+    private void Rebuild(in Key key, int slot, int step, long frame)
+    {
+        var r = FindRead(key.Snapshot, key.Page, key.Block);
+        if (r < 0)
+        {
+            Ask(key, frame, step, step > _steps[slot] ? ReadKind.Shrink : ReadKind.Grow);
+            return;
+        }
+
+        var read = _reads[r];
+        read.Wanted = frame;
+        if (Volatile.Read(ref read.State) != Read || read.Scheduled)
+        {
+            return;
+        }
+
+        if (read.Failure is not null || read.Step == _steps[slot])
+        {
+            // A failure the index records; or a read of the step the slot holds, which sends nothing new.
+            read.Release();
+            return;
+        }
+
+        // A read for the slot's page that would move it the other way from the step asked for now (the step changed
+        // while it was read, from fewer points to more or back) is let go of and asked for again (PR #683's review): sent,
+        // it would lose points the page is asked to keep, or take room the page no longer needs.
+        if (read.Lost || read.Generation != read.AskedGeneration || (read.Step > _steps[slot]) != (step > _steps[slot]))
+        {
+            read.Release();
+            Ask(key, frame, step, step > _steps[slot] ? ReadKind.Shrink : ReadKind.Grow);
+            return;
+        }
+
+        var bytes = (long)read.Count * PointBytes;
+        var grows = bytes - ((long)_counts[slot] * PointBytes);
+        if (!_owner.Admits(bytes) || (grows > 0 && !_owner.MakeRoom(grows)))
+        {
+            read.Refused = frame;
+            return;
+        }
+
+        Schedule(read, r, slot);
+
+        BytesInUse += grows;
+        Rebuilt++;
+    }
+
+    // Stages a page read to send into a slot: the read stays taken until the backend has sent the page from its staging.
+    private void Schedule(ReadSlot read, int r, int slot)
+    {
+        read.Scheduled = true;
+        ScheduledThisFrame++;
+        _uploads.Add(new PointUpload(slot, DestinationOf(r), read.Count));
+        _staged += read.Count;
+        _owner.Stage((long)read.Count * PointBytes);
+        (_counts[slot], _steps[slot]) = (read.Count, read.Step);
     }
 
     /// <summary>
@@ -299,7 +454,7 @@ internal sealed class PointPages
     internal void BeginFrame()
     {
         var last = _owner.Frame - 1;
-        (MissedThisFrame, ScheduledThisFrame, UsedThisFrame, SearchesThisFrame) = (0, 0, 0, 0);
+        (MissedThisFrame, ScheduledThisFrame, UsedThisFrame, SearchesThisFrame, WaitingThisFrame) = (0, 0, 0, 0, 0);
         foreach (var read in _reads)
         {
             var state = Volatile.Read(ref read.State);
@@ -378,8 +533,8 @@ internal sealed class PointPages
     /// <summary>
     /// Waits until no read is asked for or being read, and returns whether a render that waits draws again to send more
     /// (design §5.5.2 "ヘッドレス"): reads were in flight, a page read is there that this frame did not refuse, or this frame
-    /// sent pages and missed others. A frame that sent none, refused every page read, and has none in flight gets no more,
-    /// as when the budget holds no more pages.
+    /// sent pages and missed others or left others waiting to be put again at their step (design §5.5.2 "送り直し"). A frame
+    /// that sent none, refused every page read, and has none in flight gets no more, as when the budget holds no more pages.
     /// </summary>
     internal bool AwaitReads()
     {
@@ -401,7 +556,7 @@ internal sealed class PointPages
             Interlocked.Decrement(ref _waiters);
         }
 
-        return waited || Ready() || (ScheduledThisFrame > 0 && MissedThisFrame > 0);
+        return waited || Ready() || (ScheduledThisFrame > 0 && (MissedThisFrame > 0 || WaitingThisFrame > 0));
     }
 
     /// <summary>
@@ -452,6 +607,18 @@ internal sealed class PointPages
     /// </summary>
     internal bool Holds(int slot, long since) => slot >= 0 && slot < _keys.Length && _keys[slot] is not null && _lastFreed[slot] <= since;
 
+    /// <summary>
+    /// Returns whether the page in a slot waits to be put again at the step it was last asked for (design §5.5.2 "送り直
+    /// し"): it holds fewer points, or more while the cache has less room than <see cref="ResidencyCache.FrameUpload"/>. A
+    /// list kept from before records again while one of its pages does, since only a request puts the page again. Searches
+    /// nothing.
+    /// </summary>
+    internal bool Rebuilds(int slot)
+    {
+        var (held, wanted) = (_steps[slot], _wanted[slot]);
+        return held != wanted && (held > wanted || _owner.Budget - _owner.BytesInUse < ResidencyCache.FrameUpload);
+    }
+
     /// <summary>Marks a slot that holds a page as used in this frame, so that the page is not let go of for another in it.</summary>
     internal void Keep(int slot)
     {
@@ -482,18 +649,23 @@ internal sealed class PointPages
         }
     }
 
-    // A frame's points of a page, block by block in steps through the copy's order: the last block holds the rest.
-    private static void Place(ReadOnlySpan<ResidentPoint> ordered, Span<ResidentPoint> staged, int block)
+    // A frame's points of a page, block by block in steps through the copy's order, the last block holding the rest; at a
+    // step, the first points of each block in that order, packed in the blocks' order (design §5.5.2 "ページが持つもの").
+    private static void Place(ReadOnlySpan<ResidentPoint> ordered, Span<ResidentPoint> staged, int block, int step, int perHalving)
     {
+        var to = 0;
         for (var start = 0; start < ordered.Length; start += block)
         {
             var length = Math.Min(block, ordered.Length - start);
+            var kept = Kept(length, step, perHalving);
             var from = 0;
-            for (var k = 0; k < length; k++)
+            for (var k = 0; k < kept; k++)
             {
-                staged[start + k] = ordered[start + from];
+                staged[to + k] = ordered[start + from];
                 from = (int)((from + (long)Stride) % length);
             }
+
+            to += kept;
         }
     }
 
@@ -517,8 +689,12 @@ internal sealed class PointPages
     }
 
     // Takes a free read for a page, if one is, for a worker of the snapshot's index's pool: the request goes to the next
-    // frame otherwise (design §5.5.2 "同時に読む数とステージング").
-    private void Ask(in Key key, long frame)
+    // frame otherwise (design §5.5.2 "同時に読む数とステージング"). When no read is free (design §5.5.2 "送り直し"): a page
+    // not on the GPU takes a read asked for to put a page again at more points that no worker has taken (a block with
+    // nothing is a hole, and a short one only a fainter picture); a page put again at fewer points, which frees the room
+    // the pages not on the GPU wait for, takes a read of one of those that no worker has taken, or that was read and not
+    // staged.
+    private void Ask(in Key key, long frame, int step, ReadKind kind)
     {
         ReadSlot? free = null;
         foreach (var read in _reads)
@@ -530,6 +706,26 @@ internal sealed class PointPages
             }
         }
 
+        for (var r = 0; free is null && kind != ReadKind.Grow && r < _reads.Length; r++)
+        {
+            var read = _reads[r];
+            var yields = kind == ReadKind.New ? read.Kind == ReadKind.Grow : read.Kind != ReadKind.Shrink;
+            if (yields && Volatile.Read(ref read.State) == Asked && read.Withdraw())
+            {
+                free = read;
+            }
+        }
+
+        for (var r = 0; free is null && kind == ReadKind.Shrink && r < _reads.Length; r++)
+        {
+            var read = _reads[r];
+            if (read.Kind == ReadKind.New && !read.Scheduled && Volatile.Read(ref read.State) == Read)
+            {
+                read.Release();
+                free = read;
+            }
+        }
+
         var pool = key.Snapshot.Index.Pool;
         if (free is null || !Readies(pool))
         {
@@ -538,7 +734,9 @@ internal sealed class PointPages
 
         // The staging, made once (design §5.5.2): a page to read into and a page to send from, for each read.
         _staging ??= new ResidentPoint[StagingPoints];
-        (free.Key, free.Pool, free.Count, free.Wanted) = (key, pool, PointsOf(key.Snapshot, key.Page), frame);
+        var points = PointsOf(key.Snapshot, key.Page);
+        (free.Key, free.Pool, free.Points, free.Wanted) = (key, pool, points, frame);
+        (free.Step, free.Count, free.Kind) = (step, KeptOfPage(points, key.Block, step, _owner.StepsPerHalving), kind);
         (free.AskedGeneration, free.Failure, free.Lost) = (free.Generation, null, false);
 
         // The fields are written before the state: a worker that sees the request sees them. The exchange is a full barrier
@@ -666,9 +864,9 @@ internal sealed class PointPages
                 {
                     TestRead?.Invoke(snapshot, read.Key.Page);
                     var staging = _staging!;
-                    var ordered = staging.AsSpan(SourceOf(r), read.Count);
+                    var ordered = staging.AsSpan(SourceOf(r), read.Points);
                     snapshot.ReadBlock((long)read.Key.Page * PagePoints, ordered);
-                    Place(ordered, staging.AsSpan(DestinationOf(r), read.Count), read.Key.Block);
+                    Place(ordered, staging.AsSpan(DestinationOf(r), read.Count), read.Key.Block, read.Step, _owner.StepsPerHalving);
                 }
                 finally
                 {
@@ -748,6 +946,14 @@ internal sealed class PointPages
 
     private readonly record struct Key(SpatialSnapshot Snapshot, int Page, int Block);
 
+    // What a read is for (design §5.5.2 "送り直し"): a page not on the GPU, a page put again at more points, or at fewer.
+    private enum ReadKind
+    {
+        New,
+        Grow,
+        Shrink,
+    }
+
     /// <summary>
     /// A read of a page (design §5.5.2 "読みの場所"): its state, which the frame's thread and the workers move, and what the
     /// frame wrote before it asked. A worker writes only the state, the failure, and whether the copy was gone; the frame's
@@ -758,7 +964,15 @@ internal sealed class PointPages
         public int State;
         public Key Key;
         public PlotWorkerPool? Pool;
+
+        // The points of the page, which the worker reads whole, and those it stages: the first points of each block at the
+        // read's step (design §5.5.2 "ページが持つもの").
+        public int Points;
         public int Count;
+        public int Step;
+
+        // What the read is for: a page not on the GPU, or one put again at more points or at fewer (Ask).
+        public ReadKind Kind;
 
         // The frame that last asked for the page.
         public long Wanted;

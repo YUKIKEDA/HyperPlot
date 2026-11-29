@@ -166,26 +166,29 @@ public sealed class SharedCacheTests : IDisposable
     /// <remarks>
     /// Preconditions:
     /// - A budget of 7 pages. Engine P: a Points layer of 3 pages, drawn until its index is complete and it is not
-    ///   provisional. Then engine Q: a Points layer of 5 other pages, drawn after P each tick; together they need 8 pages.
+    ///   provisional. Then engine Q: Points layers A and B of 4 other pages each, one of them drawn as a density in turn,
+    ///   drawn after P each tick; P's 3 pages and Q's 4 fill the budget, and Q's other 4 need room every tick.
     ///
     /// Steps:
-    /// - Draw ticks (P, then Q) until Q's pages hold the 4 slots left. Then 50 more ticks.
+    /// - Draw ticks (P, then Q drawing A) until Q's pages hold the 4 slots left. Then 50 more ticks, Q drawing B and A in
+    ///   turn.
     ///
     /// Expected:
-    /// - Through the 50 ticks P records nothing and is not provisional, the cache holds 7 pages, and each tick is known full
-    ///   (Q's missing page finds nothing to let go of).
+    /// - Through the 50 ticks P records nothing and is not provisional, and the cache holds 7 pages: Q's pages let go of
+    ///   Q's other ones.
     /// - Without the mark, P's pages were last used in its last recording, before Q's, and the cache lets them go first.
     /// </remarks>
     [Fact]
     public void KeptList_MarksItsItemsThisTicks_SoALaterPlanLetsGoOfNone()
     {
-        var table = Table(3, 5);
+        var table = Table(3, 4, 4);
         var backend = new NullBackend { Images = new ResidencyCache(7 * Page) };
         using var p = Engine(backend, Spec(table, Points(table, 0)));
         Until(() => Settled(p, backend), () => Draw(backend, p), "P did not settle");
-        using var q = Engine(backend, Spec(table, Points(table, 1)));
+        var specs = new[] { Spec(table, Points(table, 1), Hidden(table, 2)), Spec(table, Hidden(table, 1), Points(table, 2)) };
+        using var q = Engine(backend, specs[0]);
         Until(
-            () => backend.Images.Points.PagesInUse == 7 && Scanned(q, backend),
+            () => backend.Images.Points.PagesInUse == 7 && Settled(q, backend),
             () =>
             {
                 Draw(backend, p);
@@ -197,12 +200,12 @@ public sealed class SharedCacheTests : IDisposable
         var recordings = p.Plan!.Recordings;
         for (var tick = 0; tick < 50; tick++)
         {
+            q.SetPlot(specs[(tick + 1) % 2]);
             Draw(backend, p);
             Draw(backend, q);
             Assert.Equal(recordings, p.Plan.Recordings);
             Assert.False(p.IsProvisional);
             Assert.Equal(7, backend.Images.Points.PagesInUse);
-            Assert.True(backend.Images.FullThisFrame);
         }
     }
 
@@ -852,70 +855,249 @@ public sealed class SharedCacheTests : IDisposable
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - A budget of 7 pages. Engine P: a Points layer of 9 pages, past the budget, whose view moves between two whole views
-    ///   every tick, drawn alone until the cache holds 7 pages and the tick is known full. Engine Q: a Points layer of 2
-    ///   other pages, its view moving the same way, drawn after P until it scans its full snapshot.
+    /// - A budget of 7 pages. Engine P: a Points layer of 7 pages, which fill the budget at step 0 (the share is 1), drawn
+    ///   alone until it is not provisional. Renderers Q and R, which wait: Points layers of 2 and 1 other pages.
     ///
     /// Steps:
-    /// - Draw P; read the searches and the requests that missed. Draw Q. Then draw Q first in the next tick.
+    /// - In one tick, draw P, render Q, and render R. In the next tick, render Q first.
     ///
     /// Expected:
-    /// - P's frame leaves the tick known full. Q's frame misses its 2 pages and searches nothing. The next tick, Q alone
-    ///   searches.
+    /// - P's frame holds the 7 pages, every one this tick's. Q's first request finds by the counts that nothing can be let
+    ///   go of: the tick is known full, and Q misses its 2 pages and searches nothing; R misses its page and searches
+    ///   nothing. The next tick, Q searches, lets go of P's pages, and draws every run from a page on the GPU.
     /// </remarks>
     [Fact]
     public void Full_TickStaysFullForTheLaterPlans()
     {
-        var table = Table(9, 2);
+        var table = Table(7, 2, 1);
         var backend = new NullBackend { Images = new ResidencyCache(7 * Page) };
         var pages = backend.Images.Points;
         using var p = Engine(backend, Spec(table, Points(table, 0)));
-        var turn = 0;
-        void Move(PlotEngine engine)
-        {
-            // A view needs the plot's layout: the engine's first frame draws without one.
-            if (engine.Plan is { Recordings: > 0 })
-            {
-                engine.Views.SetView(Panel, Views[turn % 2]);
-            }
-        }
+        Until(() => Settled(p, backend) && pages.PagesInUse == 7, () => Draw(backend, p), "P did not fill the budget");
+        using var q = new HeadlessRenderer(backend, 640, 360, _pool);
+        using var r = new HeadlessRenderer(backend, 640, 360, _pool);
 
+        Draw(backend, p);
+        Assert.Equal((7, 7, false), (pages.PagesInUse, pages.UsedThisFrame, backend.Images.FullThisFrame));
+        q.Render(Spec(table, Points(table, 1)));
+        Assert.True(backend.Images.FullThisFrame);
+        Assert.Equal((0, 2), (pages.SearchesThisFrame, pages.MissedThisFrame));
+        r.Render(Spec(table, Points(table, 2)));
+        Assert.Equal((0, 3), (pages.SearchesThisFrame, pages.MissedThisFrame));
+
+        q.Render(Spec(table, Points(table, 1)));
+        Assert.False(backend.Images.FullThisFrame);
+        Assert.All(q.Plan!.List.ResidentRuns.ToArray(), run => Assert.True(run.Slot >= 0));
+    }
+
+    /// <summary>
+    /// The plans that share a cache take one share f of the Points layers, the figure's (design §5.5.2 "キャッシュを分け合う
+    /// 計画" "替える層", Issue #664's decision of 2026-11-28 before the sixth part): each adds the other's Points layers'
+    /// bytes, before thinning, to the need it divides the room by, so that both draw the step a figure of the two plots
+    /// draws, whichever draws first; once settled, the steps do not sway, and no tick sends more than 4 MiB.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 10 pages. Engines A and B: Points layers of 9 pages each (0.9 times the budget).
+    ///
+    /// Steps:
+    /// - Draw ticks of A and B, in the order of the case, until both are settled; read the bytes each tick staged. Then 100
+    ///   ticks more. Render the figure of the two plots headless on a backend of its own of the same budget.
+    ///
+    /// Expected:
+    /// - No tick staged more than 4,194,304 B. Both shares are 10/18 and both layers draw at step 1 (1/2), as the figure's
+    ///   do; the cache holds the 18 pages in 9 pages' bytes. Through the 100 ticks neither engine records or is
+    ///   provisional, the steps stay, no page is put again, and no tick stages a byte.
+    /// </remarks>
+    /// <param name="order">The order the engines draw in a tick.</param>
+    [Theory]
+    [InlineData("AB")]
+    [InlineData("BA")]
+    public void SharedShare_TwoPlans_DrawTheFiguresStepWhateverTheOrder(string order)
+    {
+        var table = Table(9, 9);
+        var backend = new NullBackend { Images = new ResidencyCache(10 * Page) };
+        using var a = Engine(backend, Spec(table, Points(table, 0)));
+        using var b = Engine(backend, Spec(table, Points(table, 1)));
+        var engines = order == "AB" ? new[] { a, b } : [b, a];
+        var most = 0L;
         Until(
-            () => pages.PagesInUse == 7 && backend.Images.FullThisFrame && Scanned(p, backend),
+            () =>
+                Settled(a, backend)
+                && Settled(b, backend)
+                && Layer(a).DrawnStep == Layer(b).DrawnStep
+                && backend.Images.Points.BytesInUse == 9 * Page,
             () =>
             {
-                Move(p);
-                Draw(backend, p);
-                turn++;
+                Draw(backend, engines[0]);
+                Draw(backend, engines[1]);
+                most = Math.Max(most, backend.Images.BytesThisTick);
             },
-            "P did not fill the budget"
+            "A and B did not settle"
         );
+
+        Assert.InRange(most, 1, ResidencyCache.FrameUpload);
+        Assert.Equal((10.0 / 18, 10.0 / 18), (a.Plan!.Budget.LastShare, b.Plan!.Budget.LastShare));
+        Assert.Equal((1, 1), (Layer(a).DrawnStep, Layer(b).DrawnStep));
+        Assert.Equal((18, 9 * Page), (backend.Images.Points.PagesInUse, backend.Images.Points.BytesInUse));
+
+        var (recordings, rebuilt) = (a.Plan.Recordings + b.Plan.Recordings, backend.Images.Points.Rebuilt);
+        for (var tick = 0; tick < 100; tick++)
+        {
+            Draw(backend, engines[0]);
+            Draw(backend, engines[1]);
+            Assert.Equal((false, false, 0L), (a.IsProvisional, b.IsProvisional, backend.Images.BytesThisTick));
+            Assert.Equal((1, 1), (Layer(a).DrawnStep, Layer(b).DrawnStep));
+        }
+
+        Assert.Equal((recordings, rebuilt), (a.Plan.Recordings + b.Plan.Recordings, backend.Images.Points.Rebuilt));
+
+        using var figure = new HeadlessRenderer(new NullBackend { Images = new ResidencyCache(10 * Page) }, 640, 360, _pool);
+        figure.Render(Figure.HConcat(Spec(table, Points(table, 0)), Spec(table, Points(table, 1))));
+        var plans = figure.Figure!.Plans;
+        Assert.Equal(10.0 / 18, plans[0].Budget.LastShare, 12);
+        Assert.Equal(
+            (1, 1),
+            (((IndexedPointPlan)plans[0].Panels[0].Layers[0]).DrawnStep, ((IndexedPointPlan)plans[1].Panels[0].Layers[0]).DrawnStep)
+        );
+    }
+
+    /// <summary>
+    /// Two plans each past the budget alone both draw (design §5.5.2 "キャッシュを分け合う計画" "替える層"): the one share
+    /// leaves room for both.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 10 pages. Engines A and B: Points layers of 12 pages each.
+    ///
+    /// Steps:
+    /// - Draw ticks of A and B until both are settled.
+    ///
+    /// Expected:
+    /// - The share is 10/24; both draw at step 2 (1/4), every run from a page on the GPU, the cache holding the 24 pages
+    ///   within the budget (6 pages' bytes once every page holds step 2).
+    /// </remarks>
+    [Fact]
+    public void SharedShare_PlansEachPastTheBudgetAlone_BothDraw()
+    {
+        var table = Table(12, 12);
+        var backend = new NullBackend { Images = new ResidencyCache(10 * Page) };
+        using var a = Engine(backend, Spec(table, Points(table, 0)));
+        using var b = Engine(backend, Spec(table, Points(table, 1)));
+        Until(
+            () => Settled(a, backend) && Settled(b, backend) && Layer(a).DrawnStep == 2 && Layer(b).DrawnStep == 2,
+            () =>
+            {
+                Draw(backend, a);
+                Draw(backend, b);
+            },
+            "A and B did not settle at step 2"
+        );
+
+        Assert.Equal(10.0 / 24, b.Plan!.Budget.LastShare, 12);
+        Assert.All([.. a.Plan!.List.ResidentRuns.ToArray(), .. b.Plan.List.ResidentRuns.ToArray()], run => Assert.True(run.Slot >= 0));
+        Assert.Equal(24, backend.Images.Points.PagesInUse);
+        Assert.InRange(backend.Images.Points.BytesInUse, 6 * Page, 10 * Page);
+    }
+
+    /// <summary>
+    /// A quiet plan's Points layers leave the share of the others (design §5.5.2 "キャッシュを分け合う計画" "静かな計画"): a
+    /// plan drawn alone takes the room for itself, past the band, and its pages are put again at the new step.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 10 pages. Engine A: a Points layer of 24 pages; engine B: a Points layer of 6.
+    ///
+    /// Steps:
+    /// - Draw ticks of A and B until both are settled; then ticks of B alone until it is settled again.
+    ///
+    /// Expected:
+    /// - Together the share is 10/30, and both draw at step 2. B alone counts nothing of A once A is quiet: its share is
+    ///   10/6, 0.8 times which reaches step 0, and B settles at step 0, its 6 pages put again.
+    /// </remarks>
+    [Fact]
+    public void SharedShare_QuietPlan_LeavesTheShare()
+    {
+        var table = Table(24, 6);
+        var backend = new NullBackend { Images = new ResidencyCache(10 * Page) };
+        using var a = Engine(backend, Spec(table, Points(table, 0)));
+        using var b = Engine(backend, Spec(table, Points(table, 1)));
+        Until(
+            () => Settled(a, backend) && Settled(b, backend) && Layer(a).DrawnStep == 2 && Layer(b).DrawnStep == 2,
+            () =>
+            {
+                Draw(backend, a);
+                Draw(backend, b);
+            },
+            "A and B did not settle at step 2"
+        );
+        Assert.Equal(10.0 / 30, b.Plan!.Budget.LastShare, 12);
+
+        var rebuilt = backend.Images.Points.Rebuilt;
+        Until(() => Settled(b, backend) && Layer(b).DrawnStep == 0, () => Draw(backend, b), "B did not settle alone");
+        Assert.Equal((0, 10.0 / 6), (b.Plan.Budget.LastOthers, b.Plan.Budget.LastShare));
+        Assert.Equal(6, backend.Images.Points.Rebuilt - rebuilt);
+    }
+
+    /// <summary>
+    /// A plan that starts drawing while another holds the budget's room cannot place its pages in that tick, and is
+    /// provisional only until they are placed (design §5.5.2 "暫定の印", "キャッシュを分け合う計画" "替える層", PR #673's
+    /// review): the plan drawn first is never provisional, since its pages of more points draw its new step.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 7 pages. Engine P: a Points layer of 7 pages, settled alone at step 0. Engine Q: a Points layer of 2.
+    ///
+    /// Steps:
+    /// - Draw ticks of P and Q until Q scans its full snapshot; then until both are settled; then 50 ticks more.
+    ///
+    /// Expected:
+    /// - In the tick Q first scans, its share is 7/9 and its pages fit nowhere: the tick is full and Q is provisional. P's
+    ///   next share is 7/9 too, its pages are put again at step 1, and Q's pages come; neither is provisional after, both
+    ///   at step 1, the cache holding the 9 pages in 4.5 pages' bytes. P is never provisional.
+    /// </remarks>
+    [Fact]
+    public void SharedShare_PagesThatFitNowhereForATick_AreProvisionalOnlyUntilPlaced()
+    {
+        var table = Table(7, 2);
+        var backend = new NullBackend { Images = new ResidencyCache(7 * Page) };
+        using var p = Engine(backend, Spec(table, Points(table, 0)));
+        Until(() => Settled(p, backend) && backend.Images.Points.PagesInUse == 7, () => Draw(backend, p), "P did not settle");
         using var q = Engine(backend, Spec(table, Points(table, 1)));
         Until(
             () => Scanned(q, backend),
             () =>
             {
-                Move(p);
                 Draw(backend, p);
-                Move(q);
                 Draw(backend, q);
-                turn++;
+                Assert.False(p.IsProvisional);
             },
             "Q did not scan its full snapshot"
         );
 
-        Move(p);
-        Draw(backend, p);
+        Assert.Equal(7.0 / 9, q.Plan!.Budget.LastShare, 12);
         Assert.True(backend.Images.FullThisFrame);
-        var (searches, missed) = (pages.SearchesThisFrame, pages.MissedThisFrame);
-        Move(q);
-        Draw(backend, q);
-        Assert.Equal((searches, missed + 2), (pages.SearchesThisFrame, pages.MissedThisFrame));
+        Assert.True(q.IsProvisional);
+        Until(
+            () => Settled(p, backend) && Settled(q, backend) && backend.Images.Points.BytesInUse == 9 * Page / 2,
+            () =>
+            {
+                Draw(backend, p);
+                Draw(backend, q);
+                Assert.False(p.IsProvisional);
+            },
+            "P and Q did not settle"
+        );
 
-        turn++;
-        Move(q);
-        Draw(backend, q);
-        Assert.True(pages.SearchesThisFrame > 0);
+        for (var tick = 0; tick < 50; tick++)
+        {
+            Draw(backend, p);
+            Draw(backend, q);
+            Assert.Equal((false, false), (p.IsProvisional, q.IsProvisional));
+        }
+
+        Assert.Equal((1, 1), (Layer(p).DrawnStep, Layer(q).DrawnStep));
+        Assert.Equal((9, 9 * Page / 2), (backend.Images.Points.PagesInUse, backend.Images.Points.BytesInUse));
     }
 
     /// <summary>
@@ -1083,6 +1265,9 @@ public sealed class SharedCacheTests : IDisposable
         };
 
     private static PointLayerSpec Auto(DataTable table, int layer) => Points(table, layer) with { Draw = PointDraw.Auto };
+
+    /// <summary>A layer drawn as a density, which draws no page: under 64 faces of budget no tile is sent, so it draws nothing.</summary>
+    private static PointLayerSpec Hidden(DataTable table, int layer) => Points(table, layer) with { Draw = PointDraw.Density };
 
     private static PlotSpec Spec(DataTable table, params LayerSpec[] layers) => GeomTesting.Spec(table, layers);
 

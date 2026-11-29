@@ -475,68 +475,6 @@ public sealed class DensityTests
     }
 
     /// <summary>
-    /// A Points layer whose pages do not fit the budget draws the pages that fit and stays provisional, and does not turn to
-    /// a density (design §5.5.2 "`Points` と予算").
-    /// </summary>
-    /// <remarks>
-    /// Preconditions:
-    /// - A residency cache of a budget of 16 pages of 65,536 points (12,582,912 bytes).
-    /// - A Points layer of 23 pages (1,507,328 seeded points over [0, 100]²) with a threshold of 1,000, in an engine that
-    ///   does not wait, whose index has ended.
-    ///
-    /// Steps:
-    /// - Render 46 frames at the whole view, saying before each that the last frame's uploads were sent, and waiting after
-    ///   each for the workers' reads (row R3b2).
-    ///
-    /// Expected:
-    /// - 16 pages in use, and the bytes in use within the budget.
-    /// - The last frame is provisional, asked for pages it did not get, drew no density and no image, and records 23 runs
-    ///   of whole pages: 16 with a slot, and 7 without one, which draw nothing.
-    /// </remarks>
-    [Fact]
-    public void PointsLayer_OverTheBudget_DrawsThePagesThatFitAndStaysProvisional()
-    {
-        const int Pages = 23;
-        const int Count = Pages * PointPages.PagePoints;
-        var random = new Random(67);
-        using var xs = Column.Wrap(Enumerable.Range(0, Count).Select(_ => random.NextDouble() * 100).ToArray());
-        using var ys = Column.Wrap(Enumerable.Range(0, Count).Select(_ => random.NextDouble() * 100).ToArray());
-        var table = DataTable.Create().Add("x", xs).Add("y", ys).Build();
-        const int Fit = 16;
-        var backend = new NullBackend { Images = new ResidencyCache((long)Fit * PointPages.PagePoints * PointPages.PointBytes) };
-        var cache = backend.Images;
-        using var engine = new PlotEngine(backend, 640, 360);
-        engine.SetPlot(
-            Plot.Create(table)
-                .Point(table.Col<double>("x"), table.Col<double>("y"), p => p.Draw(PointDraw.Points).Density(threshold: 1_000))
-                .ScaleX(Scale.Linear().WithDomain(0, 100))
-                .ScaleY(Scale.Linear().WithDomain(0, 100))
-                .Build()
-        );
-        engine.RenderFrame();
-        var plan = (IndexedPointPlan)engine.Plan!.Layers[0];
-        Eventually.Completes(plan.SpatialIndex!.WhenComplete());
-
-        for (var frame = 0; frame < 2 * Pages; frame++)
-        {
-            cache.Sent();
-            engine.RenderFrame();
-            _ = cache.Points.AwaitReads();
-        }
-
-        Assert.Equal(Fit, cache.Points.PagesInUse);
-        Assert.True(cache.BytesInUse <= cache.Budget);
-        Assert.True(engine.IsProvisional);
-        Assert.True(plan.MissedPages);
-        Assert.False(plan.DrewDensity);
-        var list = backend.LastList!;
-        Assert.Equal(0, list.Images.Length);
-        var runs = list.ResidentRuns.ToArray();
-        Assert.Equal((Pages, Fit), (runs.Length, runs.Count(run => run.Slot >= 0)));
-        Assert.All(runs, run => Assert.Equal(PointPages.PagePoints, run.Count));
-    }
-
-    /// <summary>
     /// While a part's index has only its coarse snapshot, the part draws the coarse density as one tile over the whole range,
     /// provisional, whatever its Draw; once the snapshot is full it draws as Draw says (design §5.5.2 "索引ができるまで").
     /// </summary>

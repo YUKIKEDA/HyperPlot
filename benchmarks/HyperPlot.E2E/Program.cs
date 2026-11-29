@@ -62,6 +62,13 @@ if (args.Length > 0 && args[0] == "budget")
     return HyperPlot.E2E.BudgetScene.Run(args.AsSpan(1));
 }
 
+if (args.Length > 0 && args[0] == "share")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.ShareScene.Run(args.AsSpan(1));
+}
+
 if (args.Length > 0 && args[0] == "density")
 {
     using var own = Process.GetCurrentProcess();
