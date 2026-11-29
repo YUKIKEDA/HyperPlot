@@ -32,7 +32,7 @@ Read the rules that match the work before changing anything. `alwaysApply` rules
 | `open-ends` | No untimed frame-path stage and no unexplained figure in a PR |
 | `record-corrections` | A correction lands in the rule, design, ADR, or skill it belongs to |
 | `review-comments` | A finding is about the head it was written on; a review the owner asks for is posted on the PR |
-| `similar-findings` | Fix the same kind of problem where it also occurs |
+| `similar-findings` | Find the root cause, list every place it shows, fix the root once; fix the same kind of problem where it also occurs |
 | `no-dead-code` | Remove everything that only served a removed path |
 | `spec-checks` | A test implements the whole design statement |
 | `scratch` | Remove scratch files in the turn that made them |
