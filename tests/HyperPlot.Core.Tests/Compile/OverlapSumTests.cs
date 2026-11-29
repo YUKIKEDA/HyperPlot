@@ -658,7 +658,7 @@ public sealed class OverlapSumTests
     ///   back; one goes back, the other stays a density.
     /// </remarks>
     [Fact]
-    public void Back_PanelThatLetOneBack_LetsNoOtherInTheFrame()
+    public void Back_PanelsOfDifferentLayers_LetOneLayerBackAFrame()
     {
         using var data = new Layers(300_000, 300_000);
         using var released = new ManualResetEventSlim();
