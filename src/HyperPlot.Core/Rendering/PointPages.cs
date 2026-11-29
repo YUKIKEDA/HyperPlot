@@ -41,6 +41,12 @@ internal sealed class PointPages
     internal const int ReadPages = 10;
 
     /// <summary>
+    /// The bytes the reads' destinations hold at once (design §5.5.2 "同時に読む数とステージング"): <see cref="ReadPages"/>
+    /// whole pages, 7,864,320, the most a round of a render that waits sends.
+    /// </summary>
+    internal const long ReadBytes = (long)ReadPages * PagePoints * PointBytes;
+
+    /// <summary>
     /// The points a read's destination is counted in (design §5.5.2 "送り先"): those of a page at the least step, 1/512 of a
     /// page; a read takes a power of two of them.
     /// </summary>
@@ -193,10 +199,9 @@ internal sealed class PointPages
 
     /// <summary>
     /// Gets the bytes of the destinations the reads asked for, being read, or read and not yet sent hold, at most
-    /// <see cref="ReadPages"/> whole pages (design §5.5.2 "送り先"). Tests and measurements only.
+    /// <see cref="ReadBytes"/> (design §5.5.2 "送り先"). Tests and measurements only.
     /// </summary>
-    internal long ReadBytesInUse =>
-        _destinations is null ? 0 : ((long)ReadPages * PagePoints * PointBytes) - ((long)_destinations.FreeUnits * ReadUnit * PointBytes);
+    internal long ReadBytesInUse => _destinations is null ? 0 : ReadBytes - ((long)_destinations.FreeUnits * ReadUnit * PointBytes);
 
     /// <summary>
     /// Gets the number of reads a look over them sees: up to the last one held (design §5.5.2 "読みの記録"), none once every
