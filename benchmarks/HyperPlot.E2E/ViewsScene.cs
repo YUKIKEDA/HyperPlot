@@ -69,17 +69,18 @@ internal static class ViewsScene
         var backend = new PointsScene.CountingBackend(device);
         var pool = new PlotWorkerPool(Math.Max(1, Environment.ProcessorCount - 1));
         var engines = new List<PlotEngine>();
-        var measuredFrom = long.MaxValue;
+        var (measuredFrom, offset, latest) = (long.MaxValue, 0L, -1L);
         double[]? gpu = null;
         try
         {
-            // The hardware's timer numbers every outermost frame from 0, the warm-up's too; the counting backend counts those after.
-            var warm = DensityScene.Warm(device);
+            _ = DensityScene.Warm(device);
 
-            // The timer's hook (a test hook of the backend) sees every time read, in order.
+            // The timer's hook (a test hook of the backend) sees every time read, in order. The hardware's timer numbers
+            // every outermost frame, the warm-up's too; the offset to the counting backend's count is found after settling.
             device.Timer.TestTimed = time =>
             {
-                var at = time.Frame - warm - measuredFrom;
+                latest = Math.Max(latest, time.Frame);
+                var at = time.Frame - offset - measuredFrom;
                 if (gpu is not null && at >= 0 && at < gpu.Length)
                 {
                     gpu[at] = time.Duration.TotalMilliseconds;
@@ -137,6 +138,18 @@ internal static class ViewsScene
                     $"settled: {shown.Elapsed.TotalSeconds:F1} s; pages {device.Images.Points.PagesInUse} ({device.Images.Points.BytesInUse} bytes of a budget of {device.Images.Budget})"
                 )
             );
+
+            // The offset of the timer's numbers: after the GPU has finished every frame (a read of the pixels waits for it), a
+            // frame's close reads the times of every frame before it and not its own, whose end was just asked for; two such
+            // frames, and the latest time read is the first one's.
+            var pixels = new byte[1920 * 1080 * 4];
+            engines[0].ReadPixels(pixels);
+            var calibration = backend.Frames;
+            engines[0].RenderFrame();
+            engines[0].ReadPixels(pixels);
+            engines[0].RenderFrame();
+            offset = latest - calibration;
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"timer offset {offset} (latest {latest}, counted {calibration})"));
 
             // Each engine frame's number among the frames the counting backend began, and its GPU time once read.
             var frameOf = new long[total, engineCount];
