@@ -307,7 +307,7 @@ internal sealed partial class PlotPlan : IDisposable
 
     /// <summary>
     /// Gets the time the last recording took to find <see cref="PointFraction"/>, in ticks of <see cref="TimeProvider.System"/>:
-    /// a stage the measurements of design §9 time. Measurements only.
+    /// a stage the measurements of design §9 time (.cursor/rules/open-ends.mdc). Measurements and tests only.
     /// </summary>
     internal long FractionTicks { get; private set; }
 

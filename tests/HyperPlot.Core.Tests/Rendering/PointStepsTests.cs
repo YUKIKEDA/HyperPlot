@@ -410,6 +410,84 @@ public sealed class PointStepsTests
     }
 
     /// <summary>
+    /// A read for a page on the GPU that would move it the other way from the step asked for now is let go of and asked
+    /// for again (PR #683's review): the step asked for changed while the read was read, and the read is not sent.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A cache of a budget of 4 pages (under 4 MiB, so that a page of more points than asked for is always put again);
+    ///   the built index of 200,000 uniform points; page 0 on the GPU at step 2.
+    ///
+    /// Steps:
+    /// - In a frame, ask for page 0 at step 1 (more points); wait for the read. In the next frame, ask for it at step 3
+    ///   (fewer points); wait for the reads; and once more in the next frame.
+    ///
+    /// Expected:
+    /// - The second request finds the read of step 1, which would give the page more points while fewer are asked for: the
+    ///   slot keeps step 2, nothing is sent, and one read is taken, at step 3. The third request puts the page again at
+    ///   step 3: one page put again in all.
+    /// - Without the check, the second request sends the page at step 1.
+    /// </remarks>
+    [Fact]
+    public void Rebuild_ReadOfTheOtherWay_IsAskedForAgain()
+    {
+        var (xs, ys) = SpatialData.Uniform(200_000, seed: 682);
+        using var built = SpatialBuilt.Of(xs, ys);
+        var snapshot = built.Snapshot;
+        var cache = new ResidencyCache(4 * Page);
+        cache.BeginFrame();
+        var slot = cache.Resident(snapshot, 0, Block, step: 2);
+        cache.BeginFrame();
+        Assert.Equal(slot, cache.Points.Request(snapshot, 0, Block, step: 1));
+        _ = cache.Points.AwaitReads();
+
+        cache.BeginFrame();
+        Assert.Equal(slot, cache.Points.Request(snapshot, 0, Block, step: 3));
+        Assert.Equal((2, 0, 1), (cache.Points.StepOf(slot), cache.Points.Rebuilt, cache.Points.ReadsInUse));
+        Assert.Empty(cache.Points.Uploads.ToArray());
+        _ = cache.Points.AwaitReads();
+
+        cache.BeginFrame();
+        Assert.Equal(slot, cache.Points.Request(snapshot, 0, Block, step: 3));
+        Assert.Equal((3, 1), (cache.Points.StepOf(slot), cache.Points.Rebuilt));
+    }
+
+    /// <summary>
+    /// A page of the ratio √2 holds of each block the first ⌊2^(−s/2) × n⌋ points (design §5.5.2 "段", measured against
+    /// the ratio 2 in design §9): step 1 keeps 362 of a block of 512 and 23,170 of one of 32,768.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A cache whose steps a halving are 2, set before its first frame; the built index of 66,536 uniform points.
+    ///
+    /// Steps:
+    /// - Stage page 0 at step 1 with blocks of 512 points and of 32,768, and at step 0 in another cache.
+    ///
+    /// Expected:
+    /// - 128 × 362 and 2 × 23,170 points, each block's run equal to the first points of the same block at step 0; the
+    ///   least step is 18, 1/512.
+    /// </remarks>
+    [Fact]
+    public void Page_OfTheRatioRootTwo_HoldsTheFirstPointsOfEachBlock()
+    {
+        var (xs, ys) = SpatialData.Uniform(PointPages.PagePoints + 1_000, seed: 683);
+        using var built = SpatialBuilt.Of(xs, ys);
+        foreach (var (block, kept) in new[] { (PointPages.MinBlockPoints, 362), (PointPages.MaxBlockPoints, 23_170) })
+        {
+            var whole = Staged(new ResidencyCache(), built.Snapshot, 0, block, 0);
+            var cache = new ResidencyCache { StepsPerHalving = 2 };
+            var held = Staged(cache, built.Snapshot, 0, block, 1);
+            Assert.Equal(PointPages.PagePoints / block * kept, held.Length);
+            for (var b = 0; b < PointPages.PagePoints / block; b++)
+            {
+                Assert.Equal(whole.AsSpan(b * block, kept).ToArray(), held.AsSpan(b * kept, kept).ToArray());
+            }
+        }
+
+        Assert.Equal(18, PointPages.LeastStep(2));
+    }
+
+    /// <summary>
     /// The budget and the least-recently-used order count the bytes a page holds at its step (design §5.5.2 "4 本目と 5 本目
     /// が前提にすること"): two pages at step 1 fit a budget of one page, and a third lets go of the oldest's half.
     /// </summary>

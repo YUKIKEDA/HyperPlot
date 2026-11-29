@@ -102,7 +102,8 @@ public sealed class ResidencyCache
     /// <summary>
     /// Gets or sets the steps of a <see cref="PointDraw.Points"/> layer over the budget between a share and its half (design
     /// §5.5.2 "`Points` と予算" "段"): 1, the ratio 2 of the design; 2 for the ratio √2 the design's record compares it with.
-    /// Set before the cache's first frame. Measurements only.
+    /// Set before the cache's first frame: the steps the pages hold, the points a read stages, and a worker's placing of
+    /// them all read it. Measurements and tests only.
     /// </summary>
     internal int StepsPerHalving
     {
@@ -110,6 +111,7 @@ public sealed class ResidencyCache
         set
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            System.Diagnostics.Debug.Assert(_frame == 0, "The steps a halving are set before the cache's first frame.");
             field = value;
         }
     } = 1;
@@ -117,7 +119,7 @@ public sealed class ResidencyCache
     /// <summary>
     /// Gets or sets the share of f whose step a <see cref="PointDraw.Points"/> layer over the budget goes up to (design
     /// §5.5.2 "段の帯と、f が飛ぶ所"): 0.8, the band of the design; 1 for no band, which the design's record compares it with.
-    /// Measurements only.
+    /// Measurements and tests only.
     /// </summary>
     internal double StepBand { get; set; } = DensitySwitch.Back;
 

@@ -123,8 +123,9 @@ internal sealed class DensitySwitch(int layer)
 
     /// <summary>
     /// Sets a <see cref="PointDraw.Points"/> layer's step from the frame's share of the budget (design §5.5.2 "`Points` と予算"
-    /// "段の帯と、f が飛ぶ所"): the greatest step at most the share at the first choice, and when the share falls under the
-    /// step; a higher step only once 0.8 times the share reaches the step above, the greatest step at most that.
+    /// "段の帯と、f が飛ぶ所"): the step of the largest fraction at most the share at the first choice, and when the share
+    /// falls under the step's fraction; a step of more points only once 0.8 times the share reaches the fraction of the step
+    /// above, the step of the largest fraction at most that.
     /// </summary>
     /// <param name="share">The share f of the frame: the room left over the bytes every plan's Points layers need.</param>
     /// <param name="perHalving">The steps a halving (<see cref="ResidencyCache.StepsPerHalving"/>).</param>
@@ -365,7 +366,8 @@ internal sealed class PointBudget
 
     /// <summary>
     /// Gets the time the last choice took for the share of the Points layers and their steps (part of <see cref="DecideTicks"/>),
-    /// in ticks of <see cref="TimeProvider.System"/>: the stage the measurements of design §9 time. Measurements only.
+    /// in ticks of <see cref="TimeProvider.System"/>: the stage the measurements of design §9 time. Measurements and tests
+    /// only.
     /// </summary>
     internal long ShareTicks { get; private set; }
 

@@ -286,6 +286,52 @@ public sealed class PointShareTests : IDisposable
         Assert.InRange(Layer(renderer, 0).Switch.Needed, Page, (long)(7.2 * Page));
         Assert.InRange(renderer.Plan.Budget.LastShare, 1.25, double.PositiveInfinity);
         Assert.Equal(0, Layer(renderer, 0).DrawnStep);
+
+        // A step the band holds is forgotten when the layer's drawing changes (design §5.5.2 "段の帯と、f が飛ぶ所"): back at
+        // step 1 with M, L drawn as a density and then as points again at the share 1.125 starts from the step of the share.
+        renderer.Render(Spec(table, Points(0), Points(1)));
+        renderer.Render(Spec(table, Points(0), Hidden(1)));
+        Assert.Equal((9.0 / 8, 1), (renderer.Plan.Budget.LastShare, Layer(renderer, 0).DrawnStep));
+        renderer.Render(Spec(table, Hidden(0), Hidden(1)));
+        renderer.Render(Spec(table, Points(0), Hidden(1)));
+        Assert.Equal(0, Layer(renderer, 0).DrawnStep);
+    }
+
+    /// <summary>
+    /// A layer that drew no point for a share under the least step goes back to a step once 0.8 times its share reaches
+    /// 1/512 (design §5.5.2 "段の帯と、f が飛ぶ所"), and a plan disposed leaves the share of the plans that stay (design
+    /// §5.5.2 "計画の登録と外し").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 40,000 bytes, on one null backend. Points layers L of 1 page and M of 30. Renderer A draws L and M;
+    ///   renderer B draws M alone.
+    ///
+    /// Steps:
+    /// - Render A; render B; dispose B; render A with M as a density.
+    ///
+    /// Expected:
+    /// - A's share is 40,000 over 31 pages, under 1/512: L draws no point. B's share counts A's 31 pages with its 30. Once B
+    ///   is disposed and M is a density, A's share is 40,000 over 1 page (0.0509): 0.8 times it reaches 1/32, and L draws
+    ///   at step 5.
+    /// </remarks>
+    [Fact]
+    public void Band_RaisesFromNoPoint_AndADisposedPlanLeavesTheShare()
+    {
+        var table = Table(1, 30);
+        var backend = new NullBackend { Images = new ResidencyCache(40_000) };
+        using var a = new HeadlessRenderer(backend, 640, 360, _pool);
+        a.Render(Spec(table, Points(0), Points(1)));
+        Assert.Equal(40_000.0 / (31 * Page), a.Plan!.Budget.LastShare, 12);
+        Assert.Equal((PointPages.LeastStep(1) + 1, 0.0), (Layer(a, 0).DrawnStep, a.PointFraction));
+
+        var b = new HeadlessRenderer(backend, 640, 360, _pool);
+        b.Render(Spec(table, Hidden(0), Points(1)));
+        Assert.Equal(40_000.0 / (61 * Page), b.Plan!.Budget.LastShare, 12);
+        b.Dispose();
+
+        a.Render(Spec(table, Points(0), Hidden(1)));
+        Assert.Equal((40_000.0 / Page, 5), (a.Plan.Budget.LastShare, Layer(a, 0).DrawnStep));
     }
 
     /// <summary>
@@ -412,6 +458,14 @@ public sealed class PointShareTests : IDisposable
         Assert.Equal(0, Layer(engine, 0).DrawnStep);
         Assert.All(backend.LastList!.ResidentRuns.ToArray(), run => Assert.Equal(PointPages.PagePoints / 2, run.Count));
 
+        // The hit test answers at the layer's step while its pages hold fewer points: an answer of a point (M, a density,
+        // answers with a bin) is provisional with the frame (PR #683's review).
+        var hits = new Interaction.SeriesHit[2];
+        var cursor = engine.ViewToPixel(new PanelId(0, 0), ViewRange.FromValues(50, 50), ViewRange.FromValues(50, 50));
+        var found = hits[..engine.HitTest(cursor, 20, HitMode.XY, hits)];
+        var points = found.ToArray().Where(hit => hit.Row >= 0).ToArray();
+        Assert.NotEmpty(points);
+        Assert.All(points, hit => Assert.True(hit.Provisional));
         Settle(engine, backend);
         Assert.All(backend.LastList!.ResidentRuns.ToArray(), run => Assert.Equal(PointPages.PagePoints, run.Count));
         Assert.Equal((4, 1.0), (backend.Images.Points.Rebuilt, engine.PointFraction));

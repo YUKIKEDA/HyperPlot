@@ -213,8 +213,8 @@ internal sealed class PointPages
     }
 
     /// <summary>
-    /// Returns the step of a share (design §5.5.2 "`Points` と予算" "段"): the greatest step whose share is at most it, 0
-    /// for a share of 1 or more, and <see cref="LeastStep"/> plus 1, which draws no point, for a share under the least
+    /// Returns the step of a share (design §5.5.2 "`Points` と予算" "段"): the step of the largest fraction at most the share
+    /// (the lowest number of such steps), 0 for a share of 1 or more, and <see cref="LeastStep"/> plus 1, which draws no point, for a share under the least
     /// step's or one that is NaN.
     /// </summary>
     internal static int StepFor(double share, int perHalving)
@@ -412,7 +412,10 @@ internal sealed class PointPages
             return;
         }
 
-        if (read.Lost || read.Generation != read.AskedGeneration)
+        // A read for the slot's page that would move it the other way from the step asked for now (the step changed
+        // while it was read, from fewer points to more or back) is let go of and asked for again (PR #683's review): sent,
+        // it would lose points the page is asked to keep, or take room the page no longer needs.
+        if (read.Lost || read.Generation != read.AskedGeneration || (read.Step > _steps[slot]) != (step > _steps[slot]))
         {
             read.Release();
             Ask(key, frame, step, step > _steps[slot] ? ReadKind.Shrink : ReadKind.Grow);
@@ -427,17 +430,8 @@ internal sealed class PointPages
             return;
         }
 
-        // A page of the slot staged and not sent yet is not sent.
-        for (var u = _uploads.Count - 1; u >= 0; u--)
-        {
-            if (_uploads[u].Slot == slot)
-            {
-                _staged -= _uploads[u].Count;
-                _uploads.RemoveAt(u);
-            }
-        }
-
         Schedule(read, r, slot);
+
         BytesInUse += grows;
         Rebuilt++;
     }
@@ -539,8 +533,8 @@ internal sealed class PointPages
     /// <summary>
     /// Waits until no read is asked for or being read, and returns whether a render that waits draws again to send more
     /// (design §5.5.2 "ヘッドレス"): reads were in flight, a page read is there that this frame did not refuse, or this frame
-    /// sent pages and missed others or left others waiting to be put again at their step (design §5.5.2 "送り直し"). A frame that sent none, refused every page read, and has none in flight gets no more,
-    /// as when the budget holds no more pages.
+    /// sent pages and missed others or left others waiting to be put again at their step (design §5.5.2 "送り直し"). A frame
+    /// that sent none, refused every page read, and has none in flight gets no more, as when the budget holds no more pages.
     /// </summary>
     internal bool AwaitReads()
     {
