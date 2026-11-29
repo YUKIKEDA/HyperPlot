@@ -163,6 +163,12 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     /// <summary>Gets the number of frames open, for the tests of nesting.</summary>
     internal int OpenFrames => _depth;
 
+    /// <summary>
+    /// Gets the number of outermost frames begun so far, the number <see cref="GpuFrameTime.Frame"/> gives the next one: a
+    /// scene puts each GPU time on the frame it timed (design §9, Issue #697). Measurements only.
+    /// </summary>
+    internal long FramesBegun => _frames;
+
     /// <summary>Makes a backend with a device of its own.</summary>
     /// <param name="useWarp">Use WARP even when there is hardware: for tests, which need the same pixels on every machine.</param>
     /// <param name="adapterLuid">
