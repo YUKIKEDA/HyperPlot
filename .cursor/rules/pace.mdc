@@ -7,6 +7,10 @@ alwaysApply: true
 
 The owner's time is the scarce thing. A row is finished when its own work is done and measured. Everything else that turns up is written down and handed on, and the row goes on.
 
+- **Place a finding by the requirement it serves, not by the row where it was found.** A finding about something the row's requirements do not ask for goes to the row that owns that requirement, or to a new named row, even when the row's code exposed it. When findings keep sharing one root (the same shared resource, the same loop), stop opening Issues one by one: name the root, move them to one row, and design it as one question. Row R3b2 was planned as 7 PRs for P-3 and P-4 of one plot; it reached about 30 because each finding about several views sharing one GPU and cache (the shared budget, per-tick frames, the tick's GPU time, the GPU lead, the frame timer, the headless rounds) was placed in R3b2 on the lead's recommendation and handled as its own Issue, design PR, implementation PR, and nits PR (owner, 2026-11-29).
+- **Nits of a merged PR's review go into the next PR that touches the same files**, not into a PR of their own; a nit that changes behavior or the design still gets its Decision. Row R3b2 had about 7 PRs that carried only nits.
+- **When the next step follows from the rules and the decisions, take it.** Do not stop to present a plan for approval or to ask what the rules already answer; ask only a decision that is the owner's (`.cursor/rules/consent.mdc`). "とっとと進めなさい。時間を無駄にするな" (owner, 2026-11-29, after a plan was put to them instead of being carried out).
+
 ## What belongs to the row, and what is split off
 
 `.cursor/rules/open-ends.mdc` asks that a PR time its stages and explain its figures. That is about the code the row adds or changes. A finding about code the row did not change is another piece of work, however it was found:
