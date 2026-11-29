@@ -122,7 +122,7 @@ internal static class LeadScene
             var drewFrame = new long[total, engineCount];
             var setAt = new long[total, engineCount];
             var (tickCpu, bytes) = (new double[total], new long[total]);
-            var skippedCall = new List<double>();
+            var skippedCall = new List<double>(measured * engineCount);
             var skipped = new int[engineCount];
             var firstFrame = long.MaxValue;
             var load = MachineLoad.Now();
