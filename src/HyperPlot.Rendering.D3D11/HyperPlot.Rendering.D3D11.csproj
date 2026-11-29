@@ -10,6 +10,8 @@
     <InternalsVisibleTo Include="HyperPlot.Rendering.D3D11.Tests" />
     <!-- The WPF tests make the device lost through the same seam (row W1a). -->
     <InternalsVisibleTo Include="HyperPlot.Wpf.Tests" />
+    <!-- The views scene of row R3b2 (Issue #680) reads every frame's GPU time through the frame timer's test hook. -->
+    <InternalsVisibleTo Include="HyperPlot.E2E" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\HyperPlot.Core\HyperPlot.Core.csproj" />

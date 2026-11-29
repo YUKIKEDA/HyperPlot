@@ -750,35 +750,33 @@ public sealed class SharedCacheTests : IDisposable
     }
 
     /// <summary>
-    /// The panels' sums of two plans stay apart, though their layers have the same plot, panel, and layer numbers (design
-    /// §5.5.2 "同じ値のときの順", "パネルの和").
+    /// The panels' counts' sums of two plans stay apart, though their layers have the same plot, panel, and layer numbers
+    /// (design §5.5.2 "同じ値のときの順", "tick の時間の和" "点の数"): the times are the tick's (<see cref="TickSumTests"/>).
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - Two renderers on one null backend, each an Auto layer over the same 300,000 seeded uniform points, sized from a
-    ///   first render so that each predicts 9 ms: under 14.1 alone, 16.44 summed with the fixed term once.
+    /// - Two renderers on one null backend, each an Auto layer at 1 DIP over the same 300,000 seeded uniform points, of a
+    ///   DensityThreshold of 400,000: each within it alone, 600,000 together.
     ///
     /// Steps:
     /// - Render P, then Q; then both again.
     ///
     /// Expected:
-    /// - Each choice read one panel; each layer predicts 9 ms and draws raw points, both times.
+    /// - Each choice read one panel; each layer counts 300,000 points and draws raw points, both times.
     /// </remarks>
     [Fact]
-    public void Ties_PanelsOfTwoPlans_AreSummedApart()
+    public void Ties_PanelsOfTwoPlans_AreCountedApart()
     {
         var table = Table(300_000);
         var backend = new NullBackend();
         using var p = new HeadlessRenderer(backend, 640, 360, _pool);
         using var q = new HeadlessRenderer(backend, 640, 360, _pool);
-        p.Render(Spec(table, Auto(table, 0)));
-        var size = DiameterFor(9, Layer(p).Switch.LastCount, Layer(p).Switch.LastLargestBin);
-        var spec = Spec(table, Auto(table, 0) with { Size = size });
+        var spec = Spec(table, Auto(table, 0) with { DensityThreshold = 400_000 });
         p.Render(spec);
         Assert.Equal(1, p.Plan!.Budget.LastPanels);
         q.Render(spec);
         Assert.Equal(1, q.Plan!.Budget.LastPanels);
-        Assert.Equal((9.0, 9.0), (Math.Round(Layer(p).Switch.LastTime, 4), Math.Round(Layer(q).Switch.LastTime, 4)));
+        Assert.Equal((300_000L, 300_000L), (Layer(p).Switch.LastCount, Layer(q).Switch.LastCount));
         Assert.Equal((false, false), (Layer(p).DrewDensity, Layer(q).DrewDensity));
 
         // P draws its last list again: a choice of Q's frame that reached P's layer would show now.
