@@ -74,6 +74,10 @@
 #   backhead Issue #682's pan back at the ratio 2, this build alone, with the reads withdrawn; 3 runs
 #   fillhead Issue #682's fill of 1e9 points, this build alone, with the frame of every page timed by stage; 3 runs
 #   p3       requirement P-3: 1e9 points with Auto over the zoom script, uniform twice and clustered once
+#   level    a zoom across the tile levels and a sway at the first change, clumps of 1e7 (σ 10) and 5e6 (σ 7)
+#   autobudget an Auto layer that only the budget switches, moved past the budget at once and by a zoom
+#   fmove    a slow pan and a zoom of the Points layer past the budget: f's moves
+#   zoom16   1.6e8 points at the middle sixteenth, 8 parts and 1, Points and Auto
 #   draws    the points of the filled 1e9-point view (15,625,000, 6 DIPs, opaque) drawn in whole pages; 3 runs
 #   cells613 (Issue #613) the resident cells of 1e9 clustered points of the prototype's seed (1)
 # Usage, from PowerShell 7: pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b2-overlap-budget.ps1 <output file> [sets]
@@ -438,7 +442,7 @@ try {
 
     # Issue #697: the seventh part's sets. Their data files go under .dev/r3b2p7-data and are deleted at the end.
     $data7 = Join-Path $dev 'r3b2p7-data'
-    if ($Sets | Where-Object { $_ -in @('lowclock', 'drawf', 'least', 'mixed', 'backhead', 'fillhead', 'p3', 'cells613') }) {
+    if ($Sets | Where-Object { $_ -in @('lowclock', 'drawf', 'least', 'mixed', 'backhead', 'fillhead', 'p3', 'cells613', 'autobudget', 'fmove', 'zoom16') }) {
         New-Item -ItemType Directory -Force -Path $data7 | Out-Null
     }
 
@@ -525,6 +529,51 @@ try {
             # display also prints the resident cells of the product's seed, Issue #613).
             foreach ($run in @(@('uniform', 1), @('cluster', 1), @('uniform', 2))) {
                 Invoke-Scene "p3 1e9 $($run[0]) zoom auto, run $($run[1])" @($data7, '1e9', $run[0], 'zoom', '600', 'auto', "$Out.p3-$($run[0])-r$($run[1]).csv") $exe 'density'
+            }
+        }
+
+        if ($Sets -contains 'level') {
+            # Design §9 "水準の境の前後の予測時間": a zoom across the tile levels and a sway around the first level change, the
+            # clump of 1e7 points (σ 10) and of 5e6 points (σ 7), Auto, alternated.
+            $round = 0
+            foreach ($case in @(@('10000000', '10'), @('5000000', '7'), @('5000000', '7'), @('10000000', '10'))) {
+                $round++
+                [string[]] $arguments = @(
+                    $case[0], '6', '0.6', 'cluster', '600', '0', 'level', 'color', 'Circle', 'blocks', 'draw',
+                    "$Out.level-$($case[0])-r$round.csv", 'none', $case[1]
+                )
+                Invoke-Scene "level $($case[0]) sigma $($case[1]), run $round" $arguments
+            }
+        }
+
+        if ($Sets -contains 'autobudget') {
+            # Design §9 "`Auto` の層が予算を超えたとき": an Auto layer that only the budget switches, moved past it at once
+            # and by a zoom, alternated.
+            $round = 0
+            foreach ($form in @('jump', 'zoom', 'zoom', 'jump')) {
+                $round++
+                Invoke-Scene "autobudget 4.4e7 $form, run $round" @('autobudget', $data7, '4.4e7', $form, "$Out.autobudget-$form-r$round.csv") $exe 'share'
+            }
+        }
+
+        if ($Sets -contains 'fmove') {
+            # Design §9 "f の動き方": a slow pan off the data and back, and a zoom into the middle sixteenth and out, alternated.
+            $round = 0
+            foreach ($kind in @('slow', 'zoomf', 'zoomf', 'slow', 'slow', 'zoomf')) {
+                $round++
+                Invoke-Scene "fmove 4.4e7 $kind, run $round" @($kind, $data7, '4.4e7', '1', '0.8', "$Out.fmove-$kind-r$round.csv", '0.6') $exe 'share'
+            }
+        }
+
+        if ($Sets -contains 'zoom16') {
+            # Design §9 "拡大した分けた層": 1.6e8 points at the middle sixteenth, 6 DIPs, 8 parts and 1, Points and Auto; 2 rounds.
+            $cases = @(@('parts8', 'points'), @('parts8', 'auto'), @('one', 'points'), @('one', 'auto'))
+            for ($round = 1; $round -le 2; $round++) {
+                $order = if ($round % 2) { 0..3 } else { 3..0 }
+                foreach ($i in $order) {
+                    $c = $cases[$i]
+                    Invoke-Scene "zoom16 1.6e8 $($c[0]) $($c[1]), round $round" @('draw', $data7, '1.6e8', '6', '0', $c[0], 'uniform', "$Out.zoom16-$($c[0])-$($c[1])-r$round.csv", 'center16', $c[1]) $exe 'share'
+                }
             }
         }
 

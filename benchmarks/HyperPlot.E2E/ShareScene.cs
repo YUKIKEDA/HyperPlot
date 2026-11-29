@@ -55,16 +55,20 @@ internal static class ShareScene
                     long.Parse(args[4], CultureInfo.InvariantCulture),
                     args[5],
                     args[6] == "uniform" ? "uniform" : "clustered",
-                    args.Length > 7 ? args[7] : null
+                    args.Length > 7 && args[7].Length > 0 ? args[7] : null,
+                    args.Length > 8 && args[8] == "center16",
+                    args.Length > 9 && args[9] == "auto" ? PointDraw.Auto : PointDraw.Points
                 ),
-                "pan" or "sway" when args.Length >= 5 => Moving(
-                    args[0] == "pan",
+                "autobudget" when args.Length >= 4 => AutoBudget(args[1], count, args[3] == "zoom", args.Length > 4 ? args[4] : null),
+                "pan" or "sway" or "slow" or "zoomf" when args.Length >= 5 => Moving(
+                    args[0] != "sway",
                     args[1],
                     count,
                     int.Parse(args[3], CultureInfo.InvariantCulture),
                     double.Parse(args[4], CultureInfo.InvariantCulture),
                     args.Length > 5 && args[5].Length > 0 ? args[5] : null,
-                    args.Length > 6 ? double.Parse(args[6], CultureInfo.InvariantCulture) : 0.6
+                    args.Length > 6 ? double.Parse(args[6], CultureInfo.InvariantCulture) : 0.6,
+                    args[0]
                 ),
                 _ => Fail(Usage),
             };
@@ -230,7 +234,17 @@ internal static class ShareScene
     /// The pan off the data and back (Issue #567's "edge" script), drawn on the hardware, or the sway that crosses the edge
     /// of a step every frame, drawn too: the bytes staged, the pages put again, and the frames provisional.
     /// </summary>
-    private static int Moving(bool pan, string directory, long count, int perHalving, double band, string? frameFile, double depth)
+    /// <param name="kind">Issue #697: "slow", a pan off the data by the depth over 300 frames and back over 300, a little a frame; "zoomf", a zoom from the whole view into the middle sixteenth over 300 frames and out over 300 (design §9 "f の動き方").</param>
+    private static int Moving(
+        bool pan,
+        string directory,
+        long count,
+        int perHalving,
+        double band,
+        string? frameFile,
+        double depth,
+        string kind = "pan"
+    )
     {
         var (x, y, plot) = Data(directory, count);
         using var xs = x;
@@ -274,6 +288,23 @@ internal static class ShareScene
                     : 0;
             }
 
+            // The views: for the zoom, a side from the whole view to a quarter of it and back; for the others, their offsets
+            // (the slow pan's off the data by the depth over 300 frames and back over 300).
+            var views = new PanelView2D[Measured];
+            for (var f = 0; f < Measured; f++)
+            {
+                var along = (f % 600) < 300 ? (f % 600) / 300.0 : (600 - (f % 600)) / 300.0;
+                var side = PointFiles.Side * Math.Pow(4, -along);
+                offsets[f] = kind == "slow" ? PointFiles.Side * depth * along : offsets[f];
+                views[f] =
+                    kind == "zoomf"
+                        ? new PanelView2D(
+                            ViewRange.FromValues((PointFiles.Side - side) / 2, (PointFiles.Side + side) / 2),
+                            ViewRange.FromValues((PointFiles.Side - side) / 2, (PointFiles.Side + side) / 2)
+                        )
+                        : View(offsets[f]);
+            }
+
             var (rows, cpu, gpu) = (new List<string>(Measured), new double[Measured], new double[Measured]);
             var (sent, rebuilt, provisional, steps, held, shares) = (
                 new long[Measured],
@@ -294,7 +325,7 @@ internal static class ShareScene
             for (var f = 0; f < Measured; f++)
             {
                 var rebuiltBefore = cache.Points.Rebuilt;
-                (cpu[f], _) = Frame(engine, View(offsets[f]), pace: pan);
+                (cpu[f], _) = Frame(engine, views[f], pace: pan);
                 (sent[f], rebuilt[f], provisional[f]) = (cache.BytesThisTick, cache.Points.Rebuilt - rebuiltBefore, engine.IsProvisional);
                 (steps[f], held[f], shares[f]) = (layer.DrawnStep, cache.Points.BytesInUse, engine.Plan.Budget.LastShare);
                 if (!pan)
@@ -335,10 +366,10 @@ internal static class ShareScene
             Console.WriteLine(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"{(pan ? "pan" : "sway")}: count={count} steps_a_halving={perHalving} band={band} depth={depth} ran {began:HH:mm:ss.fff} to {ended:HH:mm:ss.fff}; settled step={settled.Step} share={settled.Share:F4} held={settled.Held} ({settled.Held / (double)cache.Budget:P1} of the budget) points={settled.Points}; pages put again {cache.Points.Rebuilt - before}; bytes staged {sent.Sum()} ({sent.Sum() / 1048576.0:F1} MiB), the most a frame {sent.Max()}; provisional frames {provisional.Count(p => p)}; reads withdrawn as not asked again {cache.Points.WithdrawnUnasked - reads.WithdrawnUnasked}, withdrawn for room {cache.Points.WithdrawnForRoom - reads.WithdrawnForRoom}, pages read and let go of unsent {cache.Points.LetGoUnsent - reads.LetGoUnsent}; other processes' cores {others:F2}, this process's {own:F2}"
+                    $"{kind}: count={count} steps_a_halving={perHalving} band={band} depth={depth} ran {began:HH:mm:ss.fff} to {ended:HH:mm:ss.fff}; settled step={settled.Step} share={settled.Share:F4} held={settled.Held} ({settled.Held / (double)cache.Budget:P1} of the budget) points={settled.Points}; pages put again {cache.Points.Rebuilt - before}; bytes staged {sent.Sum()} ({sent.Sum() / 1048576.0:F1} MiB), the most a frame {sent.Max()}; provisional frames {provisional.Count(p => p)}; reads withdrawn as not asked again {cache.Points.WithdrawnUnasked - reads.WithdrawnUnasked}, withdrawn for room {cache.Points.WithdrawnForRoom - reads.WithdrawnForRoom}, pages read and let go of unsent {cache.Points.LetGoUnsent - reads.LetGoUnsent}; other processes' cores {others:F2}, this process's {own:F2}"
                 )
             );
-            if (pan)
+            if (kind == "pan")
             {
                 // Each move of 45 frames and the 105 still frames after it: the bytes sent, the pages put again, the steps
                 // drawn at its end, and the frames from the move's end to the first frame not provisional.
@@ -387,7 +418,17 @@ internal static class ShareScene
     /// density ("auto"), on the default budget or one given in KiB: each layer's step and the share, the bytes held of the
     /// budget and the tiles' part, the points drawn, and the frames' CPU and GPU times.
     /// </summary>
-    private static int Draw(string directory, long count, float diameter, long budgetKiB, string variant, string distribution, string? frameFile)
+    private static int Draw(
+        string directory,
+        long count,
+        float diameter,
+        long budgetKiB,
+        string variant,
+        string distribution,
+        string? frameFile,
+        bool center16 = false,
+        PointDraw drawing = PointDraw.Points
+    )
     {
         if (variant is not ("one" or "parts8" or "two" or "auto"))
         {
@@ -419,7 +460,7 @@ internal static class ShareScene
                 table.Col<float>("y"),
                 p =>
                 {
-                    _ = p.Draw(PointDraw.Points).Size(diameter).Opacity(0.6);
+                    _ = p.Draw(drawing).Size(diameter).Opacity(0.6);
                     _ = variant == "parts8" ? p.ColorBy(table.Cat("c")) : p;
                 }
             );
@@ -449,7 +490,11 @@ internal static class ShareScene
             using var engine = new PlotEngine(backend, 1920, 1080, 1, pool);
             engine.SetPlot(plot);
             var nudge = (hi - lo) * 1e-6;
-            PanelView2D At(double offset) => new(ViewRange.FromValues(lo + offset, hi + offset), ViewRange.FromValues(lo, hi));
+
+            // "center16": the middle sixteenth of the data (a quarter of each side), design §9 "拡大した分けた層".
+            var (from, to) = center16 ? (lo + (0.375 * (hi - lo)), lo + (0.625 * (hi - lo))) : (lo, hi);
+            nudge = (to - from) * 1e-6;
+            PanelView2D At(double offset) => new(ViewRange.FromValues(from + offset, to + offset), ViewRange.FromValues(from, to));
 
             // Until every part's index is complete, a frame is not provisional, and the bytes held stay the same, for 60 frames.
             var shown = Stopwatch.StartNew();
@@ -538,14 +583,120 @@ internal static class ShareScene
                         var parts = Parts(engine.Plan!, l).ToArray();
                         return string.Create(
                             CultureInfo.InvariantCulture,
-                            $"layer {l}: {parts.Length} parts, steps {string.Join('/', parts.Select(p => p.DrawnStep).Distinct())}, density {parts.Count(p => p.DrewDensity)}, needed {parts.Sum(p => p.Switch.Needed)}"
+                            $"layer {l}: {parts.Length} parts, steps {string.Join('/', parts.Select(p => p.DrawnStep).Distinct())}, density {parts.Count(p => p.DrewDensity)}, needed {parts.Sum(p => p.Switch.Needed)}, count {parts.Sum(p => p.Switch.LastCount)}, predicted {parts.Max(p => p.Switch.LastTime):F3} ms"
                         );
                     })
             );
             Console.WriteLine(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"draw {variant}: count={count} dist={distribution} diameter={diameter} budget={cache.Budget} ran {began:HH:mm:ss.fff} to {ended:HH:mm:ss.fff}; {layers}; share={engine.Plan!.Budget.LastShare:F6} fraction={engine.PointFraction:F6}; held {cache.BytesInUse} of {cache.Budget} ({cache.BytesInUse / (double)cache.Budget:P1}), pages {cache.Points.PagesInUse} ({cache.Points.BytesInUse} bytes), tiles {cache.SlotsInUse} ({(long)cache.SlotsInUse * ResidencyCache.FaceBytes} bytes); points drawn a frame {points[Warmup..].Min()}..{points[Warmup..].Max()}; provisional frames {provisional[Warmup..].Count(p => p)}; cpu p50={PointsScene.Percentile(cpuKept, 0.5):F3} p95={PointsScene.Percentile(cpuKept, 0.95):F3} max={cpuKept.Max():F3} ms; gpu frames={gpuKept.Length} p50={PointsScene.Percentile(gpuKept, 0.5):F3} p95={PointsScene.Percentile(gpuKept, 0.95):F3} max={(gpuKept.Length == 0 ? double.NaN : gpuKept.Max()):F3} ms; cpu+gpu p95={PointsScene.Percentile(sums, 0.95):F3} ms; allocated {allocated} bytes; other processes' cores {others:F2}, this process's {own:F2}"
+                    $"draw {variant}: count={count} dist={distribution} diameter={diameter} view={(center16 ? "center16" : "whole")} drawing={drawing} budget={cache.Budget} ran {began:HH:mm:ss.fff} to {ended:HH:mm:ss.fff}; {layers}; share={engine.Plan!.Budget.LastShare:F6} fraction={engine.PointFraction:F6}; held {cache.BytesInUse} of {cache.Budget} ({cache.BytesInUse / (double)cache.Budget:P1}), pages {cache.Points.PagesInUse} ({cache.Points.BytesInUse} bytes), tiles {cache.SlotsInUse} ({(long)cache.SlotsInUse * ResidencyCache.FaceBytes} bytes); points drawn a frame {points[Warmup..].Min()}..{points[Warmup..].Max()}; provisional frames {provisional[Warmup..].Count(p => p)}; cpu p50={PointsScene.Percentile(cpuKept, 0.5):F3} p95={PointsScene.Percentile(cpuKept, 0.95):F3} max={cpuKept.Max():F3} ms; gpu frames={gpuKept.Length} p50={PointsScene.Percentile(gpuKept, 0.5):F3} p95={PointsScene.Percentile(gpuKept, 0.95):F3} max={(gpuKept.Length == 0 ? double.NaN : gpuKept.Max()):F3} ms; cpu+gpu p95={PointsScene.Percentile(sums, 0.95):F3} ms; allocated {allocated} bytes; other processes' cores {others:F2}, this process's {own:F2}"
+                )
+            );
+            return 0;
+        }
+        finally
+        {
+            pool.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Issue #697 (design §9 "`Auto` の層が予算を超えたとき"): an <see cref="PointDraw.Auto"/> layer of the density scene's
+    /// uniform points (1 DIP, opacity 0.6) whose count and predicted time never switch it (a <c>DensityThreshold</c> of
+    /// 1e10 and a GPU time scale of 0.01), settled at the middle sixteenth of the data, then moved to the whole view at once
+    /// ("jump") or zoomed out to it over 120 frames ("zoom"), drawn on the hardware: the frames until the layer draws a
+    /// density, what each frame sent, the bytes the layer needed and the cache held, and the frames' allocations.
+    /// </summary>
+    private static int AutoBudget(string directory, long count, bool zoom, string? frameFile)
+    {
+        _ = Directory.CreateDirectory(directory);
+        var (xPath, yPath, _) = DensityScene.Ensure(directory, count, "uniform");
+        using var x = Column.MapFile<float>(xPath);
+        using var y = Column.MapFile<float>(yPath);
+        var table = DataTable.Create().Add("x", x).Add("y", y).Build();
+        var plot = Plot.Create(table)
+            .Point(table.Col<float>("x"), table.Col<float>("y"), p => p.Draw(PointDraw.Auto).Size(1).Opacity(0.6).Density(threshold: 10_000_000_000))
+            .ScaleX(Scale.Linear().WithDomain(0, PointFiles.Side))
+            .ScaleY(Scale.Linear().WithDomain(0, PointFiles.Side))
+            .Build();
+        using var inner = D3D11Backend.Create();
+        var backend = new PointsScene.CountingBackend(inner);
+        var cache = inner.Images;
+        var pool = new PlotWorkerPool(Math.Max(1, Environment.ProcessorCount - 1));
+        try
+        {
+            _ = DensityScene.Warm(inner);
+            using var engine = new PlotEngine(backend, 1920, 1080, 1, pool);
+            engine.GpuTimeScale = 0.01;
+            engine.SetPlot(plot);
+            static PanelView2D Around(double side, double nudge) =>
+                new(
+                    ViewRange.FromValues(((PointFiles.Side - side) / 2) + nudge, ((PointFiles.Side + side) / 2) + nudge),
+                    ViewRange.FromValues((PointFiles.Side - side) / 2, (PointFiles.Side + side) / 2)
+                );
+
+            // Settled at the middle sixteenth: the index complete, no frame provisional, the bytes held the same for 60 frames.
+            var shown = Stopwatch.StartNew();
+            var (steady, last, settling) = (0, -1L, 0);
+            while (steady < 60)
+            {
+                if (shown.Elapsed > TimeSpan.FromMinutes(3))
+                {
+                    Console.Error.WriteLine("autobudget: the pages did not settle in 3 minutes");
+                    return 1;
+                }
+
+                _ = Frame(engine, settling == 0 ? null : Around(PointFiles.Side / 4, settling % 2 == 0 ? 1e-3 : 0), pace: true);
+                settling++;
+                var complete = Parts(engine.Plan!).All(p => p.SpatialIndex is { IsComplete: true });
+                steady = complete && !engine.IsProvisional && cache.BytesInUse == last ? steady + 1 : 0;
+                last = cache.BytesInUse;
+            }
+
+            var part = Parts(engine.Plan!).First();
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"settled: {shown.Elapsed.TotalSeconds:F1} s, {settling} frames; density {part.DrewDensity}; needed {part.Switch.Needed}; held {cache.BytesInUse} of {cache.Budget}"
+                )
+            );
+            const int Moving = 120;
+            const int Held = 120;
+            var frames = (zoom ? Moving : 1) + Held;
+            var rows = new List<string>(frames + 1) { "frame,side,density,provisional,needed_bytes,held_bytes,sent_bytes,cpu_ms,bytes" };
+            var (firstOver, firstDensity, sentBefore, mostSent, bytesBefore) = (-1, -1, 0L, 0L, 0L);
+            var load = MachineLoad.Now();
+            for (var f = 0; f < frames; f++)
+            {
+                var side = zoom && f < Moving ? PointFiles.Side / 4 * Math.Pow(4, (f + 1) / (double)Moving) : PointFiles.Side;
+                var (cpu, bytes) = Frame(engine, Around(side, f % 2 == 0 ? 1e-3 : 0), pace: true);
+                var (dense, needed, sent) = (part.DrewDensity, part.Switch.Needed, cache.BytesThisTick);
+                firstOver = firstOver < 0 && needed > cache.Budget ? f : firstOver;
+                firstDensity = firstDensity < 0 && dense ? f : firstDensity;
+                if (firstOver >= 0 && firstDensity < 0)
+                {
+                    (sentBefore, mostSent, bytesBefore) = (sentBefore + sent, Math.Max(mostSent, sent), bytesBefore + bytes);
+                }
+
+                rows.Add(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{f},{side:F1},{(dense ? 1 : 0)},{(engine.IsProvisional ? 1 : 0)},{needed},{cache.BytesInUse},{sent},{cpu:F3},{bytes}"
+                    )
+                );
+            }
+
+            var (others, _) = MachineLoad.CoresSince(load);
+            if (frameFile is not null)
+            {
+                File.WriteAllLines(frameFile, rows);
+            }
+
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"autobudget {(zoom ? "zoom" : "jump")}: count={count}; first frame past the budget {firstOver}, first density frame {firstDensity} ({(firstOver >= 0 && firstDensity >= 0 ? firstDensity - firstOver : -1)} frames between); sent between {sentBefore} bytes, the most a frame {mostSent} (FrameUpload {ResidencyCache.FrameUpload}); allocated between {bytesBefore} bytes; held at the end {cache.BytesInUse} of {cache.Budget}, density {part.DrewDensity}; other processes' cores {others:F2}"
                 )
             );
             return 0;
