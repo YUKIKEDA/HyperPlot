@@ -962,7 +962,7 @@ public sealed class PointBudgetTests : IDisposable
     }
 
     /// <summary>
-    /// The cap the budget and the Auto layers set (design §5.5.2 "ヘッドレス"), 4 × ⌈budget ÷ 7,864,320 B⌉ + the Auto
+    /// The cap the budget and the Auto layers set (design §5.5.2 "ヘッドレス"), 8 × ⌈budget ÷ 7,864,320 B⌉ + the Auto
     /// layers + 2, is above the rounds of a render that fills the whole budget, which ends without it.
     /// </summary>
     /// <remarks>
@@ -977,8 +977,8 @@ public sealed class PointBudgetTests : IDisposable
     /// - Read the caps. Render the Points layer on another thread, for 60 s at most.
     ///
     /// Expected:
-    /// - The caps: 18 for the Points layer (4 × 4 + 2); 21 for the plot of three Auto layers; 22 for the figure, its two
-    ///   plots' four Auto layers; 143 at the default budget (4 × ⌈268,435,456 ÷ 7,864,320⌉ = 4 × 35, + 1 + 2).
+    /// - The caps: 34 for the Points layer (8 × 4 + 2); 37 for the plot of three Auto layers; 38 for the figure, its two
+    ///   plots' four Auto layers; 283 at the default budget (8 × ⌈268,435,456 ÷ 7,864,320⌉ = 8 × 35, + 1 + 2).
     /// - The render draws 8 rounds (four that ask for 10 pages each, and four that send them), under the cap, and ends not
     ///   at it: the 40 pages sent, and every run on a page on the GPU.
     /// </remarks>
@@ -990,12 +990,12 @@ public sealed class PointBudgetTests : IDisposable
         using var renderer = new HeadlessRenderer(backend, 640, 360, _pool);
         var spec = Spec(table, Points(0));
         var three = Spec(table, Auto(1), Points(3), Auto(2), Auto(3));
-        Assert.Equal(18, renderer.RoundCap(spec));
-        Assert.Equal(21, renderer.RoundCap(three));
-        Assert.Equal(22, renderer.RoundCap(Figure.HConcat(three, Spec(table, Points(1), Auto(2)))));
+        Assert.Equal(34, renderer.RoundCap(spec));
+        Assert.Equal(37, renderer.RoundCap(three));
+        Assert.Equal(38, renderer.RoundCap(Figure.HConcat(three, Spec(table, Points(1), Auto(2)))));
         using (var standard = new HeadlessRenderer(new NullBackend(), 640, 360, _pool))
         {
-            Assert.Equal(143, standard.RoundCap(Spec(table, Auto(1))));
+            Assert.Equal(283, standard.RoundCap(Spec(table, Auto(1))));
         }
 
         Waited(() => renderer.Render(spec));
