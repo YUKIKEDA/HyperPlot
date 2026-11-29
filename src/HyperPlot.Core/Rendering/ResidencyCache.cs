@@ -686,8 +686,8 @@ public sealed class ResidencyCache
     /// <summary>
     /// A plan that draws with the cache (design §5.5.2 "キャッシュを分け合う計画"): a plot's plan alone or a figure's. The
     /// cache keeps the frame it last joined, and the plan the bytes its last choice drew as raw points, its Auto layers' and
-    /// its <see cref="PointDraw.Points"/> layers' apart, which the choices of the other plans count while that frame is the
-    /// current one or the one before.
+    /// its <see cref="PointDraw.Points"/> layers' apart, and the terms of the predicted times of its Auto layers on raw
+    /// points, which the choices of the other plans count while that frame is the current one or the one before.
     /// </summary>
     /// <param name="number">The number of the registration, from 1 (<see cref="Register"/>).</param>
     internal sealed class SharingPlan(long number)
@@ -715,6 +715,17 @@ public sealed class ResidencyCache
         /// the room by. Written as <see cref="Auto"/> is.
         /// </summary>
         public long Points { get; set; }
+
+        /// <summary>
+        /// Gets or sets the terms past the fixed one of the predicted times of the Auto layers the plan's last choice drew as
+        /// raw points, summed (design §5.5.2 "tick の時間の和" "最後の値", U): at the reference machine's speed, the fixed term
+        /// and the time scale left out, since the tick's sum counts the fixed term once and the reading plan takes its own
+        /// scale. Written as <see cref="Auto"/> is.
+        /// </summary>
+        public double Time { get; set; }
+
+        /// <summary>Gets or sets the same sum with four times each layer's largest bin (U₄), which the way back reads. Written as <see cref="Auto"/> is.</summary>
+        public double TimeAtFour { get; set; }
     }
 
     /// <summary>The slots of one format: a slot holds a raster tile or, in the <see cref="Format.Float"/> pool, a density tile.</summary>

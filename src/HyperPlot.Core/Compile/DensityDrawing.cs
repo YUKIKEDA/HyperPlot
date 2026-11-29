@@ -8,9 +8,9 @@ namespace HyperPlot;
 /// The drawing of one point layer on the index path (design §5.5.2 "`Auto` の切り替え"): raw points or density, chosen once
 /// a frame for all its parts, those of every facet panel included, from what each part's scan before the recording found
 /// (<see cref="IndexedPointPlan.Scan"/>): the upper counts of the points in the view, summed, the largest bin, the greatest
-/// of the parts', and the bytes the parts need as raw points, summed. <see cref="PointBudget"/> sets the counts and the
-/// predicted times against the thresholds summed over the <see cref="PointDraw.Auto"/> layers of each panel, and the bytes
-/// against the budget with every other layer's.
+/// of the parts', and the bytes the parts need as raw points, summed. <see cref="PointBudget"/> sets the counts against
+/// the threshold summed over the <see cref="PointDraw.Auto"/> layers of each panel, the predicted times summed over the
+/// tick (design §5.5.2 "tick の時間の和"), and the bytes against the budget with every other layer's.
 /// </summary>
 /// <remarks>One thread at a time: the frame's. After the parts' list has grown, a frame allocates nothing.</remarks>
 /// <param name="layer">The layer's number in the spec of the plans' making: a tie of the budget is broken by it.</param>
@@ -33,9 +33,9 @@ internal sealed class DensitySwitch(int layer)
     private float _scale;
     private double _timeScale = 1;
 
-    // What the panels' sums read of the layer this frame (design §5.5.2 "重なる層の和"): its two terms of the predicted
-    // time, with the largest bin and with four times it, whether it drew a density in the last frame, and whether every
-    // panel of the layer lets it go back.
+    // What the panels' and the tick's sums read of the layer this frame (design §5.5.2 "重なる層の和", "tick の時間の和"): its
+    // two terms of the predicted time, with the largest bin and with four times it, whether it drew a density in the last
+    // frame, and whether every panel of the layer lets it go back.
     private double _terms;
     private double _termsAtFour;
     private bool _wasDensity;
@@ -95,14 +95,14 @@ internal sealed class DensitySwitch(int layer)
 
     /// <summary>
     /// Gets the terms of the predicted time past the fixed one, at the reference machine's speed (not times the time scale),
-    /// which a panel's sum adds (<see cref="PredictedTime.Terms"/>).
+    /// which the tick's sum adds (<see cref="PredictedTime.Terms"/>).
     /// </summary>
     internal double Terms => _terms;
 
     /// <summary>Gets the same terms with four times the largest bin.</summary>
     internal double TermsAtFour => _termsAtFour;
 
-    /// <summary>Gets the machine's time scale the layer was entered with, which its panels' sums take (design §5.5.2 "ほかの機械").</summary>
+    /// <summary>Gets the machine's time scale the layer was entered with, which the tick's sum takes (design §5.5.2 "ほかの機械").</summary>
     internal double TimeScale => _timeScale;
 
     /// <summary>
@@ -111,7 +111,7 @@ internal sealed class DensitySwitch(int layer)
     /// </summary>
     internal bool WasDensity => _wasDensity;
 
-    /// <summary>Gets a value indicating whether every panel of the layer has let it go back so far this frame.</summary>
+    /// <summary>Gets a value indicating whether every panel's counts' sum of the layer has let it go back so far this frame.</summary>
     internal bool MayReturn => _mayReturn;
 
     /// <summary>
@@ -183,18 +183,19 @@ internal sealed class DensitySwitch(int layer)
     /// </summary>
     internal Share Gather(long frame) => Gather(frame, _point!, _scale, _timeScale);
 
-    /// <summary>Makes the layer a density this frame: a panel's sum, or the budget's, is over its threshold, or leaves no room to go back.</summary>
+    /// <summary>Makes the layer a density this frame: a panel's counts, the tick's times, or the budget's sum is over its threshold.</summary>
     internal void Hold() => _density = true;
 
-    /// <summary>Makes a layer that drew a density in the last frame draw raw points this frame: its panels' sums and the budget let it go back.</summary>
+    /// <summary>Makes a layer that drew a density in the last frame draw raw points this frame: its panels' counts, the tick's times, and the budget let it go back.</summary>
     internal void Release() => _density = false;
 
-    /// <summary>Keeps the layer from going back this frame: one of its panels' sums with it as raw points does not let it.</summary>
+    /// <summary>Keeps the layer from going back this frame: one of its panels' counts' sums with it as raw points does not let it.</summary>
     internal void Bar() => _mayReturn = false;
 
     /// <summary>
     /// Sets what a frame's choice reads of an <see cref="PointDraw.Auto"/> layer, as a full scan would leave it: for tests
-    /// of the panels' sums at counts no test's data reaches (the points' term of 9e6 points and more in view). Tests only.
+    /// of the panels' and the tick's sums at counts no test's data reaches (the points' term of 9e6 points and more in
+    /// view). Tests only.
     /// </summary>
     /// <param name="count">The upper count of the points in the view.</param>
     /// <param name="threshold">The layer's <see cref="PointLayerSpec.DensityThreshold"/>.</param>
@@ -203,9 +204,19 @@ internal sealed class DensitySwitch(int layer)
     /// <param name="density">Whether the layer draws a density in the frame so far.</param>
     /// <param name="wasDensity">Whether the layer drew a density in the last frame.</param>
     /// <param name="timeScale">The machine's time scale.</param>
-    internal void SetSums(long count, long threshold, double terms, double termsAtFour, bool density, bool wasDensity, double timeScale = 1)
+    /// <param name="plot">The number of the layer's plot in its figure.</param>
+    internal void SetSums(
+        long count,
+        long threshold,
+        double terms,
+        double termsAtFour,
+        bool density,
+        bool wasDensity,
+        double timeScale = 1,
+        int plot = 0
+    )
     {
-        (Role, LastCount, _threshold, _terms, _termsAtFour, _timeScale) = (Share.Summed, count, threshold, terms, termsAtFour, timeScale);
+        (Role, LastCount, _threshold, _terms, _termsAtFour, _timeScale, Plot) = (Share.Summed, count, threshold, terms, termsAtFour, timeScale, plot);
         (LastTime, LastTimeAtFourBins) = (timeScale * (PredictedTime.Fixed + terms), timeScale * (PredictedTime.Fixed + termsAtFour));
         (_density, _wasDensity, _mayReturn) = (density, wasDensity, true);
     }
@@ -227,13 +238,13 @@ internal sealed class DensitySwitch(int layer)
         density ? !Lowers(count, threshold, time, timeAtFourBins) : Raises(count, threshold, time);
 
     /// <summary>
-    /// Returns whether a count and a predicted time, a layer's or a panel's sums (design §5.5.2 "重なる層の和"), make raw
+    /// Returns whether a layer's count and predicted time alone (<see cref="Next"/>, for a frame whose budget did not choose), make raw
     /// points a density: the count passes the threshold, or the time reaches <see cref="PredictedTime.Threshold"/>.
     /// </summary>
     internal static bool Raises(long count, long threshold, double time) => count > threshold || PredictedTime.Reaches(time);
 
     /// <summary>
-    /// Returns whether a count and the predicted times, a layer's or a panel's sums with the layer that goes back, let a
+    /// Returns whether a layer's count and predicted times alone (<see cref="Next"/>), let a
     /// density go back to raw points: the count under 0.8 times the threshold and the times under their bounds
     /// (<see cref="PredictedTime.Clears"/>).
     /// </summary>
@@ -243,7 +254,7 @@ internal sealed class DensitySwitch(int layer)
     /// <summary>
     /// Reads the layer's conditions for a frame, once a frame (design §5.5.2 "`Auto` の切り替え", "入れ替わりを抑える"): for
     /// <see cref="PointDraw.Auto"/>, the summed upper count and the predicted times of the parts the frame scanned on a full
-    /// snapshot, with the last drawing kept for the panels' sums to choose from (<see cref="PointBudget"/>, or
+    /// snapshot, with the last drawing kept for the panels' and the tick's sums to choose from (<see cref="PointBudget"/>, or
     /// <see cref="Next"/> alone in <see cref="Choose"/>); <see cref="PointDraw.Points"/> and <see cref="PointDraw.Density"/>
     /// read nothing. A frame in which no part scanned a full snapshot predicts no time and keeps the last drawing: raw points
     /// for a layer with no decision yet. Returns how the layer takes part in the frame's choice, which <see cref="Role"/>
@@ -252,7 +263,7 @@ internal sealed class DensitySwitch(int layer)
     /// <param name="frame">The cache's frame.</param>
     /// <param name="point">The layer's spec.</param>
     /// <param name="scale">The scale from DIPs to physical pixels, which the markers' diameter takes.</param>
-    /// <param name="timeScale">The machine's time scale (<see cref="RecordContext.GpuTimeScale"/>), which the times and the panels' sums take.</param>
+    /// <param name="timeScale">The machine's time scale (<see cref="RecordContext.GpuTimeScale"/>), which the times and the tick's sum take.</param>
     private Share Gather(long frame, PointLayerSpec point, float scale, double timeScale) => Role = Read(frame, point, scale, timeScale);
 
     /// <summary>Reads the layer's conditions for a frame: the work of <see cref="Gather(long, PointLayerSpec, float, double)"/>.</summary>
@@ -317,17 +328,20 @@ internal sealed class DensitySwitch(int layer)
 
 /// <summary>
 /// The choice over the point layers that draw with one residency cache in a frame (design §5.5.2 "重なる層の和", "予算", "替
-/// える順", "入れ替わりを抑える"), made once before any layer records. First each panel's sums: the upper counts and the
-/// predicted times of the <see cref="PointDraw.Auto"/> layers that lie over one another in it, the fixed term counted once,
-/// against <see cref="PointLayerSpec.DensityThreshold"/> and <see cref="PredictedTime.Threshold"/>; over them, raw layers
-/// become densities, the most points and then the longest time first. Then the budget: the sum of the bytes of the density
-/// and raster tiles the last frame used and the bytes every layer that draws raw points needs, those of a figure's other
-/// plots too, against the cache's budget; over it, the Auto layers on raw points become densities, the one that needs the
-/// most bytes first, until the sum is within it. Last the way back: a panel lets back at most one density a frame, the
-/// shortest time first whose panels' sums with it as raw points let it and whose bytes leave the budget's sum under 0.8
-/// times the budget; the panels' candidates go back the fewest bytes first. The residency cache has one (design §5.5.2
-/// "キャッシュを分け合う計画"), which each plan that draws with the cache, a plot alone or a figure of all its plots, begins
-/// in its frame: the sum counts the other plans' last raw bytes, and only the drawing plan's layers change.
+/// える順", "入れ替わりを抑える", "tick の時間の和"), made once before any layer records. First each panel's sum of the upper
+/// counts of the points in view of the <see cref="PointDraw.Auto"/> layers that lie over one another in it, against the
+/// least <see cref="PointLayerSpec.DensityThreshold"/>; over it, raw layers become densities, the most points first. Then
+/// the tick's sum of the predicted times: the terms of every raw Auto layer of the drawing plan, a figure's plots all in
+/// it, and the other plans' last terms, the fixed term counted once a tick, times the drawing plan's time scale, against
+/// <see cref="PredictedTime.Threshold"/>; over it, the drawing plan's raw layers become densities, the longest time first.
+/// Then the budget: the sum of the bytes of the density and raster tiles the last frame used and the bytes every layer
+/// that draws raw points needs, those of a figure's other plots and the other plans' last raw bytes too, against the
+/// cache's budget; over it, the Auto layers on raw points become densities, the one that needs the most bytes first, until
+/// the sum is within it. Last the way back: the drawing plan lets back at most one density a frame, the shortest time
+/// first, whose panels' counts with it as raw points, whose tick's sums with it as raw points, and whose bytes, leaving
+/// the budget's sum under 0.8 times the budget, all let it. The residency cache has one (design §5.5.2 "キャッシュを分け合う
+/// 計画"), which each plan that draws with the cache, a plot alone or a figure of all its plots, begins in its frame: only
+/// the drawing plan's layers change.
 /// </summary>
 /// <remarks>One thread at a time: the frame's. After its lists have grown, a frame allocates nothing.</remarks>
 internal sealed class PointBudget
@@ -336,8 +350,6 @@ internal sealed class PointBudget
     private readonly List<PanelLayer> _panels = [];
     private readonly List<DensitySwitch> _members = [];
     private readonly List<DensitySwitch> _raw = [];
-    private readonly List<DensitySwitch> _returning = [];
-    private readonly List<bool> _returned = [];
     private long _frame = -1;
 
     // The plan that draws (design §5.5.2 "予算の並び"): the layers entered are its own.
@@ -350,13 +362,26 @@ internal sealed class PointBudget
     internal int LastPanels { get; private set; }
 
     /// <summary>
-    /// Gets the time the last choice took (<see cref="Decide"/>: the panels' sums, the budget, and the way back), in ticks of
-    /// <see cref="TimeProvider.System"/>: the stage the measurements of design §9 time. Measurements only.
+    /// Gets the time the last choice took (<see cref="Decide"/>: the panels' counts, the tick's sum, the budget, and the way
+    /// back), in ticks of <see cref="TimeProvider.System"/>: the stage the measurements of design §9 time. Measurements only.
     /// </summary>
     internal long DecideTicks { get; private set; }
 
     /// <summary>Gets the sum of the other plans' raw bytes the last choice counted (design §5.5.2 "ほかの計画の最後の値"); a frame with no layer entered leaves it. Tests only.</summary>
     internal long LastOthers { get; private set; }
+
+    /// <summary>
+    /// Gets the sum of the other plans' last terms of the predicted times the last choice counted (design §5.5.2 "tick の時間の
+    /// 和", ΣU), in ms at the reference machine's speed; a frame with no layer entered leaves it. Tests and measurements only.
+    /// </summary>
+    internal double LastOthersTime { get; private set; }
+
+    /// <summary>
+    /// Gets the tick's sum of the predicted times the last choice left (design §5.5.2 "tick の時間の和"): the fixed term, the
+    /// terms of the drawing plan's Auto layers on raw points, and the other plans' last terms, times the drawing plan's time
+    /// scale; a frame with no layer entered leaves it. Tests and measurements only.
+    /// </summary>
+    internal double LastTickTime { get; private set; }
 
     /// <summary>
     /// Gets the share f of the <see cref="PointDraw.Points"/> layers the last choice found (design §5.5.2 "`Points` と予算"
@@ -401,9 +426,10 @@ internal sealed class PointBudget
 
     /// <summary>
     /// Chooses the drawing of every layer the drawing plan entered in the cache's current frame, before any of them records:
-    /// by the panels' sums of the times and the counts, then by the budget over them and the other plans' last raw bytes,
-    /// then the way back; and keeps the plan's own raw bytes for the other plans' choices. A frame with no layer entered
-    /// chooses nothing, and the plan's raw bytes are 0.
+    /// by the panels' sums of the counts, then by the tick's sum of the times over them and the other plans' last terms,
+    /// then by the budget over them and the other plans' last raw bytes, then the way back; and keeps the plan's own raw
+    /// bytes and terms for the other plans' choices. A frame with no layer entered chooses nothing, and the plan's raw bytes
+    /// and terms are 0.
     /// </summary>
     public void Decide(ResidencyCache cache)
     {
@@ -413,13 +439,13 @@ internal sealed class PointBudget
             return;
         }
 
-        // A frame with no layer entered draws no raw point: the plan's raw bytes are 0, and the values the tests read stay the
-        // last choice's.
+        // A frame with no layer entered draws no raw point: the plan's raw bytes and terms are 0, and the values the tests
+        // read stay the last choice's.
         if (_entered.Count == 0)
         {
             if (_plan is { } drawing)
             {
-                (drawing.Auto, drawing.Points) = (0, 0);
+                (drawing.Auto, drawing.Points, drawing.Time, drawing.TimeAtFour) = (0, 0, 0, 0);
             }
 
             return;
@@ -427,21 +453,26 @@ internal sealed class PointBudget
 
         var started = TimeProvider.System.GetTimestamp();
         _raw.Clear();
-        _returning.Clear();
 
         // The tiles every plan used in the frame before, and what each other plan that is not quiet drew as raw points at
-        // its last choice, in this frame or the one before (design §5.5.2 "キャッシュを分け合う計画" "予算の合計"): its Auto
-        // layers' bytes and its Points layers' apart, for the share of the Points layers.
-        var (othersAuto, othersPoints) = (0L, 0L);
+        // its last choice, in this frame or the one before (design §5.5.2 "キャッシュを分け合う計画" "予算の合計", "tick の時間
+        // の和"): its Auto layers' bytes and its Points layers' apart, for the share of the Points layers, and its Auto layers'
+        // terms of the times, with the largest bins and with four times them.
+        var (othersAuto, othersPoints, othersTime, othersTimeAtFour) = (0L, 0L, 0.0, 0.0);
         foreach (var plan in cache.Plans)
         {
             if (plan != _plan && plan.Frame >= frame - 1)
             {
-                (othersAuto, othersPoints) = (othersAuto + plan.Auto, othersPoints + plan.Points);
+                (othersAuto, othersPoints, othersTime, othersTimeAtFour) = (
+                    othersAuto + plan.Auto,
+                    othersPoints + plan.Points,
+                    othersTime + plan.Time,
+                    othersTimeAtFour + plan.TimeAtFour
+                );
             }
         }
 
-        LastOthers = othersAuto + othersPoints;
+        (LastOthers, LastOthersTime) = (othersAuto + othersPoints, othersTime);
         var sum = cache.TileBytesLastFrame + LastOthers;
         foreach (var layer in CollectionsMarshal.AsSpan(_entered))
         {
@@ -451,7 +482,8 @@ internal sealed class PointBudget
             }
         }
 
-        // The panels of the frame in the order of their plot and number, a panel's layers in their order and each once.
+        // The panels of the frame in the order of their plot and number, a panel's layers in their order and each once: the
+        // counts' sum of each, before the tick's sum of the times reads the layers left (design §5.5.2 "替える層と順").
         var panels = CollectionsMarshal.AsSpan(_panels);
         panels.Sort(
             static (a, b) =>
@@ -459,16 +491,18 @@ internal sealed class PointBudget
                 : a.Panel != b.Panel ? a.Panel.CompareTo(b.Panel)
                 : a.Layer.Layer.CompareTo(b.Layer.Layer)
         );
-        _returned.Clear();
-        for (var start = 0; start < panels.Length; )
+        var count = 0;
+        for (var start = 0; start < panels.Length; count++)
         {
-            start = Members(panels, start, _returned.Count);
-            _returned.Add(false);
+            start = Members(panels, start);
             Raise(CollectionsMarshal.AsSpan(_members));
         }
 
-        LastPanels = _returned.Count;
-        foreach (var layer in CollectionsMarshal.AsSpan(_entered))
+        LastPanels = count;
+        var entered = CollectionsMarshal.AsSpan(_entered);
+        RaiseTime(entered, othersTime);
+
+        foreach (var layer in entered)
         {
             if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
             {
@@ -494,41 +528,26 @@ internal sealed class PointBudget
             }
         }
 
-        // The way back: each panel's sums with a density as raw points, read for every density of the panel; then each
-        // panel's first candidate, the shortest time, whose panels all let it and whose bytes fit; then the candidates
-        // the fewest bytes first, one a panel, while the sum with their bytes stays under 0.8 times the budget.
-        var back = cache.Budget * DensitySwitch.Back;
+        // The way back: each panel's counts with a density as raw points, read for every density of the panel; then the one
+        // density of the plan, the shortest time first, whose panels all let it, whose tick's sums with it let it, and whose
+        // bytes leave the sum under 0.8 times the budget.
         for (var start = 0; start < panels.Length; )
         {
-            start = Members(panels, start, panels[start].Group);
+            start = Members(panels, start);
             Qualify(CollectionsMarshal.AsSpan(_members));
         }
 
-        for (var start = 0; start < panels.Length; )
+        if (Nominate(entered, othersTime, othersTimeAtFour, (cache.Budget * DensitySwitch.Back) - sum) is { } back)
         {
-            start = Members(panels, start, panels[start].Group);
-            if (Nominate(CollectionsMarshal.AsSpan(_members), back - sum) is { } candidate && !_returning.Contains(candidate))
-            {
-                _returning.Add(candidate);
-            }
+            sum += back.Needed;
+            back.Release();
         }
 
-        var returning = CollectionsMarshal.AsSpan(_returning);
-        returning.Sort(static (a, b) => a.Needed != b.Needed ? a.Needed.CompareTo(b.Needed) : First(a, b));
-        foreach (var layer in returning)
-        {
-            if (!Returned(panels, layer) && sum + layer.Needed < back)
-            {
-                sum += layer.Needed;
-                layer.Release();
-                MarkReturned(panels, layer);
-            }
-        }
-
-        // What the plan draws as raw points, which the other plans' choices count (design §5.5.2 "ほかの計画の最後の値"): its
-        // Auto layers on raw points, and its Points layers before any is thinned.
-        var (auto, points) = (0L, 0L);
-        foreach (var layer in CollectionsMarshal.AsSpan(_entered))
+        // What the plan draws as raw points, which the other plans' choices count (design §5.5.2 "ほかの計画の最後の値", "tick
+        // の時間の和" "最後の値"): its Auto layers on raw points, their bytes and their terms of the times, and its Points
+        // layers before any is thinned.
+        var (auto, points, time, timeAtFour) = (0L, 0L, 0.0, 0.0);
+        foreach (var layer in entered)
         {
             if (layer.Role == DensitySwitch.Share.Counted)
             {
@@ -536,7 +555,7 @@ internal sealed class PointBudget
             }
             else if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
             {
-                auto += layer.Needed;
+                (auto, time, timeAtFour) = (auto + layer.Needed, time + layer.Terms, timeAtFour + layer.TermsAtFour);
             }
         }
 
@@ -551,7 +570,7 @@ internal sealed class PointBudget
             need <= 0 ? double.PositiveInfinity
             : room <= 0 ? 0
             : (double)room / need;
-        foreach (var layer in CollectionsMarshal.AsSpan(_entered))
+        foreach (var layer in entered)
         {
             if (layer.Role == DensitySwitch.Share.Counted)
             {
@@ -563,30 +582,20 @@ internal sealed class PointBudget
 
         if (_plan is { } own)
         {
-            (own.Auto, own.Points) = (auto, points);
+            (own.Auto, own.Points, own.Time, own.TimeAtFour) = (auto, points, time, timeAtFour);
         }
 
-        LastSum = sum;
+        (LastSum, LastTickTime) = (sum, TimeScale(entered) * (PredictedTime.Fixed + time + othersTime));
         DecideTicks = TimeProvider.System.GetTimestamp() - started;
-
-        static int First(DensitySwitch a, DensitySwitch b) => a.Plot != b.Plot ? a.Plot.CompareTo(b.Plot) : a.Layer.CompareTo(b.Layer);
     }
 
     /// <summary>
-    /// Makes a panel's raw layers densities while its sums pass their thresholds (design §5.5.2 "重なる層の和"): the counts'
-    /// sum first, against the least <see cref="PointLayerSpec.DensityThreshold"/> of the layers left in it, the most points
-    /// first; then the times' sum of the layers left, the fixed term once, the longest time first; ties in the layers'
-    /// order. A layer alone in its panel compares its own count and time.
+    /// Makes a panel's raw layers densities while the sum of their upper counts of the points in view passes the least
+    /// <see cref="PointLayerSpec.DensityThreshold"/> of the layers left in it (design §5.5.2 "重なる層の和" "点の数の和"), the
+    /// most points first, ties in the layers' order. A layer alone in its panel compares its own count.
     /// </summary>
     internal static void Raise(ReadOnlySpan<DensitySwitch> members)
     {
-        // The layers of one engine share its time scale.
-        if (members.IsEmpty)
-        {
-            return;
-        }
-
-        var scale = members[0].TimeScale;
         while (true)
         {
             var (count, limit, most) = (0L, long.MaxValue, (DensitySwitch?)null);
@@ -606,20 +615,35 @@ internal sealed class PointBudget
 
             most.Hold();
         }
+    }
 
+    /// <summary>
+    /// Makes the drawing plan's raw Auto layers densities while the tick's sum of the predicted times reaches
+    /// <see cref="PredictedTime.Threshold"/> (design §5.5.2 "tick の時間の和" "和", "替える層と順"): the fixed term once, the
+    /// terms of the plan's <see cref="DensitySwitch.Share.Summed"/> layers on raw points, a figure's plots all and a facet's
+    /// layer once, and the other plans' last terms, times the plan's time scale; the longest predicted time first, ties by
+    /// the plot's and the layer's numbers. Once every layer of the plan is a density, it stops: the other plans' layers
+    /// change in their own choices.
+    /// </summary>
+    /// <param name="layers">The layers the drawing plan entered this frame.</param>
+    /// <param name="others">The other plans' last terms (ΣU), in ms at the reference machine's speed.</param>
+    internal static void RaiseTime(ReadOnlySpan<DensitySwitch> layers, double others)
+    {
+        var scale = TimeScale(layers);
         while (true)
         {
-            var (time, longest) = (PredictedTime.Fixed, (DensitySwitch?)null);
-            foreach (var layer in members)
+            var (time, longest) = (PredictedTime.Fixed + others, (DensitySwitch?)null);
+            foreach (var layer in layers)
             {
-                if (!layer.Density)
+                if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
                 {
                     time += layer.Terms;
-                    longest = longest is null || layer.LastTime > longest.LastTime ? layer : longest;
+                    longest = longest is null || Longer(layer, longest) ? layer : longest;
                 }
             }
 
-            // The machine's time scale multiplies the whole sum, the fixed term too (design §5.5.2 "ほかの機械").
+            // The machine's time scale multiplies the whole sum, the fixed term and the other plans' terms too (design
+            // §5.5.2 "ほかの機械", "tick の時間の和" "倍率").
             if (longest is null || !PredictedTime.Reaches(scale * time))
             {
                 break;
@@ -627,41 +651,29 @@ internal sealed class PointBudget
 
             longest.Hold();
         }
+
+        static bool Longer(DensitySwitch a, DensitySwitch b) => a.LastTime > b.LastTime || (a.LastTime == b.LastTime && First(a, b) < 0);
     }
 
     /// <summary>
-    /// Bars from going back each density of a panel whose sums with it as raw points do not let it (design §5.5.2 "重なる層の
-    /// 和" "戻り"): the counts of the raw layers and its own against 0.8 times the least threshold among them, and the times
-    /// with the largest bins and with four times every layer's, the fixed term once.
+    /// Bars from going back each density of a panel whose counts' sum with it as raw points does not let it (design §5.5.2
+    /// "重なる層の和" "戻り"): the counts of the raw layers and its own against 0.8 times the least threshold among them. The
+    /// times are the tick's (<see cref="Nominate"/>).
     /// </summary>
     internal static void Qualify(ReadOnlySpan<DensitySwitch> members)
     {
-        var (count, limit, terms, termsAtFour) = (0L, long.MaxValue, 0.0, 0.0);
+        var (count, limit) = (0L, long.MaxValue);
         foreach (var layer in members)
         {
             if (!layer.Density)
             {
-                (count, limit, terms, termsAtFour) = (
-                    count + layer.LastCount,
-                    Math.Min(limit, layer.Threshold),
-                    terms + layer.Terms,
-                    termsAtFour + layer.TermsAtFour
-                );
+                (count, limit) = (count + layer.LastCount, Math.Min(limit, layer.Threshold));
             }
         }
 
         foreach (var layer in members)
         {
-            if (
-                layer.Density
-                && layer.WasDensity
-                && !DensitySwitch.Lowers(
-                    count + layer.LastCount,
-                    Math.Min(limit, layer.Threshold),
-                    layer.TimeScale * (PredictedTime.Fixed + terms + layer.Terms),
-                    layer.TimeScale * (PredictedTime.Fixed + termsAtFour + layer.TermsAtFour)
-                )
-            )
+            if (layer.Density && layer.WasDensity && !(count + layer.LastCount < Math.Min(limit, layer.Threshold) * DensitySwitch.Back))
             {
                 layer.Bar();
             }
@@ -669,20 +681,42 @@ internal sealed class PointBudget
     }
 
     /// <summary>
-    /// Returns a panel's candidate to go back: of its densities that drew one in the last frame and that every panel lets,
-    /// the shortest predicted time whose bytes fit in the room under 0.8 times the budget, ties in the layers' order; or null.
+    /// Returns the one density of the drawing plan to go back this frame, or null (design §5.5.2 "tick の時間の和" "戻り"): of
+    /// its densities that drew one in the last frame and that every panel lets (<see cref="Qualify"/>), whose bytes fit in
+    /// the room under 0.8 times the budget, and whose tick's sums with it as raw points clear the bounds of the way back
+    /// (<see cref="PredictedTime.Clears"/>: the times with the largest bins, and with four times every layer's, the other
+    /// plans' too, the fixed term once, times the plan's time scale), the shortest predicted time, ties by the plot's and the
+    /// layer's numbers.
     /// </summary>
-    private static DensitySwitch? Nominate(ReadOnlySpan<DensitySwitch> members, double room)
+    /// <param name="layers">The layers the drawing plan entered this frame.</param>
+    /// <param name="others">The other plans' last terms (ΣU), in ms at the reference machine's speed.</param>
+    /// <param name="othersAtFour">The same with four times their largest bins (ΣU₄).</param>
+    /// <param name="room">The bytes under 0.8 times the budget left over the sum.</param>
+    internal static DensitySwitch? Nominate(ReadOnlySpan<DensitySwitch> layers, double others, double othersAtFour, double room)
     {
+        var (scale, terms, termsAtFour) = (TimeScale(layers), others, othersAtFour);
+        foreach (var layer in layers)
+        {
+            if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
+            {
+                (terms, termsAtFour) = (terms + layer.Terms, termsAtFour + layer.TermsAtFour);
+            }
+        }
+
         DensitySwitch? shortest = null;
-        foreach (var layer in members)
+        foreach (var layer in layers)
         {
             if (
-                layer.Density
+                layer.Role == DensitySwitch.Share.Summed
+                && layer.Density
                 && layer.WasDensity
                 && layer.MayReturn
                 && layer.Needed < room
-                && (shortest is null || layer.LastTime < shortest.LastTime)
+                && PredictedTime.Clears(
+                    scale * (PredictedTime.Fixed + terms + layer.Terms),
+                    scale * (PredictedTime.Fixed + termsAtFour + layer.TermsAtFour)
+                )
+                && (shortest is null || layer.LastTime < shortest.LastTime || (layer.LastTime == shortest.LastTime && First(layer, shortest) < 0))
             )
             {
                 shortest = layer;
@@ -692,18 +726,36 @@ internal sealed class PointBudget
         return shortest;
     }
 
+    /// <summary>Orders two layers of the drawing plan by the plot's number, then the layer's (design §5.5.2 "同じ値のときの順").</summary>
+    private static int First(DensitySwitch a, DensitySwitch b) => a.Plot != b.Plot ? a.Plot.CompareTo(b.Plot) : a.Layer.CompareTo(b.Layer);
+
+    /// <summary>
+    /// Returns the drawing plan's time scale (design §5.5.2 "tick の時間の和" "倍率"): its engine's, which every layer it entered
+    /// was entered with; 1 when none takes part in the sums.
+    /// </summary>
+    private static double TimeScale(ReadOnlySpan<DensitySwitch> layers)
+    {
+        foreach (var layer in layers)
+        {
+            if (layer.Role == DensitySwitch.Share.Summed)
+            {
+                return layer.TimeScale;
+            }
+        }
+
+        return 1;
+    }
+
     /// <summary>
     /// Fills <see cref="_members"/> with the <see cref="DensitySwitch.Share.Summed"/> layers of the panel whose entries begin
-    /// at a position of the sorted entries, each once, marks the entries with the panel's number, and returns the position
-    /// after them.
+    /// at a position of the sorted entries, each once, and returns the position after them.
     /// </summary>
-    private int Members(Span<PanelLayer> panels, int start, int group)
+    private int Members(ReadOnlySpan<PanelLayer> panels, int start)
     {
         _members.Clear();
         var end = start;
         for (; end < panels.Length && panels[end].Plot == panels[start].Plot && panels[end].Panel == panels[start].Panel; end++)
         {
-            panels[end].Group = group;
             var layer = panels[end].Layer;
             if (layer.Role == DensitySwitch.Share.Summed && (_members.Count == 0 || !ReferenceEquals(_members[^1], layer)))
             {
@@ -714,40 +766,8 @@ internal sealed class PointBudget
         return end;
     }
 
-    /// <summary>Returns whether a panel of a layer let a density go back this frame already.</summary>
-    private bool Returned(ReadOnlySpan<PanelLayer> panels, DensitySwitch layer)
-    {
-        foreach (var entry in panels)
-        {
-            if (ReferenceEquals(entry.Layer, layer) && _returned[entry.Group])
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>Marks every panel of a layer that goes back as having let one back this frame.</summary>
-    private void MarkReturned(ReadOnlySpan<PanelLayer> panels, DensitySwitch layer)
-    {
-        foreach (var entry in panels)
-        {
-            if (ReferenceEquals(entry.Layer, layer))
-            {
-                _returned[entry.Group] = true;
-            }
-        }
-    }
-
-    /// <summary>A layer's entry into the sums of a panel of a plot, and the number of that panel among the frame's.</summary>
-    private struct PanelLayer(int plot, int panel, DensitySwitch layer)
-    {
-        public readonly int Plot = plot;
-        public readonly int Panel = panel;
-        public readonly DensitySwitch Layer = layer;
-        public int Group;
-    }
+    /// <summary>A layer's entry into the sums of a panel of a plot.</summary>
+    private readonly record struct PanelLayer(int Plot, int Panel, DensitySwitch Layer);
 }
 
 /// <summary>
@@ -844,7 +864,7 @@ internal static class PredictedTime
 
     /// <summary>
     /// Returns the terms of the predicted time past the fixed one, in ms: those of the points and of the overlap, which a
-    /// panel's sum adds layer by layer with the fixed term counted once (design §5.5.2 "重なる層の和").
+    /// tick's sum adds layer by layer with the fixed term counted once (design §5.5.2 "重なる層の和", "tick の時間の和").
     /// </summary>
     /// <param name="points">The upper count of the points in the view, summed over the layer's parts.</param>
     /// <param name="diameter">The markers' diameter in physical pixels, whatever their shape.</param>
@@ -858,14 +878,14 @@ internal static class PredictedTime
     }
 
     /// <summary>
-    /// Returns whether a predicted time, a layer's or a panel's sum, draws raw points as a density (design §5.5.2 "境目"):
+    /// Returns whether a predicted time, a layer's or the tick's sum, draws raw points as a density (design §5.5.2 "境目"):
     /// it is <see cref="Threshold"/> or more. Every comparison of a time with the threshold that makes a density goes
     /// through here.
     /// </summary>
     public static bool Reaches(double time) => time >= Threshold;
 
     /// <summary>
-    /// Returns whether predicted times, a layer's or a panel's sums, let a density go back to raw points (design §5.5.2
+    /// Returns whether predicted times, a layer's or the tick's sums, let a density go back to raw points (design §5.5.2
     /// "入れ替わりを抑える", "水準が替わるところ"): the time under 0.8 times <see cref="Threshold"/> and the time with four times
     /// the largest bin under it. Every comparison of a time with the bounds of the way back goes through here.
     /// </summary>
