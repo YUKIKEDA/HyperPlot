@@ -204,16 +204,18 @@ public sealed class DensityDrawingTests
     ///
     /// Steps:
     /// - Render 3 pixels a unit around (128, 128): 16/9 points a square pixel. The dense part draws its quadrants' own
-    ///   tiles (bins of 4 points over 1.5 × 1.5 pixels) and the root's (bins of 16 over 3 × 3). The top is 5 / 2.25, a
-    ///   bin of a quadrant's tile that also holds a corner point.
+    ///   tiles (bins of 4 points over 1.5 × 1.5 pixels) and the root's (bins of 16 over 3 × 3). The top is 65,538 / 36,864,
+    ///   the sparse part's one fill (its 65,536 points and its two corner points over 192 × 192 pixels): the dense part's
+    ///   corner points lie outside the view, so its bins in view hold 4 and 16 (design §5.5.2 "最大のビン", Issue #572).
     /// - Render 24 pixels a unit around (128, 120): 1/36 points a square pixel, drawn from a quadrant's tile (bins of 4 over
     ///   12 × 12 pixels), from the root's (bins of 16 over 24 × 24), as the sparse part's fill (4,096 points over 384 × 384)
-    ///   and as the third part's fill (2,304 points over 288 × 288). The top is 5 / 144.
+    ///   and as the third part's fill (2,304 points over 288 × 288). The top is 2,305 / 82,944, the third part's fill that
+    ///   holds its corner point (112, 112).
     ///
     /// Expected:
     /// - At 3 pixels a unit, every image record's t of its tile's bin (4 for its own tile, 16 for the root's) is the design's
-    ///   t of 16/9 under 20/9, to within 1e-6, and both kinds are drawn.
-    /// - At 24 pixels a unit, every image record's t of its tile's bin is the design's t of 1/36 under 5/144, to within
+    ///   t of 16/9 under 65,538 / 36,864, to within 1e-6, and both kinds are drawn.
+    /// - At 24 pixels a unit, every image record's t of its tile's bin is the design's t of 1/36 under 2,305 / 82,944, to within
     ///   1e-6, both tiles are drawn, and the sparse and the third part's fills have Viridis's color at that t, to within 1
     ///   of 255 a channel.
     /// </remarks>
@@ -229,12 +231,12 @@ public sealed class DensityDrawingTests
         var point = data.Point(norm, opacity: 1);
 
         var coarse = plan.Render(View(data, point, perUnit: 3, centerX: 128, centerY: 128)).Images.ToArray();
-        var expected = Design(norm, 16.0 / 9, 20.0 / 9);
+        var expected = Design(norm, 16.0 / 9, 65_538.0 / 36_864);
         Assert.All(coarse, image => Assert.Equal(expected, ShaderT(image, ShallowerOf(image) == 0 ? 4 : 16), 6));
         Assert.Equal([0, 1], coarse.Select(ShallowerOf).Distinct().Order());
 
         var fine = plan.Render(View(data, point, perUnit: 24, centerX: 128, centerY: 120));
-        expected = Design(norm, 1.0 / 36, 5.0 / 144);
+        expected = Design(norm, 1.0 / 36, 2_305.0 / 82_944);
         var images = fine.Images.ToArray();
         Assert.All(images, image => Assert.Equal(expected, ShaderT(image, ShallowerOf(image) == 3 ? 4 : 16), 6));
         Assert.Equal([3, 4], images.Select(ShallowerOf).Distinct().Order());
@@ -255,7 +257,10 @@ public sealed class DensityDrawingTests
     /// <remarks>
     /// Preconditions:
     /// - The lattice: the root tile's largest bin holds 17 points (16 and a corner point), each quadrant tile's 5 (4 and a
-    ///   corner point); the sparse part's fills hold 4,096 points a 16 × 16 cell. Density with Linear over Viridis.
+    ///   corner point), but no view below holds a corner point of the dense part, so its bins in view hold 4 (a quadrant's)
+    ///   and 16 (the root's) (design §5.5.2 "最大のビン", Issue #572); the sparse part's fills hold 4,096 points a 16 × 16
+    ///   cell, and the third part's 2,304 a 12 × 12 cell, 2,305 the cell of its corner point (112, 112). Density with Linear
+    ///   over Viridis.
     ///
     /// Steps:
     /// - Render 3 pixels a unit around (128, 128): quadrant bins of 1.5 × 1.5 pixels, root bins of 3 × 3.
@@ -264,10 +269,11 @@ public sealed class DensityDrawingTests
     /// - Render 24 pixels a unit around (160, 100), where no quadrant tile is drawn: the root's, and fills.
     ///
     /// Expected:
-    /// - Tops of max(5 / 2.25, 17 / 9) = 20/9; max(5 / 144, 17 / 576, 1 / 36) = 5/144; and max(17 / 576, 1 / 36) = 17/576,
-    ///   to within 1e-9 of each.
+    /// - Tops of 65,538 / 36,864 (the sparse part's one fill of 64 × 64 units, over the bins in view of 4 / 2.25 and 16 / 9);
+    ///   2,305 / 82,944 (the third part's fill of its corner point, over 4 / 144, 16 / 576, and 1/36); and 1/36 (the
+    ///   root's bins of 16 over 576 and the sparse part's fills), to within 1e-9 of each.
     /// - The three parts read the same switch. At 24 pixels a unit the sparse part's fill of 1/36, its own largest, has the
-    ///   color of t = (1/36) / (5/144) = 0.8, not 1: it is drawn under the layer's top.
+    ///   color of t = (1/36) / (2,305 / 82,944) = 2,304 / 2,305, not 1: it is drawn under the layer's top.
     /// </remarks>
     [Fact]
     public void Top_IsTheLargestNormalizedBinDrawn_AndTheParts_ShareIt()
@@ -281,11 +287,11 @@ public sealed class DensityDrawingTests
         var (dense, sparse, third) = Parts(plan);
         Assert.Same(dense.Switch, sparse.Switch);
         Assert.Same(dense.Switch, third.Switch);
-        Near(20.0 / 9, dense.Panel.Top);
+        Near(65_538.0 / 36_864, dense.Panel.Top);
 
         var fine = plan.Render(View(data, point, perUnit: 24, centerX: 128, centerY: 120));
-        Near(5.0 / 144, dense.Panel.Top);
-        var color = ColorMaps.Viridis.Map(0.8);
+        Near(2_305.0 / 82_944, dense.Panel.Top);
+        var color = ColorMaps.Viridis.Map(2_304.0 / 2_305);
         var rect = Assert.Single(fine.Rects.ToArray(), r => Near(r, 256, 0, 384, 384));
         Assert.InRange((rect.Color.X * 255) - color.R, -0.5, 0.5);
         Assert.InRange((rect.Color.Y * 255) - color.G, -0.5, 0.5);
@@ -294,7 +300,7 @@ public sealed class DensityDrawingTests
         _ = plan.Render(View(data, point, perUnit: 24, centerX: 160, centerY: 100));
         Assert.All(dense.Pieces.ToArray(), p => Assert.Equal(0, p.TileLevel));
         Assert.NotEmpty(sparse.Pieces.ToArray());
-        Near(17.0 / 576, dense.Panel.Top);
+        Near(1.0 / 36, dense.Panel.Top);
     }
 
     /// <summary>
@@ -310,7 +316,7 @@ public sealed class DensityDrawingTests
     /// - Render 3 pixels a unit around (128, 128), 24 around (128, 120), and 24 around (160, 100).
     ///
     /// Expected:
-    /// - Raw points each time; the largest bin is 20/9, 5/144, and 17/576, the tops of
+    /// - Raw points each time; the largest bin is 65,538 / 36,864, 2,305 / 82,944, and 1/36, the tops of
     ///   <see cref="Top_IsTheLargestNormalizedBinDrawn_AndTheParts_ShareIt"/>, to within 1e-9 of each.
     /// </remarks>
     [Fact]
@@ -321,7 +327,9 @@ public sealed class DensityDrawingTests
         using var plan = LatticePlan(pool);
         var point = data.Point(DensityNorm.Linear, opacity: 1) with { Draw = PointDraw.Auto, Size = 1 };
 
-        foreach (var (perUnit, x, y, top) in new[] { (3.0, 128.0, 128.0, 20.0 / 9), (24, 128, 120, 5.0 / 144), (24, 160, 100, 17.0 / 576) })
+        foreach (
+            var (perUnit, x, y, top) in new[] { (3.0, 128.0, 128.0, 65_538.0 / 36_864), (24, 128, 120, 2_305.0 / 82_944), (24, 160, 100, 1.0 / 36) }
+        )
         {
             _ = plan.Render(View(data, point, perUnit, x, y));
             var (dense, _, _) = Parts(plan);
@@ -341,9 +349,9 @@ public sealed class DensityDrawingTests
     ///   (y up, so a texel row runs toward lower pixels).
     ///
     /// Steps:
-    /// - Render 3 pixels a unit around (128, 128) (top 20/9): read the record whose corner is the quadrant [0, 128)² (its
-    ///   own tile, bins of 1.5 × 1.5 pixels).
-    /// - Render 24 pixels a unit around (128, 120) (top 5/144): read the records of the cells [112, 128)² (the quadrant's
+    /// - Render 3 pixels a unit around (128, 128) (top 65,538 / 36,864): read the record whose corner is the quadrant
+    ///   [0, 128)² (its own tile, bins of 1.5 × 1.5 pixels).
+    /// - Render 24 pixels a unit around (128, 120) (top 2,305 / 82,944): read the records of the cells [112, 128)² (the quadrant's
     ///   tile, bins of 12 × 12 pixels) and [128, 144) × [112, 128) (the root's tile, bins of 24 × 24 pixels).
     ///
     /// Expected, for each record:
@@ -367,11 +375,11 @@ public sealed class DensityDrawingTests
         var point = data.Point(norm, opacity: 0.75);
 
         var coarse = plan.Render(View(data, point, perUnit: 3, centerX: 128, centerY: 128)).Images.ToArray();
-        Check(At(coarse, -128, 576), shallower: 0, area: 2.25, top: 20.0 / 9, sampleOrigin: Vector2.Zero);
+        Check(At(coarse, -128, 576), shallower: 0, area: 2.25, top: 65_538.0 / 36_864, sampleOrigin: Vector2.Zero);
 
         var fine = plan.Render(View(data, point, perUnit: 24, centerX: 128, centerY: 120)).Images.ToArray();
-        Check(At(fine, -128, 384), shallower: 3, area: 144, top: 5.0 / 144, sampleOrigin: new Vector2(224, 224));
-        Check(At(fine, 256, 384), shallower: 4, area: 576, top: 5.0 / 144, sampleOrigin: new Vector2(128, 112));
+        Check(At(fine, -128, 384), shallower: 3, area: 144, top: 2_305.0 / 82_944, sampleOrigin: new Vector2(224, 224));
+        Check(At(fine, 256, 384), shallower: 4, area: 576, top: 2_305.0 / 82_944, sampleOrigin: new Vector2(128, 112));
 
         static ImageInstance At(ImageInstance[] images, float x, float y) =>
             Assert.Single(images, i => Math.Abs(i.Origin.X - x) < 1e-3 && Math.Abs(i.Origin.Y - y) < 1e-3);

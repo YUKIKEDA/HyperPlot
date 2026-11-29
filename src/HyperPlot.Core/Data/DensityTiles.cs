@@ -29,6 +29,21 @@ internal sealed unsafe class DensityTiles : IDisposable
     /// <summary>The bytes of one tile's line in the directory: its code, its level, its width, its largest bin, and where its bins are.</summary>
     internal const int EntryBytes = 32;
 
+    /// <summary>
+    /// The bins on one side of a block, whose largest bin a tile keeps after its bins (design §5.5.2 "最大のビン", Issue
+    /// #572): a tile at the edge of the view gives the largest of the blocks the view touches.
+    /// </summary>
+    internal const int BlockSide = 16;
+
+    /// <summary>The blocks on one side of a tile.</summary>
+    internal const int BlocksPerSide = Side / BlockSide;
+
+    /// <summary>The blocks of a tile, whose largest bins it keeps as 8-byte counts after its bins.</summary>
+    internal const int BlockCount = BlocksPerSide * BlocksPerSide;
+
+    /// <summary>The bytes of a tile's largest bins of its blocks.</summary>
+    internal const int BlockBytes = BlockCount * sizeof(ulong);
+
     // The directory, in the order of the level and then of the code. The blocks are owned from the constructor to Dispose.
     private readonly Entry[] _entries;
     private int _disposed;
@@ -41,7 +56,7 @@ internal sealed unsafe class DensityTiles : IDisposable
         long bytes = (long)entries.Length * EntryBytes;
         foreach (var entry in entries)
         {
-            bytes += (long)BinCount * entry.BytesPerBin;
+            bytes += ((long)BinCount * entry.BytesPerBin) + BlockBytes;
         }
 
         ByteCount = bytes;
@@ -82,7 +97,12 @@ internal sealed unsafe class DensityTiles : IDisposable
             if (order == 0)
             {
                 // The block holds BinCount bins of the entry's width until Dispose (see the remarks of the type).
-                tile = new DensityTile(new ReadOnlySpan<byte>((void*)entry.Bins, BinCount * entry.BytesPerBin), entry.BytesPerBin, entry.Largest);
+                tile = new DensityTile(
+                    new ReadOnlySpan<byte>((void*)entry.Bins, BinCount * entry.BytesPerBin),
+                    entry.BytesPerBin,
+                    entry.Largest,
+                    new ReadOnlySpan<ulong>((void*)(entry.Bins + (BinCount * entry.BytesPerBin)), BlockCount)
+                );
                 return true;
             }
 
@@ -121,7 +141,10 @@ internal sealed unsafe class DensityTiles : IDisposable
         /// <summary>The number of the tile's cell at its level.</summary>
         public ulong Code;
 
-        /// <summary>The block of the tile's bins: <see cref="BinCount"/> bins of <see cref="BytesPerBin"/> bytes, the row of the least y first.</summary>
+        /// <summary>
+        /// The block of the tile's bins: <see cref="BinCount"/> bins of <see cref="BytesPerBin"/> bytes, the row of the least y
+        /// first, then the largest bin of each of its <see cref="BlockCount"/> blocks as 8 bytes, the row of the least y first.
+        /// </summary>
         public nint Bins;
 
         /// <summary>The points of the tile's largest bin (row R3b1).</summary>
@@ -142,12 +165,20 @@ internal readonly ref struct DensityTile
     /// <param name="bins">The bins.</param>
     /// <param name="bytesPerBin">The bytes of one bin.</param>
     /// <param name="largest">The points of the largest bin.</param>
-    internal DensityTile(ReadOnlySpan<byte> bins, int bytesPerBin, ulong largest)
+    /// <param name="blocks">The largest bin of each block of 16 × 16 bins, the row of the least y first; empty when only the whole tile's is known.</param>
+    internal DensityTile(ReadOnlySpan<byte> bins, int bytesPerBin, ulong largest, ReadOnlySpan<ulong> blocks = default)
     {
         Bins = bins;
         BytesPerBin = bytesPerBin;
         Largest = largest;
+        Blocks = blocks;
     }
+
+    /// <summary>
+    /// Gets the largest bin of each block of <see cref="DensityTiles.BlockSide"/> × <see cref="DensityTiles.BlockSide"/>
+    /// bins, the row of the least y first (design §5.5.2 "最大のビン", Issue #572); empty for a tile that keeps none.
+    /// </summary>
+    public ReadOnlySpan<ulong> Blocks { get; }
 
     /// <summary>Gets the bytes of one bin: 1, 2, 4, or 8.</summary>
     public int BytesPerBin { get; }
@@ -164,6 +195,71 @@ internal readonly ref struct DensityTile
     /// y is at y × 256 + x.
     /// </summary>
     public ReadOnlySpan<byte> Bins { get; }
+
+    /// <summary>
+    /// Returns the largest bin of the blocks that a part of the tile touches (design §5.5.2 "最大のビン", Issue #572): the
+    /// bins from column <paramref name="left"/> below <paramref name="right"/> and from row <paramref name="bottom"/>
+    /// below <paramref name="top"/>, widened to whole blocks of 16 bins. The whole tile's <see cref="Largest"/> when the
+    /// part is the whole tile or the tile keeps no blocks; 0 for an empty part. Neither allocates nor reads a bin.
+    /// </summary>
+    /// <param name="left">The first column, clamped to 0 to 256.</param>
+    /// <param name="right">The column past the last, clamped to 0 to 256.</param>
+    /// <param name="bottom">The first row, clamped to 0 to 256.</param>
+    /// <param name="top">The row past the last, clamped to 0 to 256.</param>
+    /// <returns>The points of the largest bin of those blocks.</returns>
+    public ulong LargestIn(int left, int right, int bottom, int top)
+    {
+        (left, right) = (Math.Clamp(left, 0, DensityTiles.Side), Math.Clamp(right, 0, DensityTiles.Side));
+        (bottom, top) = (Math.Clamp(bottom, 0, DensityTiles.Side), Math.Clamp(top, 0, DensityTiles.Side));
+        if (right <= left || top <= bottom)
+        {
+            return 0;
+        }
+
+        if (Blocks.IsEmpty || (left == 0 && bottom == 0 && right == DensityTiles.Side && top == DensityTiles.Side))
+        {
+            return Largest;
+        }
+
+        ulong largest = 0;
+        for (var by = bottom / DensityTiles.BlockSide; by <= (top - 1) / DensityTiles.BlockSide; by++)
+        {
+            var row = Blocks.Slice(by * DensityTiles.BlocksPerSide, DensityTiles.BlocksPerSide);
+            for (var bx = left / DensityTiles.BlockSide; bx <= (right - 1) / DensityTiles.BlockSide; bx++)
+            {
+                largest = Math.Max(largest, row[bx]);
+            }
+        }
+
+        return largest;
+    }
+
+    /// <summary>
+    /// Returns the largest bin of the blocks that a part of the tile's box touches (design §5.5.2 "最大のビン", Issue #572):
+    /// the part's corners in the bins of the tile's box, the first column and row rounded down and the last up, then
+    /// <see cref="LargestIn"/>. 0 for a part with no area inside the box.
+    /// </summary>
+    /// <param name="cornerX">The tile's box's least x, in the units of <paramref name="part"/>.</param>
+    /// <param name="cornerY">The tile's box's least y.</param>
+    /// <param name="extentX">The tile's box's width, above 0.</param>
+    /// <param name="extentY">The tile's box's height, above 0.</param>
+    /// <param name="part">The part, its least corner first.</param>
+    /// <returns>The points of the largest bin of those blocks.</returns>
+    public ulong LargestInBox(double cornerX, double cornerY, double extentX, double extentY, in SpatialRect part)
+    {
+        static int Bin(double value, double corner, double extent, bool up)
+        {
+            var at = Math.Clamp((value - corner) / extent * DensityTiles.Side, 0, DensityTiles.Side);
+            return double.IsNaN(at) ? 0 : (int)(up ? Math.Ceiling(at) : Math.Floor(at));
+        }
+
+        return LargestIn(
+            Bin(part.XMin, cornerX, extentX, up: false),
+            Bin(part.XMax, cornerX, extentX, up: true),
+            Bin(part.YMin, cornerY, extentY, up: false),
+            Bin(part.YMax, cornerY, extentY, up: true)
+        );
+    }
 
     /// <summary>Returns the number of points of one bin.</summary>
     /// <param name="x">The bin's column, from 0 to 255.</param>

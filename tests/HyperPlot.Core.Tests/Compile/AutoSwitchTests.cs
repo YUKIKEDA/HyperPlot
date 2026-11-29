@@ -1854,6 +1854,223 @@ public sealed class AutoSwitchTests
         Assert.Equal(2, renderer.GpuTimeScale);
     }
 
+    /// <summary>
+    /// The largest bin is the largest of the bins in view, widened to blocks of 16 bins, not the tile's whole largest
+    /// (design §5.5.2 "最大のビン", Issue #572): a dense spot outside the view by more than a block sets neither the
+    /// density's top nor the switch's largest bin, through the root's tile drawn as an ancestor, and one inside does.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - <see cref="Spot"/>: 512 × 512 points 0.5 apart over [0, 256)² and 20,000 more at (200.25, 60.25); the default
+    ///   tuning, so the root alone has a tile (its quadrants hold no more than the density split) and every cell drawn reads
+    ///   it as an ancestor. Density, then Auto, over a panel of 640 × 360, y over [20, 110].
+    ///
+    /// Steps:
+    /// - Draw x over [100, 185] (the spot 15 units right of the view, a block of 16 root bins away), [111, 196] (the
+    ///   spot's block touches the view, the spot 4 units right of it), and [120, 205] (the spot in view), each 85 units wide.
+    ///
+    /// Expected:
+    /// - The density's top over [100, 185] is under a hundredth of that over [120, 205]; over [111, 196] it is that of
+    ///   [120, 205] (the bound of a block); the Auto layer's largest bin is the density's top each time.
+    /// </remarks>
+    [Fact]
+    public void LargestBin_IsTheBinsInView_NotTheTilesWhole()
+    {
+        using var spot = new Spot();
+        using var pool = new PlotWorkerPool(4);
+        var backend = new NullBackend();
+        using var engine = new PlotEngine(backend, 640, 360, pool: pool) { WaitsForIndexes = true };
+        var tops = new List<(double Top, double Bin)>();
+        foreach (var draw in new[] { PointDraw.Density, PointDraw.Auto })
+        {
+            engine.SetPlot(spot.Spec(draw, 1));
+            backend.Images.Sent();
+            engine.RenderFrame();
+            foreach (var (left, right) in new[] { (100.0, 185.0), (111.0, 196.0), (120.0, 205.0) })
+            {
+                engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(left, right), ViewRange.FromValues(20, 110)));
+                backend.Images.Sent();
+                engine.RenderFrame();
+                var plan = (IndexedPointPlan)engine.Plan!.Layers[0];
+                var held = plan.SpatialIndex!.Acquire();
+                Assert.NotNull(held.Tiles);
+                held.Release();
+                tops.Add((plan.PieceTop, plan.Switch.LastLargestBin));
+            }
+        }
+
+        var (off, edge, inside) = (tops[0].Top, tops[1].Top, tops[2].Top);
+        Assert.True(off * 100 < inside, $"The top off the spot is {off}; in view of it {inside}.");
+        Assert.Equal(inside, edge);
+        for (var view = 0; view < 3; view++)
+        {
+            Assert.Equal(tops[view].Top, tops[3 + view].Bin);
+        }
+    }
+
+    /// <summary>
+    /// An Auto layer whose markers make the dense spot's largest bin predict 20 ms draws a density only with the spot's
+    /// block in view, and a view that sways off the spot keeps its raw points (design §5.5.2 "水準が替わるところ" "画面の端",
+    /// Issue #572): the enter condition and the way back read the bins in view.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - <see cref="Spot"/>, Auto, y over [20, 110], the markers' diameter that predicts 20 ms from the count and the largest
+    ///   bin read with the spot in view (x over [120, 205]).
+    ///
+    /// Steps:
+    /// - Draw x over [100, 185] and [95, 180] in turn 6 times, then [120, 205], then [100, 185] again.
+    ///
+    /// Expected:
+    /// - Raw points the 12 swaying frames, a predicted time at four times the bin under 14.1 ms each; a density with the
+    ///   spot in view; raw points again off it.
+    /// </remarks>
+    [Fact]
+    public void AnAutoLayer_SwayingOffADenseSpot_KeepsItsRawPoints()
+    {
+        using var spot = new Spot();
+        using var pool = new PlotWorkerPool(4);
+        var backend = new NullBackend();
+        using var engine = new PlotEngine(backend, 640, 360, pool: pool) { WaitsForIndexes = true };
+        IndexedPointPlan Frame(double left, double right)
+        {
+            engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(left, right), ViewRange.FromValues(20, 110)));
+            backend.Images.Sent();
+            engine.RenderFrame();
+            return (IndexedPointPlan)engine.Plan!.Layers[0];
+        }
+
+        engine.SetPlot(spot.Spec(PointDraw.Auto, 1));
+        backend.Images.Sent();
+        engine.RenderFrame();
+        var probe = Frame(120, 205).Switch;
+        engine.SetPlot(spot.Spec(PointDraw.Auto, DiameterFor(20, probe.LastCount, probe.LastLargestBin)));
+        backend.Images.Sent();
+        engine.RenderFrame();
+        for (var sway = 0; sway < 12; sway++)
+        {
+            var plan = sway % 2 == 0 ? Frame(100, 185) : Frame(95, 180);
+            Assert.False(plan.DrewDensity, $"Sway {sway} drew a density: predicted {plan.Switch.LastTime} ms.");
+            Assert.True(plan.Switch.LastTimeAtFourBins < PredictedTime.Threshold);
+        }
+
+        Assert.True(Frame(120, 205).DrewDensity);
+        Assert.False(Frame(100, 185).DrewDensity);
+    }
+
+    /// <summary>
+    /// The coarse snapshot's top is the largest of its level-8 counts in the blocks of 16 the view touches, not of every
+    /// count (design §5.5.2 "最大のビン", "索引ができるまで", Issue #572).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - <see cref="Spot"/>, Density, its build held after the coarse snapshot is published; y over [20, 110].
+    ///
+    /// Steps:
+    /// - Draw until the coarse density is drawn; then x over [100, 185] and [120, 205].
+    ///
+    /// Expected:
+    /// - The snapshot is coarse each time; the top off the spot is under a hundredth of that with it in view.
+    /// </remarks>
+    [Fact]
+    public void CoarseTop_IsTheCountsInView()
+    {
+        using var spot = new Spot();
+        using var hold = new BuildHold(SpatialJob.PublishCoarse);
+        using var pool = new PlotWorkerPool(4) { IndexTuning = SpatialIndexTuning.Default with { JobEnded = hold.OnJob } };
+        var backend = new NullBackend();
+        using var engine = new PlotEngine(backend, 640, 360, pool: pool);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            engine.SetPlot(spot.Spec(PointDraw.Density, 1));
+            while (backend.LastList is not { Images.Length: > 0 })
+            {
+                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), "The coarse density was not drawn in 60 s.");
+                backend.Images.Sent();
+                engine.RenderFrame();
+            }
+
+            var tops = new List<double>();
+            foreach (var (left, right) in new[] { (100.0, 185.0), (120.0, 205.0) })
+            {
+                engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(left, right), ViewRange.FromValues(20, 110)));
+                backend.Images.Sent();
+                engine.RenderFrame();
+                var plan = (IndexedPointPlan)engine.Plan!.Layers[0];
+                var snapshot = plan.SpatialIndex!.Acquire();
+                Assert.Equal(SpatialStage.Coarse, snapshot.Stage);
+                snapshot.Release();
+                tops.Add(plan.PieceTop);
+            }
+
+            Assert.True(tops[0] * 100 < tops[1], $"The coarse top off the spot is {tops[0]}; in view of it {tops[1]}.");
+        }
+        finally
+        {
+            hold.Release();
+        }
+    }
+
+    /// <summary>
+    /// Before the tiles, the estimate of the largest bin is taken from the resident cells that touch the view: the dense
+    /// spot's cell outside the view does not set it, and in view it does (design §5.5.2 "密度タイルが付く前", Issue #572).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - <see cref="Spot"/>, Auto at 1 DIP, its build held after the full snapshot is published (no tiles yet); y over
+    ///   [20, 110].
+    ///
+    /// Steps:
+    /// - Draw until a full snapshot is scanned; then x over [100, 185] and [120, 205].
+    ///
+    /// Expected:
+    /// - No tiles each time; the estimate off the spot is under a quarter of that with it in view (the spot's resident
+    ///   cell is larger than a bin, and its count over its area is the estimate), and the switch's
+    ///   largest bin is the estimate.
+    /// </remarks>
+    [Fact]
+    public void Estimate_IsTheCellsInView()
+    {
+        using var spot = new Spot();
+        using var hold = new BuildHold(SpatialJob.PublishFull);
+        using var pool = new PlotWorkerPool(4) { IndexTuning = SpatialIndexTuning.Default with { JobEnded = hold.OnJob } };
+        var backend = new NullBackend();
+        using var engine = new PlotEngine(backend, 640, 360, pool: pool);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            engine.SetPlot(spot.Spec(PointDraw.Auto, 1));
+            IndexedPointPlan? plan = null;
+            while (plan is null || plan.Switch.LastTime == 0)
+            {
+                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), "No full snapshot was scanned in 60 s.");
+                backend.Images.Sent();
+                engine.RenderFrame();
+                plan = engine.Plan?.Layers is [IndexedPointPlan p, ..] ? p : null;
+            }
+
+            var estimates = new List<double>();
+            foreach (var (left, right) in new[] { (100.0, 185.0), (120.0, 205.0) })
+            {
+                engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(left, right), ViewRange.FromValues(20, 110)));
+                backend.Images.Sent();
+                engine.RenderFrame();
+                var snapshot = plan.SpatialIndex!.Acquire();
+                Assert.Null(snapshot.Tiles);
+                snapshot.Release();
+                Assert.Equal(plan.Estimate, plan.Switch.LastLargestBin);
+                estimates.Add(plan.Estimate);
+            }
+
+            Assert.True(estimates[0] * 4 < estimates[1], $"The estimate off the spot is {estimates[0]}; in view of it {estimates[1]}.");
+        }
+        finally
+        {
+            hold.Release();
+        }
+    }
+
     /// <summary>Returns a layer's predicted time alone, as the switch reads it at the reference machine's speed: the fixed term and the others.</summary>
     private static double Of(long points, double diameter, double largestBin) =>
         PredictedTime.Fixed + PredictedTime.Terms(points, diameter, largestBin);
@@ -1936,6 +2153,58 @@ public sealed class AutoSwitchTests
         public DataTable Table { get; }
 
         public ColumnRef Categories { get; }
+
+        public void Dispose()
+        {
+            _x.Dispose();
+            _y.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A table of 512 × 512 points 0.5 apart over [0, 256)² and a dense spot of 20,000 at (200.25, 60.25) (Issue #572).
+    /// </summary>
+    private sealed class Spot : IDisposable
+    {
+        private const int Side = 512;
+        private const int SpotPoints = 20_000;
+        private readonly Column<double> _x;
+        private readonly Column<double> _y;
+
+        public Spot()
+        {
+            var (x, y) = (new double[(Side * Side) + SpotPoints], new double[(Side * Side) + SpotPoints]);
+            for (var j = 0; j < Side; j++)
+            {
+                for (var i = 0; i < Side; i++)
+                {
+                    (x[(j * Side) + i], y[(j * Side) + i]) = ((i + 0.5) / 2, (j + 0.5) / 2);
+                }
+            }
+
+            Array.Fill(x, 200.25, Side * Side, SpotPoints);
+            Array.Fill(y, 60.25, Side * Side, SpotPoints);
+            (_x, _y) = (Column.Wrap(x), Column.Wrap(y));
+            Table = DataTable.Create().Add("x", _x).Add("y", _y).Build();
+        }
+
+        public DataTable Table { get; }
+
+        public PlotSpec Spec(PointDraw draw, float size) =>
+            GeomTesting.Spec(
+                Table,
+                new PointLayerSpec
+                {
+                    X = Table.Col<double>("x"),
+                    Y = Table.Col<double>("y"),
+                    Draw = draw,
+                    Size = size,
+                }
+            ) with
+            {
+                ScaleX = Scale.Linear().WithDomain(100, 185),
+                ScaleY = Scale.Linear().WithDomain(20, 110),
+            };
 
         public void Dispose()
         {
