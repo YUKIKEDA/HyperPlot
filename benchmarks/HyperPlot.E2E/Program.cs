@@ -33,6 +33,9 @@ using HyperPlot.Samples;
 //   <dir>/HyperPlot.E2E.exe reads <fill|m4|cells> <folder for the data files> <count> <uniform|cluster>, or reads cap
 //     <folder> <count> <capped|free>: the scenes of the workers' reads of the pages, the table of cells, and the limit of
 //     cells of row R3b2 (Issue #603) instead, over the density scene's files or clusters with halos (ReadScene).
+//   <dir>/HyperPlot.E2E.exe views <points|auto> [figure] <uniform|cluster:sigma|tiny> [<uniform|cluster:sigma|tiny>]: the
+//     scene of two engines on one GPU, or a figure of two plots, of row R3b2 (Issue #680) instead, with no data file
+//     (ViewsScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
 {
@@ -53,6 +56,13 @@ if (args.Length > 0 && args[0] == "reads")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.ReadScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "views")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.ViewsScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "budget")

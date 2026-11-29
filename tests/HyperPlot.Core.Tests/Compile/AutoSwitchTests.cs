@@ -1483,8 +1483,9 @@ public sealed class AutoSwitchTests
     /// - On an engine: set the scale to 3, then a plot; set the scale to 2.5, then a figure.
     ///
     /// Expected:
-    /// - The plot's plan has the scale 2. In the figure, both plots draw densities at 14.4 ms; at 1, both draw raw points at
-    ///   7.2 ms. After the same value again, neither plot records.
+    /// - The plot's plan has the scale 2. In the figure, both plots draw densities at 14.4 ms; at 1, both read 7.2 ms, plot 0
+    ///   draws raw points and plot 1 stays a density (the tick's sum with both is 12.84 ms, design §5.5.2 "tick の時間の和").
+    ///   After the same value again, neither plot records.
     /// - The engine's plot plan has the scale 3, and its figure plan 2.5.
     /// </remarks>
     [Fact]
@@ -1527,10 +1528,13 @@ public sealed class AutoSwitchTests
             Assert.Equal(2, renderer.Figure!.GpuTimeScale);
             Assert.All(Layers(renderer), layer => Assert.Equal((true, 14.4), (layer.DrewDensity, Math.Round(layer.Switch.LastTime, 4))));
 
+            // At 1 the way back lets one layer of the figure back a frame, plot 0's first (the same time, the lower key);
+            // with it raw, the tick's sum with plot 1's is 12.84 ms, in the band, and plot 1 stays a density.
             renderer.GpuTimeScale = 1;
             backend.Images.Sent();
             renderer.Render(pair);
-            Assert.All(Layers(renderer), layer => Assert.Equal((false, 7.2), (layer.DrewDensity, Math.Round(layer.Switch.LastTime, 4))));
+            Assert.All(Layers(renderer), layer => Assert.Equal(7.2, Math.Round(layer.Switch.LastTime, 4)));
+            Assert.Equal([false, true], Layers(renderer).Select(layer => layer.DrewDensity));
 
             var recordings = renderer.Figure.Plans.Sum(p => p.Recordings);
             renderer.GpuTimeScale = 1;

@@ -5,8 +5,9 @@ using HyperPlot.Testing;
 namespace HyperPlot.Tests;
 
 /// <summary>
-/// The panels' sums of the Auto point layers that lie over one another (design §5.5.2 "重なる層の和", §10 R3b2 row, Issue
-/// #563): the predicted times, the fixed term counted once, and the upper counts of the points in view, against the
+/// The sums of the Auto point layers that lie over one another (design §5.5.2 "重なる層の和", §10 R3b2 row, Issue #563): the
+/// predicted times, the fixed term counted once, which the tick's sum of the plan takes (design §5.5.2 "tick の時間の和",
+/// Issue #680; a plot alone of one panel here), and each panel's upper counts of the points in view, against the
 /// thresholds, both ways (<see cref="PointBudget"/>).
 /// </summary>
 /// <remarks>
@@ -252,37 +253,6 @@ public sealed class OverlapSumTests
         Assert.Equal((false, false, true), (scene.Density(0), scene.Density(1), scene.Density(2)));
     }
 
-    /// <summary>The layers of a figure's other plot lie in another panel and take no part in a plot's sums.</summary>
-    /// <remarks>
-    /// Preconditions:
-    /// - A figure of two plots side by side on a headless renderer of 1,280 × 360, each with an Auto layer over the same
-    ///   300,000 points, sized from a first render so that each predicts 9 ms. Both layers are number 0 of their plot, so
-    ///   only the plot's number tells their panels apart.
-    ///
-    /// Steps:
-    /// - Render the figure.
-    ///
-    /// Expected:
-    /// - The figure's choice read two panels. Each layer predicts 9 ms and draws raw points; one sum over both plots would
-    ///   be 16.44 ms.
-    /// </remarks>
-    [Fact]
-    public void FiguresOtherPlot_StaysOutOfTheSums()
-    {
-        using var data = new Layers(300_000);
-        using var pool = new PlotWorkerPool(4);
-        using var renderer = new HeadlessRenderer(new NullBackend(), 1280, 360, pool);
-        FigureSpec Figure(float size) => HyperPlot.Figure.HConcat(data.Spec(data.Auto(0, size)), data.Spec(data.Auto(0, size)));
-        IndexedPointPlan Layer(int plot) => (IndexedPointPlan)renderer.Figure!.Plans[plot].Panels[0].Layers[0];
-
-        renderer.Render(Figure(1));
-        var size = DiameterFor(9, Layer(0).Switch.LastCount, Layer(0).Switch.LastLargestBin);
-        renderer.Render(Figure(size));
-        Assert.Equal(2, renderer.Figure!.Plans[0].Budget.LastPanels);
-        Assert.Equal((9.0, 9.0), (Math.Round(Layer(0).Switch.LastTime, 4), Math.Round(Layer(1).Switch.LastTime, 4)));
-        Assert.Equal((false, false), (Layer(0).DrewDensity, Layer(1).DrewDensity));
-    }
-
     /// <summary>
     /// A facet of two Auto layers over 6 panels: every panel's sum reads each layer's count and largest bin of all panels,
     /// and the layer the sums choose draws a density in every panel (design §5.5.2 "ファセットのパネル").
@@ -499,23 +469,24 @@ public sealed class OverlapSumTests
     }
 
     /// <summary>
-    /// The way back's time is the panel's sum too, not the layer's alone: a density whose time alone and whose sum of four
-    /// times the bins are under their bounds stays one while the sum of the times is at or over 11.28 ms.
+    /// The way back's time is the sum with the other layers too, not the layer's alone: a density whose time alone and whose
+    /// sum of four times the bins are under their bounds stays one while the sum of the times is at or over 11.28 ms.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - A panel of two Auto layers whose sums are set as a full scan leaves them (<see cref="DensitySwitch.SetSums"/>): a
-    ///   raw layer whose terms are its points' alone, 9 ms at the largest bin and at four times it (about 1.5e7 points in
-    ///   view, past what a test's data reaches; the overlap's term 0), and a density drawn as one in the last frame of
-    ///   terms of 1 ms at both. Counts of 1,000 each, thresholds of 1e7.
-    /// - A second panel of the same layers but the raw one's terms 5 ms.
+    /// - Two Auto layers of a plan whose sums are set as a full scan leaves them (<see cref="DensitySwitch.SetSums"/>): a raw
+    ///   layer whose terms are its points' alone, 9 ms at the largest bin and at four times it (about 1.5e7 points in view,
+    ///   past what a test's data reaches; the overlap's term 0), and a density drawn as one in the last frame of terms of
+    ///   1 ms at both. Counts of 1,000 each, thresholds of 1e7. No other plan.
+    /// - The same layers but the raw one's terms 5 ms.
     ///
     /// Steps:
-    /// - Read each panel's way back (<see cref="PointBudget.Qualify"/>).
+    /// - Read the panel's counts (<see cref="PointBudget.Qualify"/>) and the plan's way back (<see cref="PointBudget.Nominate"/>).
     ///
     /// Expected:
-    /// - First panel: the time alone is 2.56 ms and the sum of four times the bins 11.56 ms, under 14.1, but the sum of the
-    ///   times is 11.56 ms, not under 11.28, so the density may not go back. Second panel: the sums are 7.56 ms and it may.
+    /// - First: the counts let it and the time alone is 2.56 ms and the sum of four times the bins 11.56 ms, under 14.1, but
+    ///   the sum of the times is 11.56 ms, not under 11.28, so the density does not go back. Second: the sums are 7.56 ms
+    ///   and it does.
     /// </remarks>
     [Fact]
     public void Back_TimesSumOfTheOtherLayers_KeepsADensity()
@@ -525,12 +496,13 @@ public sealed class OverlapSumTests
         density.SetSums(1_000, 10_000_000, 1, 1, density: true, wasDensity: true);
         PointBudget.Qualify([raw, density]);
         Assert.Equal(2.56, density.LastTime, 1e-12);
-        Assert.False(density.MayReturn);
+        Assert.True(density.MayReturn);
+        Assert.Null(PointBudget.Nominate([raw, density], 0, 0, double.PositiveInfinity));
 
         raw.SetSums(1_000, 10_000_000, 5, 5, density: false, wasDensity: false);
         density.SetSums(1_000, 10_000_000, 1, 1, density: true, wasDensity: true);
         PointBudget.Qualify([raw, density]);
-        Assert.True(density.MayReturn);
+        Assert.Same(density, PointBudget.Nominate([raw, density], 0, 0, double.PositiveInfinity));
     }
 
     /// <summary>
@@ -541,16 +513,18 @@ public sealed class OverlapSumTests
     /// <remarks>
     /// Preconditions:
     /// - Two Auto layers' sums set as a full scan leaves them (<see cref="DensitySwitch.SetSums"/>), with terms chosen so
-    ///   that 1.56 plus the terms, added in the order the panel adds them, is the bound to the last bit (checked).
+    ///   that 1.56 plus the terms, added in the order the sum adds them, is the bound to the last bit (checked).
     ///
     /// Steps:
-    /// - Raise a panel of two raw layers whose times' sum is 14.1 ms, and one whose sum is a step under it.
-    /// - Qualify a panel of a raw layer and a density at each bound of the way back, and 1e-12 ms under it (a step of a
-    ///   term's last bit can round away in the sum).
+    /// - Raise by the tick's sum (<see cref="PointBudget.RaiseTime"/>, no other plan) two raw layers whose times' sum is
+    ///   14.1 ms, and two whose sum is a step under it.
+    /// - Read the way back (<see cref="PointBudget.Qualify"/>, then <see cref="PointBudget.Nominate"/>) of a raw layer and a
+    ///   density at each bound of the way back, and 1e-12 ms under it (a step of a term's last bit can round away in the
+    ///   sum).
     ///
     /// Expected:
     /// - At 14.1 ms the longer layer becomes a density and the other stays raw; a step under, both stay raw.
-    /// - At each bound of the way back the density may not go back; a step under all three, it may.
+    /// - At each bound of the way back the density does not go back; a step under all three, it does.
     /// </remarks>
     [Fact]
     public void Sums_AtTheBounds_SwitchAndHold()
@@ -563,13 +537,13 @@ public sealed class OverlapSumTests
         Assert.True(rest < 7);
         first.SetSums(1_000, 10_000_000, 7, 7, density: false, wasDensity: false);
         second.SetSums(1_000, 10_000_000, rest, rest, density: false, wasDensity: false);
-        PointBudget.Raise([first, second]);
+        PointBudget.RaiseTime([first, second], 0);
         Assert.Equal((true, false), (first.Density, second.Density));
 
         first.SetSums(1_000, 10_000_000, 7, 7, density: false, wasDensity: false);
         second.SetSums(1_000, 10_000_000, Math.BitDecrement(rest), Math.BitDecrement(rest), density: false, wasDensity: false);
         Assert.True(PredictedTime.Fixed + 7 + Math.BitDecrement(rest) < Bound);
-        PointBudget.Raise([first, second]);
+        PointBudget.RaiseTime([first, second], 0);
         Assert.Equal((false, false), (first.Density, second.Density));
 
         // The way back: the raw layer's terms 5 ms, the density's the rest of each bound.
@@ -579,7 +553,7 @@ public sealed class OverlapSumTests
             raw.SetSums(0, 1_000_000, 5, 5, density: false, wasDensity: false);
             density.SetSums(count, 1_000_000, terms, termsAtFour, density: true, wasDensity: true);
             PointBudget.Qualify([raw, density]);
-            return density.MayReturn;
+            return density.MayReturn && PointBudget.Nominate([raw, density], 0, 0, double.PositiveInfinity) == density;
         }
 
         var (atBack, atBound) = (back - (PredictedTime.Fixed + 5), Bound - (PredictedTime.Fixed + 5));
@@ -600,8 +574,9 @@ public sealed class OverlapSumTests
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - A density C drawn as one in the last frame, of terms 1 ms; panel A holds C and a raw layer of terms 9 ms (the
-    ///   times' sum with C 11.56 ms), panel B holds C alone (2.56 ms). Sums set with <see cref="DensitySwitch.SetSums"/>.
+    /// - A density C drawn as one in the last frame, of 1,000 points in view; panel A holds C and a raw layer of 800,000
+    ///   points (the counts' sum with C 801,000, not under 0.8 times the threshold of 1e6), panel B holds C alone. Sums set
+    ///   with <see cref="DensitySwitch.SetSums"/>.
     ///
     /// Steps:
     /// - Read panel A's way back, then B's. Set the sums again and read B's, then A's.
@@ -615,8 +590,8 @@ public sealed class OverlapSumTests
         var (raw, candidate) = (new DensitySwitch(0), new DensitySwitch(1));
         void Set()
         {
-            raw.SetSums(1_000, 10_000_000, 9, 9, density: false, wasDensity: false);
-            candidate.SetSums(1_000, 10_000_000, 1, 1, density: true, wasDensity: true);
+            raw.SetSums(800_000, 1_000_000, 1, 1, density: false, wasDensity: false);
+            candidate.SetSums(1_000, 1_000_000, 1, 1, density: true, wasDensity: true);
         }
 
         Set();
@@ -665,8 +640,8 @@ public sealed class OverlapSumTests
     }
 
     /// <summary>
-    /// A panel that let a density back lets no other back in the same frame, though another panel, whose layers differ while
-    /// a part's index is still pending there, nominates another layer of it.
+    /// A plan lets one density back a frame, though another panel, whose layers differ while a part's index is still
+    /// pending there, would let another layer back (design §5.5.2 "tick の時間の和" "戻り").
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -679,9 +654,8 @@ public sealed class OverlapSumTests
     ///   16 ms. Draw layer 0 at 3 ms and layer 1 at 2 ms.
     ///
     /// Expected:
-    /// - Panel 0 sums both layers, panel 1 layer 0 alone (two panels read). At 16 ms both draw densities. Then panel 0's
-    ///   candidate is layer 1 (the shorter) and panel 1's layer 0; one goes back, the other stays a density: whichever goes
-    ///   first was let back by panel 0, which holds both.
+    /// - Panel 0 sums both layers, panel 1 layer 0 alone (two panels read). At 16 ms both draw densities. Then both may go
+    ///   back; one goes back, the other stays a density.
     /// </remarks>
     [Fact]
     public void Back_PanelThatLetOneBack_LetsNoOtherInTheFrame()
