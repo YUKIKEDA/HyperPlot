@@ -1054,6 +1054,8 @@ HyperPlot.E2E.exe budget engines <1|2> <move|still> [1 tick 1 行のファイル
 | --- | --- | --- |
 | `origin/main`（`f2eff46`） | 1,988,608 B | 0 |
 | この PR（`00631e9`） | 1,990,656 B | 0 |
+| `origin/main`（`3babe78`、PR #692 の後） | 1,989,120 B | 0 |
+| この PR（`c5fa52f`、PR #693 のレビューの直しの後） | 1,991,168 B | 0 |
 
 どちらも `--auto` で `hello.png`（225,719 B）を書いて終了コード 0 で、2 つの画像の SHA-256 は同じ（`39D2C1FE…5C569FA`）だった。+2,048 B は、マップファイルの節の和の +1,546 B（1,404,563 B から 1,406,109 B）を 512 B の境に切り上げた大きさである。増えたのは、機械語の +1,173 B（読みの鍵の辞書の `Dictionary<Key, int>.Remove` が +583 B、取り下げの省きを空ける `Array.Fill<int>` と `SpanHelpers.Fill<int>` が +250 B、`Let` が +139 B、`Sent` が +96 B など。`ReadSlot` の `Withdraw` と構築子は減った）、GC の情報の +72 B、総称の辞書の +96 B などである。`HelloPlot` は point の層を描かないので、入ったのは、キャッシュを捨てるときと装置を失ったときに通る `Reset`・`Detach`・`Sent` から届くコードである。
 
