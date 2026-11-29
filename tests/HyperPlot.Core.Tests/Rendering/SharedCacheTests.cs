@@ -765,7 +765,7 @@ public sealed class SharedCacheTests : IDisposable
     /// - Each choice read one panel; each layer counts 300,000 points and draws raw points, both times.
     /// </remarks>
     [Fact]
-    public void Ties_PanelsOfTwoPlans_AreCountedApart()
+    public void Counts_OfTwoPlans_AreNotSummed()
     {
         var table = Table(300_000);
         var backend = new NullBackend();
