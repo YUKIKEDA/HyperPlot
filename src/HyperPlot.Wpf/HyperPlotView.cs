@@ -148,6 +148,9 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
     /// <summary>Gets the shared surface the frames are copied to, or null. Tests only (Issue #299).</summary>
     internal D3D11SharedSurface? SharedSurface => _shared;
 
+    /// <summary>Gets the surface the frames are read back through, or null. Tests only.</summary>
+    internal D3D11ReadbackSurface? ReadbackSurface => _readback;
+
     /// <summary>Gets the shared texture <c>D3DImage</c> shows, or 0. Tests only.</summary>
     internal nint ShownHandle => _shown;
 
@@ -272,6 +275,12 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
                     FrameDrawnForSummary();
 
                     (_polling, _pollingShared) = (true, shared);
+                }
+                else if (shared == _pollingShared)
+                {
+                    // A skipped tick goes on taking copies (design §7.2): a wanted frame that is not drawn does not stand in
+                    // for the copy still being made, which would stay unshown until the next tick that draws.
+                    _polling = shared ? _shared is { HasUnread: true } : _readback is { HasUnread: true };
                 }
             }
 

@@ -1423,8 +1423,66 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
         });
 
     /// <summary>
+    /// The view's ticks that skip go on taking the copies, so that the last frame drawn is shown although no tick draws
+    /// (design §7.2 "飛ばした tick").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The scene's view, shown, through the shared textures or read back; the timer reads every set as not ready, and two
+    ///   zoomed ticks drawn, so that every later tick skips.
+    ///
+    /// Steps:
+    /// - Tick until the newest copy is taken. Present the target once more to the surface, as a copy that ends after an older
+    ///   one was taken; tick until it is taken.
+    ///
+    /// Expected:
+    /// - Each newest copy is taken within 30 s, with no frame drawn in between.
+    /// </remarks>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SkippedTicks_TakeTheNewestCopy(bool shared) =>
+        wpf.Run(() =>
+        {
+            using var scene = new Scene();
+            var view = scene.View;
+            DrawUntilShown(view);
+            if (!shared)
+            {
+                view.FrontBuffer = false;
+                view.FrontBufferChanged();
+                DrawUntilShown(view);
+            }
+
+            Assert.Equal(shared, view.UsesSharedTextures);
+            view.Backend.Timer.TestHold = _ => true;
+            try
+            {
+                DrawUntilSkipped(view);
+                var drawn = view.FramesDrawn;
+                TickUntilTaken(view);
+                if (shared)
+                {
+                    view.SharedSurface!.Present(view.Engine.Target);
+                }
+                else
+                {
+                    view.ReadbackSurface!.Present(view.Engine.Target);
+                }
+
+                TickUntilTaken(view);
+                Assert.Equal((drawn, true), (view.FramesDrawn, view.Engine.LastFrameSkipped));
+            }
+            finally
+            {
+                view.Backend.Timer.TestHold = null;
+            }
+        });
+
+    /// <summary>
     /// The view's ticks that skip allocate nothing once warm, between ticks that draw (design §7.2 "飛ばした tick", invariant
-    /// 3): the skipped tick opens and closes an outermost frame with nothing in it, and the engine's skip.
+    /// 3): the skipped tick opens and closes an outermost frame with nothing in it, and the engine's skip. The bytes WPF's
+    /// own API allocates for a copy it is given are the exception of design §7.2 "確保", so no copy is pending.
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -1432,7 +1490,8 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
     ///   drawn, so that the count is 2.
     ///
     /// Steps:
-    /// - 20 ticks as a warm-up (each skipped tick asks for the next); collect; count the bytes of 20 more.
+    /// - Tick until the newest copy is taken; 20 ticks as a warm-up (each skipped tick asks for the next); collect; count the
+    ///   bytes of 20 more.
     ///
     /// Expected:
     /// - 0 bytes, and every one of the ticks skipped: the frames drawn stay.
@@ -1448,14 +1507,9 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
             backend.Timer.TestHold = _ => true;
             try
             {
-                for (var i = 0; i < 2; i++)
-                {
-                    Zoom(view);
-                    view.Tick();
-                }
-
-                Assert.True(backend.FramesInFlight >= 2, $"The count is {backend.FramesInFlight} after two held ticks.");
+                DrawUntilSkipped(view);
                 var drawn = view.FramesDrawn;
+                TickUntilTaken(view);
                 Ticks();
                 GC.Collect();
                 var bytes = GC.GetAllocatedBytesForCurrentThread();
@@ -1477,6 +1531,32 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
                 }
             }
         });
+
+    /// <summary>Draws two zoomed ticks with the timer held, after which every tick skips.</summary>
+    private static void DrawUntilSkipped(HyperPlotView view)
+    {
+        for (var i = 0; i < 2; i++)
+        {
+            Zoom(view);
+            view.Tick();
+        }
+
+        Assert.True(view.Backend.FramesInFlight >= 2, $"The count is {view.Backend.FramesInFlight} after two held ticks.");
+    }
+
+    /// <summary>Ticks until the newest copy is taken, bounded in time: how many ticks WARP's copy takes is the machine's.</summary>
+    private static void TickUntilTaken(HyperPlotView view)
+    {
+        var taken = SpinWait.SpinUntil(
+            () =>
+            {
+                view.Tick();
+                return view.UsesSharedTextures ? !view.SharedSurface!.HasUnread : !view.ReadbackSurface!.HasUnread;
+            },
+            30_000
+        );
+        Assert.True(taken, "The newest copy was not taken by the ticks.");
+    }
 
     private static void DrawUntilShown(HyperPlotView view)
     {
