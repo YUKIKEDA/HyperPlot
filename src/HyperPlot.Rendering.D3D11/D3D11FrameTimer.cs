@@ -20,6 +20,25 @@ internal sealed unsafe class D3D11FrameTimer
     /// </summary>
     internal const int Sets = 128;
 
+    // Spike #704 (measurement only): 0 the product's poll (event, then disjoint and timestamps); 1 the disjoint query alone
+    // (no event read); 2 the count cached at frame close (Count does not poll); 3 the count cached, polled only at 2 or more.
+    internal static readonly int SpikeMode = int.TryParse(Environment.GetEnvironmentVariable("HP704_MODE"), out var mode) ? mode : 0;
+
+    /// <summary>Spike #704: one GetData call: where (0 Count, 1 End, 2 another caller), the query (0 event, 1 disjoint, 2 start, 3 end), its ticks, its result, and the sets pending.</summary>
+    internal readonly record struct SpikeCall(int Where, int Query, long Ticks, int Result, int Pending);
+
+    /// <summary>Spike #704: one Count call: its ticks and the count it returned.</summary>
+    internal readonly record struct SpikeCount(long Ticks, int Count, long At);
+
+    internal static readonly SpikeCall[] SpikeCalls = new SpikeCall[1 << 21];
+    internal static readonly SpikeCount[] SpikeCounts = new SpikeCount[1 << 16];
+    internal static readonly long[] SpikeEndPolls = new long[1 << 16];
+    internal static int SpikeCallsN;
+    internal static int SpikeCountsN;
+    internal static int SpikeEndPollsN;
+    internal static bool SpikeOn;
+    private int _where = 2;
+
     private readonly D3D11Backend _backend;
     private readonly QuerySet[] _sets = new QuerySet[Sets];
     private int _oldest;
@@ -158,7 +177,15 @@ internal sealed unsafe class D3D11FrameTimer
         }
 
         context->Flush();
+        _where = 1;
+        var polled = System.Diagnostics.Stopwatch.GetTimestamp();
         Poll();
+        if (SpikeOn && SpikeEndPollsN < SpikeEndPolls.Length)
+        {
+            SpikeEndPolls[SpikeEndPollsN++] = System.Diagnostics.Stopwatch.GetTimestamp() - polled;
+        }
+
+        _where = 2;
     }
 
     /// <summary>
@@ -167,8 +194,33 @@ internal sealed unsafe class D3D11FrameTimer
     /// </summary>
     internal int Count()
     {
-        Poll();
+        var began = System.Diagnostics.Stopwatch.GetTimestamp();
+        _where = 0;
+        if (SpikeMode < 2 || (SpikeMode == 3 && _pending >= 2))
+        {
+            Poll();
+        }
+
+        _where = 2;
+        if (SpikeOn && SpikeCountsN < SpikeCounts.Length)
+        {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            SpikeCounts[SpikeCountsN++] = new SpikeCount(now - began, _pending, began);
+        }
+
         return _pending;
+    }
+
+    private HRESULT Get(int query, ID3D11Asynchronous* asynchronous, void* data, uint size, uint flags)
+    {
+        var began = System.Diagnostics.Stopwatch.GetTimestamp();
+        var result = _backend.Context->GetData(asynchronous, data, size, flags);
+        if (SpikeOn && SpikeCallsN < SpikeCalls.Length)
+        {
+            SpikeCalls[SpikeCallsN++] = new SpikeCall(_where, query, System.Diagnostics.Stopwatch.GetTimestamp() - began, result.Value, _pending);
+        }
+
+        return result;
     }
 
     private static ID3D11Query* MakeQuery(ID3D11Device* device, D3D11_QUERY kind)
@@ -198,8 +250,6 @@ internal sealed unsafe class D3D11FrameTimer
 
     private void Poll()
     {
-        var context = _backend.Context;
-
         // The pending sets follow the oldest in the order of their frames: read from the oldest, and stop at the first not
         // ready, so that the times arrive in the order of the frames. The event, the last query of a set, comes first: while
         // it is not done, neither is the frame.
@@ -214,11 +264,10 @@ internal sealed unsafe class D3D11FrameTimer
             if (
                 !(
                     TestHold?.Invoke(set.Frame) != true
-                    && context->GetData((ID3D11Asynchronous*)set.Event, &done, (uint)sizeof(BOOL), flags) == S.S_OK
-                    && done
-                    && context->GetData((ID3D11Asynchronous*)set.Disjoint, &info, (uint)sizeof(D3D11_QUERY_DATA_TIMESTAMP_DISJOINT), flags) == S.S_OK
-                    && context->GetData((ID3D11Asynchronous*)set.Start, &start, sizeof(ulong), flags) == S.S_OK
-                    && context->GetData((ID3D11Asynchronous*)set.End, &end, sizeof(ulong), flags) == S.S_OK
+                    && (SpikeMode == 1 || (Get(0, (ID3D11Asynchronous*)set.Event, &done, (uint)sizeof(BOOL), flags) == S.S_OK && done))
+                    && Get(1, (ID3D11Asynchronous*)set.Disjoint, &info, (uint)sizeof(D3D11_QUERY_DATA_TIMESTAMP_DISJOINT), flags) == S.S_OK
+                    && Get(2, (ID3D11Asynchronous*)set.Start, &start, sizeof(ulong), flags) == S.S_OK
+                    && Get(3, (ID3D11Asynchronous*)set.End, &end, sizeof(ulong), flags) == S.S_OK
                 )
             )
             {

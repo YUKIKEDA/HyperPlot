@@ -133,6 +133,7 @@ internal static class LeadScene
                 if (f == Warmup)
                 {
                     firstFrame = Frames(backend);
+                    D3D11FrameTimer.SpikeOn = true;
                 }
 
                 var start = Stopwatch.GetTimestamp();
@@ -187,11 +188,16 @@ internal static class LeadScene
                 // Sleep out the tick, polling the frame timer about once a millisecond.
                 while (Period - Stopwatch.GetElapsedTime(start) is var left && left > TimeSpan.Zero)
                 {
-                    Poll(backend.Timer);
+                    if (!NoScenePoll)
+                    {
+                        Poll(backend.Timer);
+                    }
+
                     Thread.Sleep(left > TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : left);
                 }
             }
 
+            D3D11FrameTimer.SpikeOn = false;
             var seconds = Stopwatch.GetElapsedTime(began).TotalSeconds;
             var to = DateTime.Now;
             var (others, ownCores) = MachineLoad.CoresSince(load);
@@ -291,6 +297,7 @@ internal static class LeadScene
             Console.WriteLine($"cpu_tick_ms: {Stats([.. tickCpu[Warmup..]])}");
             Console.WriteLine($"cpu_skipped_call_ms: {Stats(skippedCall)}");
             Console.WriteLine($"allocated after warm-up: {bytes.AsSpan(Warmup).ToArray().Sum()} bytes over {measured} ticks");
+            SpikeReport();
             return 0;
         }
         finally
@@ -313,6 +320,31 @@ internal static class LeadScene
                 column.Dispose();
             }
         }
+    }
+
+    private static readonly bool NoScenePoll = Environment.GetEnvironmentVariable("HP704_NOSCENEPOLL") == "1";
+
+    // Spike #704: the GetData calls by caller and query, the Count calls (the tick's read), and the polls at frame close.
+    private static void SpikeReport()
+    {
+        static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+        Console.WriteLine($"spike704 mode={D3D11FrameTimer.SpikeMode} scene_poll={(NoScenePoll ? 0 : 1)}");
+        var calls = D3D11FrameTimer.SpikeCalls.AsSpan(0, D3D11FrameTimer.SpikeCallsN).ToArray();
+        foreach (var group in calls.GroupBy(c => (c.Where, c.Query)).OrderBy(g => g.Key))
+        {
+            var ms = group.Select(c => Ms(c.Ticks)).ToList();
+            var slow = ms.Where(m => m > 0.3).ToList();
+            var ok = group.Count(c => c.Result == 0);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"getdata where={group.Key.Where} query={group.Key.Query}: {Stats(ms)} over0.3ms={slow.Count} slow_range={(slow.Count > 0 ? $"{slow.Min():F3}-{slow.Max():F3}" : "-")} s_ok={ok}"));
+        }
+
+        var counts = D3D11FrameTimer.SpikeCounts.AsSpan(0, D3D11FrameTimer.SpikeCountsN).ToArray();
+        var countMs = counts.Select(c => Ms(c.Ticks)).ToList();
+        var slowCounts = countMs.Where(m => m > 0.3).ToList();
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"count_call: {Stats(countMs)} over0.3ms={slowCounts.Count} slow_range={(slowCounts.Count > 0 ? $"{slowCounts.Min():F3}-{slowCounts.Max():F3}" : "-")} returned>=2: {counts.Count(c => c.Count >= 2)}"));
+        var endMs = D3D11FrameTimer.SpikeEndPolls.AsSpan(0, D3D11FrameTimer.SpikeEndPollsN).ToArray().Select(Ms).ToList();
+        var slowEnds = endMs.Where(m => m > 0.3).ToList();
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"end_poll: {Stats(endMs)} over0.3ms={slowEnds.Count} slow_range={(slowEnds.Count > 0 ? $"{slowEnds.Min():F3}-{slowEnds.Max():F3}" : "-")}"));
     }
 
     /// <summary>Returns whether the engine's last frame skipped its tick: never in the build before row R3b2's change.</summary>
