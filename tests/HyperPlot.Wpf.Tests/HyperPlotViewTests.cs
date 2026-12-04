@@ -1482,7 +1482,9 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
     /// <summary>
     /// The view's ticks that skip allocate nothing once warm, between ticks that draw (design §7.2 "飛ばした tick", invariant
     /// 3): the skipped tick opens and closes an outermost frame with nothing in it, and the engine's skip. The bytes WPF's
-    /// own API allocates for a copy it is given are the exception of design §7.2 "確保", so no copy is pending.
+    /// own API allocates for a copy it is given are the exception of design §7.2 "確保", so no copy is pending. A warm-up of
+    /// 20 ticks alone let a copy that WARP finished later be handed to <c>D3DImage</c> in the counted ticks: 72 B, which the
+    /// code reads as that exception's <c>Lock</c> (32 B) and <c>SetBackBuffer</c> (about 40 B) (PR #705, CI).
     /// </summary>
     /// <remarks>
     /// Preconditions:
