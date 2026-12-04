@@ -55,6 +55,9 @@ internal sealed class SpatialIndexing
     /// </summary>
     public int CellLimit { get; init; } = SpatialSnapshot.MaxResidentCells;
 
+    /// <summary>SPIKE Issue #625: the rows of a layer's parts on the index path.</summary>
+    public long RowsOf(int layer) => _rows.GetValueOrDefault(layer);
+
     /// <summary>Counts one more part of a layer on the index path, of the given number of rows.</summary>
     /// <exception cref="InvalidOperationException">The layer has more than <see cref="MaxParts"/> parts.</exception>
     public void Enter(int layer, long rows)
@@ -135,6 +138,9 @@ internal sealed class IndexedPointPlan : LayerPlan
     private readonly SpatialIndexing _indexing;
     private readonly int _layer;
 
+    // SPIKE Issue #625: the part's rows, for the block of the "share" rule; the flag below says whether its block was printed.
+    private readonly long _rowCount;
+
     // The switch the layer's parts share, in every panel, and what they share in this panel (design §5.5.2 "`Auto` の切り替え").
     private readonly DensitySwitch _switch;
     private readonly DensityPanel _panel;
@@ -149,6 +155,7 @@ internal sealed class IndexedPointPlan : LayerPlan
     private SpatialSnapshot? _coarse;
     private ResidencyCache? _cache;
     private bool _missing;
+    private bool _blockPrinted; // SPIKE Issue #625
 
     // The density's pieces this frame (design §5.5.2 "水準の選び方") and their top, planned by the scan before any part records.
     private DensityPiece[] _pieces = new DensityPiece[64];
@@ -197,7 +204,8 @@ internal sealed class IndexedPointPlan : LayerPlan
         SetColumns(spec.X.Column, spec.Y.Column);
         (_pool, _xTransform, _yTransform, _indexing) = (build.Pool, build.XTransform, build.YTransform, build.Indexing);
         _layer = build.Layer;
-        _indexing.Enter(build.Layer, RowCount(spec, rows));
+        _rowCount = RowCount(spec, rows);
+        _indexing.Enter(build.Layer, _rowCount);
         _switch = _indexing.SwitchOf(build.Layer);
         _switch.Add(this);
         _panel = _indexing.PanelOf(build, build.Layer);
@@ -430,7 +438,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         // The blocks of the part's pages, by the layer's parts in the panel (design §5.5.2 "ブロック"): the view does not
         // change them. The run being made is blocks of one page that follow one another, recorded when the next range does
         // not touch it (design §5.5.2 "見えるブロックだけを描く").
-        var block = PointPages.BlockPoints(_panel.PartCount);
+        var block = BlockOf();
         var whole = pages.DrawsWholePages;
 
         // The cells whose points the view draws, found by the scan before the recording, in the copy's order.
@@ -472,6 +480,27 @@ internal sealed class IndexedPointPlan : LayerPlan
         }
 
         run.Draw(list, style);
+    }
+
+    /// <summary>
+    /// SPIKE Issue #625 (scratch, not for main): the part's block by the switch HYPERPLOT_BLOCK. "share" takes the part's
+    /// share of its layer's rows (the scene has no facet, so the layer's rows are the panel's); a number or "rule" goes
+    /// through <see cref="PointPages.BlockPoints"/>. Prints the block once a part.
+    /// </summary>
+    private int BlockOf()
+    {
+        var block = PointPages.BlockMode == "share"
+            ? PointPages.BlockPointsOfShare(_rowCount, _indexing.RowsOf(_layer))
+            : PointPages.BlockPoints(_panel.PartCount);
+        if (!_blockPrinted)
+        {
+            _blockPrinted = true;
+#pragma warning disable RS0030 // SPIKE: the measurement checks the block each part draws with.
+            Console.Error.WriteLine($"r3b3 block: mode={PointPages.BlockMode} layer={_layer} parts={_panel.PartCount} rows={_rowCount} of {_indexing.RowsOf(_layer)} block={block}");
+#pragma warning restore RS0030
+        }
+
+        return block;
     }
 
     /// <summary>Returns the step the layer draws at this frame (design §5.5.2 "`Points` と予算"): its switch's for a <see cref="PointDraw.Points"/> layer, every point otherwise.</summary>
@@ -517,7 +546,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         var y = new AxisMap(scan.Y, transform, ofX: false, snapshot.YRange.Origin);
         var screen = new DrawnScreen(x, y);
         var scratch = scan.Scratch ??= new SpatialNearestScratch();
-        var drawn = new DrawnPoints(snapshot.PointCount, PointPages.BlockPoints(_panel.PartCount), _drawnStep, perHalving);
+        var drawn = new DrawnPoints(snapshot.PointCount, BlockOf(), _drawnStep, perHalving);
         var found = snapshot.Nearest(ref screen, scan.PanelBox, scan.Along, scan.Across, scan.Radius, _markerRadius, scan.Mode, scratch, drawn);
         if (!found.Found)
         {

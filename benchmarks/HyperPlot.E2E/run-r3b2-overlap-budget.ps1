@@ -62,6 +62,9 @@
 #           the index's full snapshot until none is provisional, and the time of the pages' start of a frame, against
 #           -Baseline (an executable of main with this scene and the time of that start), alternated head, main, main,
 #           head, head, main; its 8 GB of data files go under .dev/r3b2p682-data and are deleted at the end
+#   blockshare (SPIKE Issue #625, row R3b3) the uneven 6 parts with every block 8,192 (U-rule) and with the block of each
+#           part's share of the rows (U-share), and 1 part at 32,768 (S32) and at 8,192 (S8), through HYPERPLOT_BLOCK;
+#           U-rule, U-share, U-share, U-rule, S32, S8, S8, S32, the even rounds reversed, -Rounds rounds
 # Usage, from PowerShell 7: pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b2-overlap-budget.ps1 <output file> [sets]
 # The machine log and the GPU clock log go next to the output file (<output>.machine.log, <output>.clocks.csv), and so
 # does a file of one row a frame for each run (<output>.<run>.csv). The published build goes under .dev/ and is deleted at
@@ -595,7 +598,46 @@ try {
             }
         }
     }
-}
+
+    if ($Sets -contains 'blockshare') {
+        # SPIKE Issue #625 (row R3b3): the block of each part by the switch HYPERPLOT_BLOCK, which the spike's build reads
+        # once. 1e7 points, 6 DIPs, opacity 0.6, a clump of σ 10, the whole view, drawn as raw points (Draw = Points).
+        # U: 6 parts, nine rows in ten in the first; S: 1 part. A probe run of U-rule at 600 frames comes first: when it
+        # times fewer than 200 frames, every run measures 3,000 frames (the plan on Issue #625).
+        $configs = @{
+            'U-rule' = @('rule', 6, 'uneven')
+            'U-share' = @('share', 6, 'uneven')
+            'S32' = @('rule', 0, 'even')
+            'S8' = @('8192', 0, 'even')
+        }
+        function Get-BlockArguments([string] $config, [string] $frames, [string] $file) {
+            $c = $configs[$config]
+            @('10000000', '6', '0.6', 'cluster', $frames, "$($c[1])", 'whole', 'color', 'Circle', 'blocks', 'draw', $file, 'none', '10', '0', 'points', $c[2])
+        }
+
+        try {
+            $env:HYPERPLOT_BLOCK = 'rule'
+            Invoke-Scene 'blockshare probe U-rule 600' (Get-BlockArguments 'U-rule' '600' "$Out.probe.csv")
+            $Matches = $null
+            $timed = $script:ran[-1][1] | Where-Object { $_ -match 'gpu_frame: frames=(\d+)' } | Select-Object -First 1
+            $null = "$timed" -match 'gpu_frame: frames=(\d+)'
+            $measured = if ($Matches -and [int] $Matches[1] -ge 200) { '600' } else { '3000' }
+            Write-Out "## probe timed $($Matches[1]) of 600 frames: each run measures $measured frames"
+            $round1 = @('U-rule', 'U-share', 'U-share', 'U-rule', 'S32', 'S8', 'S8', 'S32')
+            for ($round = 1; $round -le $Rounds; $round++) {
+                $order = if ($round % 2) { $round1 } else { $round1[($round1.Count - 1)..0] }
+                $slot = 0
+                foreach ($config in $order) {
+                    $slot++
+                    $env:HYPERPLOT_BLOCK = $configs[$config][0]
+                    Invoke-Scene "blockshare $config, round $round slot $slot" (Get-BlockArguments $config $measured "$Out.$config-r$round-s$slot.csv")
+                }
+            }
+        }
+        finally {
+            Remove-Item Env:\HYPERPLOT_BLOCK -ErrorAction SilentlyContinue
+        }
+    }}
 catch {
     Write-Out "## FAILED: $_"
     $failed++

@@ -254,8 +254,35 @@ internal sealed class PointPages
     /// <param name="parts">The parts of the layer that lie over one another in a panel, 1 or more.</param>
     internal static int BlockPoints(int parts)
     {
+        // SPIKE Issue #625 (scratch, not for main): HYPERPLOT_BLOCK=<n> fixes every part's block at n points.
+        if (BlockSwitch > 0)
+        {
+            return BlockSwitch;
+        }
+
         var block = MinBlockPoints;
         while (block < MaxBlockPoints && (long)block * parts < MaxBlockPoints)
+        {
+            block *= 2;
+        }
+
+        return block;
+    }
+
+    /// <summary>SPIKE Issue #625: the switch HYPERPLOT_BLOCK, read once: "rule" (or unset), "share", or a fixed block.</summary>
+    internal static readonly string BlockMode = System.Environment.GetEnvironmentVariable("HYPERPLOT_BLOCK") ?? "rule";
+
+    /// <summary>SPIKE Issue #625: the fixed block of <see cref="BlockMode"/>, or 0 for "rule" and "share".</summary>
+    internal static readonly int BlockSwitch = int.TryParse(BlockMode, out var fixedBlock) ? fixedBlock : 0;
+
+    /// <summary>
+    /// SPIKE Issue #625: the block of a part of <paramref name="rows"/> rows among parts of <paramref name="total"/> rows:
+    /// 32,768 × the part's share of the rows, rounded up to a power of two, from 512 to 32,768 (the "share" rule).
+    /// </summary>
+    internal static int BlockPointsOfShare(long rows, long total)
+    {
+        var block = MinBlockPoints;
+        while (block < MaxBlockPoints && block * total < MaxBlockPoints * rows)
         {
             block *= 2;
         }
