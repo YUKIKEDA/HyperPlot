@@ -27,6 +27,10 @@ internal static class DensityScene
     // The frames of a round of the zoom script.
     private const int Round = 300;
 
+    // Issue #697: the raw-point frames over 16.7 ms held after the switch script, and the frames each is held.
+    private const int Holds = 16;
+    private const int Held = 150;
+
     // The categories of the "categories" mode (design §9: 1e8 points in 8 categories).
     private const int Categories = 8;
 
@@ -43,10 +47,11 @@ internal static class DensityScene
     private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(1000.0 / 60);
 
     /// <summary>Runs the scene and prints its figures; returns the exit code.</summary>
-    /// <param name="args">The folder of the data files, the count (1e8 or 1e9), "uniform" or "cluster", the mode ("zoom", "switch", "first", or "categories"), the frames measured (600 by default), and how the layer draws ("auto" by default, "points", or "density").</param>
+    /// <param name="args">The folder of the data files, the count (1e8 or 1e9), "uniform" or "cluster", the mode ("zoom", "switch", "first", or "categories"), the frames measured (600 by default), and how the layer draws ("auto" by default, "points", or "density"); then (Issue #697) a file for one row a frame ("" for none), and the generator's seed (<see cref="Seed"/> by default).</param>
     public static int Run(ReadOnlySpan<string> args)
     {
-        const string Usage = "density <dir> <count> <uniform|cluster> <zoom|switch|first|categories> [frames] [auto|points|density]";
+        const string Usage =
+            "density <dir> <count> <uniform|cluster> <zoom|switch|first|categories> [frames] [auto|points|density] [file of one row a frame] [seed]";
         if (args.Length < 4)
         {
             Console.Error.WriteLine(Usage);
@@ -75,6 +80,11 @@ internal static class DensityScene
                     _ => null,
                 }
                 : PointDraw.Auto;
+
+        // Issue #697: one row a frame, with the raw-point frames held after the script; and another seed, for the cells of
+        // the prototype's data (Issue #613).
+        var frameFile = args.Length > 6 && args[6].Length > 0 ? args[6] : null;
+        var seed = args.Length > 7 ? ulong.Parse(args[7], CultureInfo.InvariantCulture) : Seed;
         if (
             distribution is null
             || drawn is not { } draw
@@ -96,12 +106,12 @@ internal static class DensityScene
 
         _ = Directory.CreateDirectory(directory);
         var made = Stopwatch.StartNew();
-        var (xPath, yPath, written) = Ensure(directory, count, distribution);
+        var (xPath, yPath, written) = Ensure(directory, count, distribution, seed);
         var state = written
             ? string.Create(CultureInfo.InvariantCulture, $"written now in {made.Elapsed.TotalSeconds:F1} s, unbuffered (not in the page cache)")
             : "kept from an earlier run (in the page cache or not)";
         Console.WriteLine(
-            string.Create(CultureInfo.InvariantCulture, $"files: {xPath} and {yPath}, {count * sizeof(float)} bytes each, seed {Seed}, {state}")
+            string.Create(CultureInfo.InvariantCulture, $"files: {xPath} and {yPath}, {count * sizeof(float)} bytes each, seed {seed}, {state}")
         );
 
         using var x = Column.MapFile<float>(xPath);
@@ -136,15 +146,13 @@ internal static class DensityScene
         _ = PointsScene.TimeBeginPeriod(1);
         try
         {
-            var rendered = Warm(backend);
+            _ = Warm(backend);
             using var engine = new PlotEngine(backend, 1920, 1080);
-            var shown = Show(engine, backend, plot);
-            if (shown < 0)
+            if (Show(engine, backend, plot) < 0)
             {
                 return 1;
             }
 
-            rendered += shown;
             if (mode == "first")
             {
                 return 0;
@@ -156,7 +164,7 @@ internal static class DensityScene
                     $"density points={count} dist={distribution} mode={mode} draw={draw} frames={frames} (after {Warmup}) viewport=1920x1080"
                 )
             );
-            Measure(engine, backend, mode, rendered, frames, lo, hi);
+            Measure(engine, backend, mode, frames, lo, hi, frameFile);
             using var process = Process.GetCurrentProcess();
             Console.WriteLine(
                 string.Create(
@@ -176,9 +184,11 @@ internal static class DensityScene
     /// Returns the paths of the x and y files of the count and distribution in the folder, writing them from <see cref="Seed"/>
     /// when either is missing or of another length, and whether it wrote them.
     /// </summary>
-    internal static (string X, string Y, bool Written) Ensure(string directory, long count, string distribution)
+    internal static (string X, string Y, bool Written) Ensure(string directory, long count, string distribution, ulong seed = Seed)
     {
-        var prefix = Path.Combine(directory, string.Create(CultureInfo.InvariantCulture, $"density-{distribution}-{count}"));
+        // Another seed's files are named after it (Issue #613), so that they do not stand in for the default seed's.
+        var name = seed == Seed ? $"density-{distribution}-{count}" : $"density-{distribution}-{count}-seed{seed}";
+        var prefix = Path.Combine(directory, name);
         var (x, y) = PointFiles.Paths(prefix);
         var bytes = count * sizeof(float);
         if (File.Exists(x) && File.Exists(y) && new FileInfo(x).Length == bytes && new FileInfo(y).Length == bytes)
@@ -186,12 +196,12 @@ internal static class DensityScene
             return (x, y, false);
         }
 
-        PointFiles.Write(prefix, count, Seed, distribution);
+        PointFiles.Write(prefix, count, seed, distribution);
         return (x, y, true);
     }
 
     /// <summary>Returns a column of <see cref="Categories"/> categories, the row i in the category i mod 8.</summary>
-    private static CategoricalColumn CategoriesOf(long count)
+    internal static CategoricalColumn CategoriesOf(long count)
     {
         var names = new string[Categories];
         for (var k = 0; k < names.Length; k++)
@@ -324,8 +334,8 @@ internal static class DensityScene
     }
 
     /// <summary>Runs the script of the mode, a frame a period, and prints each frame's figures.</summary>
-    /// <param name="rendered">The frames drawn on the backend before the script: the GPU's frame number of the script's first frame.</param>
-    private static void Measure(PlotEngine engine, D3D11Backend backend, string mode, int rendered, int frames, double lo, double hi)
+    /// <param name="frameFile">A file for one row a frame (Issue #697), with the raw-point frames over 16.7 ms held after the script; null for none.</param>
+    private static void Measure(PlotEngine engine, D3D11Backend backend, string mode, int frames, double lo, double hi, string? frameFile)
     {
         var panel = new PanelId(0, 0);
         var total = frames + Warmup;
@@ -342,11 +352,31 @@ internal static class DensityScene
         // Row R3b2: the time of the layers' scan before the recording, the stage that chooses the drawing (design §5.5.2).
         var scan = new double[total];
 
+        // Issue #697: each GPU time on the frame it timed, by the number of the outermost frame each frame begins (every
+        // time read, through the timer's hook), and each frame's points drawn and what Auto read, for the clock's share.
+        var numbers = new long[total + (Holds * Held)];
+        var first = backend.FramesBegun;
+        var timed = new double[numbers.Length + 16];
+        Array.Fill(timed, double.NaN);
+        backend.Timer.TestTimed = time =>
+        {
+            var at = time.Frame - first;
+            if (at >= 0 && at < timed.Length)
+            {
+                timed[at] = time.Duration.TotalMilliseconds;
+            }
+        };
+        var (points, runs, clocks) = (new long[total], new int[total], new DateTime[total]);
+        var (upper, bin, predicted, atFour) = (new long[total], new double[total], new double[total], new double[total]);
+        var part = engine.Plan!.Layers[0] as IndexedPointPlan;
+
         // The wall clock of the frames, to match the GPU clock log of nvidia-smi to them.
         var from = DateTime.Now;
         var began = Stopwatch.GetTimestamp();
         for (var f = 0; f < total; f++)
         {
+            clocks[f] = DateTime.Now;
+            numbers[f] = backend.FramesBegun;
             var bytes = GC.GetAllocatedBytesForCurrentThread();
             var start = Stopwatch.GetTimestamp();
             engine.Views.SetView(panel, views[f]);
@@ -354,14 +384,14 @@ internal static class DensityScene
             cpu[f] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             allocated[f] = GC.GetAllocatedBytesForCurrentThread() - bytes;
             scan[f] = engine.Plan!.ScanTicks * 1000.0 / Stopwatch.Frequency;
-
-            // A time arrives some frames after its frame (design §5.2); each goes to the frame it timed.
-            if (backend.LastFrameTime is { } time && time.Frame >= rendered && time.Frame < rendered + total)
+            kinds[f] = KindOf(engine.Plan!.List);
+            (runs[f], points[f]) = (engine.Plan!.List.ResidentRuns.Length, Drawn(engine.Plan!.List));
+            if (part is not null)
             {
-                gpu[time.Frame - rendered] = time.Duration.TotalMilliseconds;
+                var choice = part.Switch;
+                (upper[f], bin[f], predicted[f], atFour[f]) = (choice.LastCount, choice.LastLargestBin, choice.LastTime, choice.LastTimeAtFourBins);
             }
 
-            kinds[f] = KindOf(engine.Plan!.List);
             provisional[f] = engine.IsProvisional;
             var now = backend.Images.SlotsInUse;
             faces[f] = Math.Max(0, now - slots);
@@ -377,6 +407,46 @@ internal static class DensityScene
 
         var seconds = Stopwatch.GetElapsedTime(began).TotalSeconds;
         var to = DateTime.Now;
+
+        // The GPU times of the script's last frames come with the next frames: the holds draw them, or a few frames more.
+        var held = frameFile is not null && mode == "switch" ? Hold(engine, backend, views, kinds, timed, numbers, first, total) : new List<string>();
+        for (var extra = 0; extra < 8 && held.Count == 0; extra++)
+        {
+            var start = Stopwatch.GetTimestamp();
+            engine.Views.SetView(panel, views[total - 1 - (extra % 2)]);
+            engine.RenderFrame();
+            Pace(start);
+        }
+
+        for (var f = 0; f < total; f++)
+        {
+            gpu[f] = timed[numbers[f] - first];
+        }
+
+        backend.Timer.TestTimed = null;
+        if (frameFile is not null)
+        {
+            var rows = new List<string>(total + 1)
+            {
+                "frame,time,span,kind,provisional,cpu_ms,gpu_ms,runs,points,upper_count,largest_bin,predicted_ms,predicted_four_ms,bytes",
+            };
+            for (var f = 0; f < total; f++)
+            {
+                rows.Add(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{f},{clocks[f]:HH:mm:ss.fff},{spans[f] / (hi - lo):E4},{kinds[f]},{(provisional[f] ? 1 : 0)},{cpu[f]:F3},{gpu[f]:F3},{runs[f]},{points[f]},{upper[f]},{bin[f]:F3},{predicted[f]:F3},{atFour[f]:F3},{allocated[f]}"
+                    )
+                );
+            }
+
+            File.WriteAllLines(frameFile, rows);
+            foreach (var line in held)
+            {
+                Console.WriteLine(line);
+            }
+        }
+
         var kept = cpu[Warmup..];
         var gpuKept = gpu[Warmup..].Where(g => !double.IsNaN(g)).ToArray();
         var kindsKept = kinds[Warmup..];
@@ -451,6 +521,94 @@ internal static class DensityScene
         {
             ReportChanges(kinds, spans, cpu, gpu, hi - lo, total);
         }
+    }
+
+    /// <summary>Returns the points of the resident runs a list draws.</summary>
+    private static long Drawn(RenderList list)
+    {
+        long points = 0;
+        foreach (ref readonly var run in list.ResidentRuns)
+        {
+            points += run.Count;
+        }
+
+        return points;
+    }
+
+    /// <summary>
+    /// Issue #697 (design §9 "低いクロックのフレーム"): holds the views of the measured raw-point frames whose GPU time passed
+    /// 16.7 ms, the longest <see cref="Holds"/> of them, each for <see cref="Held"/> frames a period (moved by a millionth of
+    /// its width every other frame, so that each frame draws), for the time of the same points once the GPU's clock has
+    /// risen; returns a line a view: the frame, its points and GPU time in the script, and the GPU time over the hold's last
+    /// 60 frames, with the wall clock of the hold for the clock log.
+    /// </summary>
+    private static List<string> Hold(
+        PlotEngine engine,
+        D3D11Backend backend,
+        PanelView2D[] views,
+        char[] kinds,
+        double[] timed,
+        long[] numbers,
+        long first,
+        int total
+    )
+    {
+        var panel = new PanelId(0, 0);
+        var slow = Enumerable
+            .Range(Warmup, total - Warmup)
+            .Where(f => kinds[f] == 'P' && timed[numbers[f] - first] > 16.7)
+            .OrderByDescending(f => timed[numbers[f] - first])
+            .Take(Holds)
+            .Order()
+            .ToArray();
+        var (from, to, points) = (new DateTime[slow.Length], new DateTime[slow.Length], new long[slow.Length]);
+        for (var h = 0; h < slow.Length; h++)
+        {
+            var view = views[slow[h]];
+            var nudge = (view.X.HighValue - view.X.LowValue) * 1e-6;
+            var moved = new PanelView2D(ViewRange.FromValues(view.X.LowValue + nudge, view.X.HighValue + nudge), view.Y);
+            from[h] = DateTime.Now;
+            for (var k = 0; k < Held; k++)
+            {
+                var start = Stopwatch.GetTimestamp();
+                numbers[total + (h * Held) + k] = backend.FramesBegun;
+                engine.Views.SetView(panel, k % 2 == 0 ? view : moved);
+                engine.RenderFrame();
+                points[h] = Drawn(engine.Plan!.List);
+                Pace(start);
+            }
+
+            to[h] = DateTime.Now;
+        }
+
+        // The last hold's times come with the next frames.
+        for (var k = 0; k < 8; k++)
+        {
+            var start = Stopwatch.GetTimestamp();
+            engine.Views.SetView(panel, views[total - 1 - (k % 2)]);
+            engine.RenderFrame();
+            Pace(start);
+        }
+
+        var lines = new List<string>(slow.Length + 1)
+        {
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"holds: {slow.Length} raw-point frames over 16.7 ms held {Held} frames each (the last 60 read)"
+            ),
+        };
+        for (var h = 0; h < slow.Length; h++)
+        {
+            var last = Enumerable.Range(total + (h * Held) + Held - 60, 60).Select(i => timed[numbers[i] - first]).Where(double.IsFinite).ToArray();
+            lines.Add(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"hold frame {slow[h]}: points={points[h]} script_gpu={timed[numbers[slow[h]] - first]:F3} ms; held frames={last.Length} p50={(last.Length == 0 ? double.NaN : PointsScene.Percentile(last, 0.5)):F3} p95={(last.Length == 0 ? double.NaN : PointsScene.Percentile(last, 0.95)):F3} ms; held {from[h]:HH:mm:ss.fff} to {to[h]:HH:mm:ss.fff}"
+                )
+            );
+        }
+
+        return lines;
     }
 
     /// <summary>
