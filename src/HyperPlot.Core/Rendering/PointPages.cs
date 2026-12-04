@@ -240,6 +240,24 @@ internal sealed class PointPages
     internal int Rebuilt { get; private set; }
 
     /// <summary>
+    /// Gets the number of reads asked for that a frame's start withdrew so far, as the frame before did not ask for them
+    /// again (design §5.5.2 "要らなくなった読み"). Measurements only (Issue #697).
+    /// </summary>
+    internal int WithdrawnUnasked { get; private set; }
+
+    /// <summary>
+    /// Gets the number of reads asked for that a request withdrew so far to make room in the destinations for its own
+    /// (design §5.5.2 "取り下げ", Issue #682). Measurements only (Issue #697).
+    /// </summary>
+    internal int WithdrawnForRoom { get; private set; }
+
+    /// <summary>
+    /// Gets the number of pages read and let go of unsent so far: at a frame's start (not asked for again, stale, or failed)
+    /// or for the room of a shorter page put again (design §5.5.2 "要らなくなった読み"). Measurements only (Issue #697).
+    /// </summary>
+    internal int LetGoUnsent { get; private set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether a recording draws every block of each page it draws a block of, in view or
     /// not: the form the blocks in view are compared with (design §9 "重なりと予算", §10 R3b2 row). Tests and benchmarks
     /// only.
@@ -538,7 +556,7 @@ internal sealed class PointPages
             var state = Volatile.Read(ref read.State);
             if (state == Asked && read.Wanted < last)
             {
-                _ = Withdraw(read);
+                WithdrawnUnasked += Withdraw(read) ? 1 : 0;
             }
             else if (state == Free && read.Held)
             {
@@ -551,6 +569,7 @@ internal sealed class PointPages
                 && (read.Wanted < last || read.Failure is not null || read.Lost || read.Generation != read.AskedGeneration)
             )
             {
+                LetGoUnsent++;
                 Release(read);
             }
         }
@@ -938,6 +957,7 @@ internal sealed class PointPages
             var yields = kind == ReadKind.New ? read.Kind == ReadKind.Grow : read.Kind != ReadKind.Shrink;
             if (read.Held && yields && read.Units > 0 && Volatile.Read(ref read.State) == Asked && Withdraw(read))
             {
+                WithdrawnForRoom++;
                 unit = _destinations.Take(units);
             }
         }
@@ -947,6 +967,7 @@ internal sealed class PointPages
             var read = _reads[r];
             if (read.Held && read.Kind == ReadKind.New && read.Units > 0 && !read.Scheduled && Volatile.Read(ref read.State) == Read)
             {
+                LetGoUnsent++;
                 Release(read);
                 unit = _destinations.Take(units);
             }
