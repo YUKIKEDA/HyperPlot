@@ -229,10 +229,25 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     /// <summary>
     /// Gets the closed outermost frames the GPU is not known to have finished (design §5.2 "終わっていないフレーム", §5.3
     /// "GPU の先行"): each read reads the query sets that are ready, oldest first, without waiting for the GPU. A frame that
-    /// sent nothing is not counted, nor one that found every set pending or saw a device loss. 0 while the device is lost and
-    /// after <see cref="Dispose"/>: both release the queries and the sets with them. Allocates nothing.
+    /// sent nothing is not counted, nor one that found every set pending or saw a device loss. A read that leaves frames
+    /// counted asks the device whether it is still there, as closing a frame does: an engine that skips its tick opens no
+    /// frame. 0 while the device is lost and after <see cref="Dispose"/>: both release the queries and the sets with them.
+    /// Allocates nothing.
     /// </summary>
-    public int FramesInFlight => _timer.Count();
+    /// <exception cref="GpuDeviceLostException">The read saw the device lost; the next frame makes it again.</exception>
+    public int FramesInFlight
+    {
+        get
+        {
+            var count = _timer.Count();
+            if (count > 0 && ReadRemovedReason() is var reason && reason != S.S_OK)
+            {
+                Lose(reason, reason, "The device was lost while the unfinished frames were counted.");
+            }
+
+            return count;
+        }
+    }
 
     /// <summary>
     /// Opens a frame for a call that sends commands (design §5.2 "何も送らないフレーム"): as <see cref="BeginFrame"/>, and the

@@ -277,13 +277,17 @@ public sealed class ResidencyCache
     /// <param name="tick">The engine's last drawing tick, 0 before its first; set to the tick it joins.</param>
     /// <param name="backend">The backend whose frames are counted: the cache's.</param>
     /// <returns>True when the tick is skipped.</returns>
+    /// <exception cref="GpuDeviceLostException">The count's read saw the device lost; the tick does not move.</exception>
     internal bool JoinTick(ref long tick, IGpuBackend backend)
     {
         // An engine starts at tick 0, and so does the cache, so the first engine's first frame moves on and chooses.
         if (tick == _tick)
         {
+            // Read before the tick moves on: a loss the read throws (design §5.2) leaves the tick and its choice as they
+            // were, so that the engine's next frame reads again rather than join a choice made before the loss.
+            var skips = backend.FramesInFlight >= SkipAt;
             _tick++;
-            _tickSkips = backend.FramesInFlight >= SkipAt;
+            _tickSkips = skips;
         }
 
         tick = _tick;

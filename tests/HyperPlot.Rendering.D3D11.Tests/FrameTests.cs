@@ -1,5 +1,7 @@
 using System.Numerics;
+using HyperPlot.Interaction;
 using HyperPlot.Testing;
+using HyperPlot.Tests;
 using TerraFX.Interop.DirectX;
 
 namespace HyperPlot.Rendering.D3D11.Tests;
@@ -753,6 +755,128 @@ public sealed class FrameTests
 
         Assert.Equal((0, 0L), (count, bytes));
         Assert.True(sink > 0);
+    }
+
+    /// <summary>
+    /// A device lost while an engine skips its ticks is reported by the count's read, which the skipping frame still makes:
+    /// the frame throws, the count is 0, and the next frame makes the device again and draws (design §5.2 "終わっていないフレー
+    /// ム", §7.1 "tick を飛ばす"). Cases: the event's read returns DEVICE_REMOVED, or it keeps answering not done while the
+    /// device's removed reason is DEVICE_REMOVED.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine of a line, 64 × 48, on a WARP backend, drawn once; then the timer reads every event as not done, and the
+    ///   engine draws, moving its view each time, until a frame skips (at most 10 frames).
+    ///
+    /// Steps:
+    /// - Make the device lost as the case says (the GetData seam, or the removed reason's); draw; remove the seam and the
+    ///   hold; read the count; draw.
+    ///
+    /// Expected:
+    /// - A frame skipped before the loss. The frame drawn with the loss throws GpuDeviceLostException; the count is 0 after;
+    ///   the next frame draws (it does not skip).
+    /// </remarks>
+    [Theory]
+    [InlineData("GetData")]
+    [InlineData("RemovedReason")]
+    public void FramesInFlight_DeviceLostWhileTicksSkip_ThrowsAndTheNextFrameDraws(string seen)
+    {
+        using var pool = new PlotWorkerPool(2);
+        using var backend = D3D11Backend.CreateForTest(useWarp: true, createDevice: null, new TextEngine(new FakeTextBackend()));
+        using var y = LineY();
+        using var engine = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
+        engine.SetPlot(LinePlot(y));
+        EngineFrames.Draw(engine);
+        backend.Timer.TestHold = _ => true;
+        var skipped = SkipATick(engine);
+
+        if (seen == "GetData")
+        {
+            backend.CheckResult = (call, result) => call == "GetData" ? DXGI.DXGI_ERROR_DEVICE_REMOVED : result;
+        }
+        else
+        {
+            backend.RemovedReason = () => DXGI.DXGI_ERROR_DEVICE_REMOVED;
+        }
+
+        _ = Assert.Throws<GpuDeviceLostException>(engine.RenderFrame);
+        (backend.CheckResult, backend.RemovedReason, backend.Timer.TestHold) = (null, null, null);
+        var count = backend.FramesInFlight;
+        engine.RenderFrame();
+
+        Assert.Equal((true, 0, false), (skipped, count, engine.LastFrameSkipped));
+    }
+
+    /// <summary>
+    /// Skipped ticks allocate nothing on the D3D11 backend, where the count's read reads the oldest query set and asks the
+    /// device each tick, for two engines that move the tick and join it in turn (design §7.1 "飛ばした tick", invariant 3).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Two engines of a line, 64 × 48, on one WARP backend, each drawn once; then the timer reads every event as not done,
+    ///   and the first engine draws, moving its view each time, until a frame skips (at most 10 frames).
+    ///
+    /// Steps:
+    /// - Count the bytes of 50 ticks of both engines, after one warm-up run.
+    ///
+    /// Expected:
+    /// - 0 bytes; every tick of both engines skipped.
+    /// </remarks>
+    [Fact]
+    public void SkippedTicks_D3D11Count_AllocateNothing()
+    {
+        using var pool = new PlotWorkerPool(2);
+        using var backend = D3D11Backend.CreateForTest(useWarp: true, createDevice: null, new TextEngine(new FakeTextBackend()));
+        using var y = LineY();
+        using var a = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
+        using var b = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
+        a.SetPlot(LinePlot(y));
+        b.SetPlot(LinePlot(y));
+        EngineFrames.Draw(a);
+        EngineFrames.Draw(b);
+        backend.Timer.TestHold = _ => true;
+        Assert.True(SkipATick(a), "No frame skipped with every event held.");
+
+        var drawn = 0;
+        PerformanceAssert.DoesNotAllocate(() =>
+        {
+            for (var tick = 0; tick < 50; tick++)
+            {
+                a.RenderFrame();
+                drawn += a.LastFrameSkipped ? 0 : 1;
+                b.RenderFrame();
+                drawn += b.LastFrameSkipped ? 0 : 1;
+            }
+        });
+        backend.Timer.TestHold = null;
+        Assert.Equal(0, drawn);
+    }
+
+    /// <summary>Draws the engine, moving its view between two each time, until a frame skips; at most 10 frames.</summary>
+    private static bool SkipATick(PlotEngine engine)
+    {
+        var panel = new PanelId(0, 0);
+        for (var i = 0; i < 10; i++)
+        {
+            engine.Views.SetView(panel, new PanelView2D(ViewRange.FromValues(i % 2, 99), ViewRange.FromValues(0, 99)));
+            engine.RenderFrame();
+            if (engine.LastFrameSkipped)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Returns a column of 100 values, y = x, for <see cref="LinePlot"/>.</summary>
+    private static Column<float> LineY() => Column.Wrap(Enumerable.Range(0, 100).Select(i => (float)i).ToArray());
+
+    /// <summary>Returns a plot of a line of 100 points over x = 0, 1, … and the given y.</summary>
+    private static PlotSpec LinePlot(Column<float> y)
+    {
+        var table = DataTable.Create().Add("x", Column.Uniform(0, 1, 100)).Add("y", y).Build();
+        return Plot.Create(table).Line(table.Col<double>("x"), table.Col<float>("y")).Build();
     }
 
     /// <summary>Reads back (which waits for the GPU) and reads the count until no frame is unfinished.</summary>

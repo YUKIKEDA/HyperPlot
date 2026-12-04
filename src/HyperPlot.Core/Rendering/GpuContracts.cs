@@ -113,10 +113,12 @@ public interface IGpuBackend : IDisposable
     /// <summary>
     /// Gets the number of closed outermost frames the GPU is not known to have finished (design §5.2 "終わっていないフレーム"),
     /// read without waiting for the GPU: a <see cref="Interaction.PlotEngine"/> skips a tick while it is 2 or more (design
-    /// §7.1 "tick を飛ばす"). An outermost frame that called nothing that sends commands is not counted. 0 while the device
-    /// is lost and after <see cref="IDisposable.Dispose"/>; never throws, and allocates nothing. The default is 0, for a
-    /// backend that does not count: its engines never skip a tick.
+    /// §7.1 "tick を飛ばす"). An outermost frame that called nothing that sends commands is not counted. A read that sees
+    /// the device lost throws, as any call that sees it does, so that an engine that skips its ticks opens no frame and still
+    /// learns of the loss. 0 while the device is lost and after <see cref="IDisposable.Dispose"/>; allocates nothing. The
+    /// default is 0, for a backend that does not count: its engines never skip a tick.
     /// </summary>
+    /// <exception cref="GpuDeviceLostException">The read saw the device lost; the next frame makes it again.</exception>
     int FramesInFlight => 0;
 
     /// <summary>

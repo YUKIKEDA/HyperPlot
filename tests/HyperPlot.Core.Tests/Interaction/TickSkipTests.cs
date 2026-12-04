@@ -318,7 +318,9 @@ public sealed class TickSkipTests : IDisposable
     /// - 600 ticks of A then B.
     ///
     /// Expected:
-    /// - A and B skip the same number of ticks, more than 0 and fewer than 600.
+    /// - A and B each skip 299 ticks, by the fake's rule: ticks 0 and 1 draw (the count is 0 and then 1 when they choose,
+    ///   each adds two frames), so tick 2 starts at 3 − 1 = 2 and skips, tick 3 starts at 1 and draws, and the ticks from 2
+    ///   to 599 skip and draw in turn: 598 / 2 = 299.
     /// </remarks>
     [Fact]
     public void RenderFrame_GpuOneFrameATick_BothEnginesSkipAlike()
@@ -336,8 +338,111 @@ public sealed class TickSkipTests : IDisposable
             skippedB += b.LastFrameSkipped ? 1 : 0;
         }
 
-        Assert.Equal(skippedA, skippedB);
-        Assert.InRange(skippedA, 1, 599);
+        Assert.Equal((299, 299), (skippedA, skippedB));
+    }
+
+    /// <summary>
+    /// A read of the count that sees the device lost throws from the frame, and moves neither the tick nor its choice: the
+    /// next frame reads the count again, and draws (design §5.2 "終わっていないフレーム", §7.1 "tick を飛ばす").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine of a line on a null backend, drawn once at a count of 0.
+    ///
+    /// Steps:
+    /// - Set the count to 2 and draw. Make the next read of the count see the device lost (it throws, and the count is 0
+    ///   after), and draw. Draw again.
+    ///
+    /// Expected:
+    /// - The frame at 2 skips. The next throws GpuDeviceLostException, with the skip flag false and the backend's drawing
+    ///   tick as before it. The frame after draws: it does not take the choice made at 2.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_CountSeesTheDeviceLost_ThrowsAndTheNextFrameDraws()
+    {
+        var backend = new NullBackend();
+        using var engine = Engine(backend, Line());
+        engine.RenderFrame();
+        backend.FramesInFlight = 2;
+        engine.RenderFrame();
+        var skipped = engine.LastFrameSkipped;
+        var tick = backend.Images.Tick;
+
+        backend.LosesOnCount = true;
+        _ = Assert.Throws<GpuDeviceLostException>(engine.RenderFrame);
+        var lost = (engine.LastFrameSkipped, backend.Images.Tick);
+        engine.RenderFrame();
+
+        Assert.Equal((true, (false, tick), false), (skipped, lost, engine.LastFrameSkipped));
+    }
+
+    /// <summary>
+    /// An input script's steps are its ticks (design §6.6, §7.1 "tick を飛ばす"): a frame the engine skips is drawn at the
+    /// next step, not called again at once, and the last step's frame can be left skipped when the script returns.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine of a line on a null backend whose frames wait for the indexes, drawn once; the script's time delegate
+    ///   sets the count at each step, and moves the view at the first; the engine's frame requests are counted.
+    ///
+    /// Steps:
+    /// - A script that waits two steps: the count 2 at the first, 0 at the second. Then one that waits three steps at a
+    ///   count of 2 throughout.
+    ///
+    /// Expected:
+    /// - The first script: the first step skips and the second draws, with no new request but the skipped frame's: one
+    ///   recording, and the script ends with the skip flag false. The second: no recording; four requests, the view's and one
+    ///   for each step's skipped frame, so one call each; the script ends with the skip flag true.
+    /// </remarks>
+    [Fact]
+    public void InputScript_SkippedFrame_DrawnAtTheNextStep()
+    {
+        var backend = new NullBackend();
+        using var engine = Engine(backend, Line());
+        engine.WaitsForIndexes = true;
+        engine.RenderFrame();
+        var requests = 0;
+        engine.FrameRequested += () => requests++;
+        var script = new InputScript();
+
+        var (step, skips) = (0, new List<bool>());
+        var recordings = engine.Plan!.Recordings;
+        script.Wait(script.Step * 2);
+        script.Run(
+            engine,
+            _ =>
+            {
+                if (step++ == 1)
+                {
+                    skips.Add(engine.LastFrameSkipped);
+                }
+
+                backend.FramesInFlight = step == 1 ? 2 : 0;
+                if (step == 1)
+                {
+                    engine.Views.SetView(Panel, Views[1]);
+                }
+            }
+        );
+        var first = (skips[0], engine.LastFrameSkipped, engine.Plan.Recordings - recordings);
+
+        (step, requests, recordings) = (0, 0, engine.Plan.Recordings);
+        var again = new InputScript();
+        again.Wait(again.Step * 3);
+        again.Run(
+            engine,
+            _ =>
+            {
+                backend.FramesInFlight = 2;
+                if (step++ == 0)
+                {
+                    engine.Views.SetView(Panel, Views[0]);
+                }
+            }
+        );
+
+        Assert.Equal((true, false, 1), first);
+        Assert.Equal((0, 4, true), (engine.Plan.Recordings - recordings, requests, engine.LastFrameSkipped));
     }
 
     /// <summary>
