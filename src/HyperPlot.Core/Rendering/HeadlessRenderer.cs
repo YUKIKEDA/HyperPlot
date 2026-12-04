@@ -454,7 +454,7 @@ public sealed class HeadlessRenderer : IDisposable
     internal int RoundCap(FigureSpec figure) => MaxRounds ?? Cap(_backend.Images.Budget, AutoLayers(figure));
 
     private static int Cap(long budget, int autoLayers) =>
-        (int)Math.Min(int.MaxValue, (8 * ((budget + PointPages.ReadBytes - 1) / PointPages.ReadBytes)) + autoLayers + 2L);
+        (int)Math.Min(int.MaxValue, (8 * ((budget / PointPages.ReadBytes) + (budget % PointPages.ReadBytes > 0 ? 1 : 0))) + autoLayers + 2L);
 
     // The point layers of a plot drawn with Auto, which the cap counts.
     private static int AutoLayers(PlotSpec plot)
