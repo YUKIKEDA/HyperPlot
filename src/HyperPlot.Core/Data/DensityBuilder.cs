@@ -394,10 +394,15 @@ internal sealed unsafe class DensityBuilder : IDisposable
         {
             var row = bins.Slice(y * DensityTiles.Side, DensityTiles.Side);
             var blockRow = blocks.Slice(y / DensityTiles.BlockSide * DensityTiles.BlocksPerSide, DensityTiles.BlocksPerSide);
-            for (var x = 0; x < DensityTiles.Side; x++)
+            for (var bx = 0; bx < DensityTiles.BlocksPerSide; bx++)
             {
-                ref var most = ref blockRow[x / DensityTiles.BlockSide];
-                most = Math.Max(most, row[x]);
+                var most = blockRow[bx];
+                foreach (var bin in row.Slice(bx * DensityTiles.BlockSide, DensityTiles.BlockSide))
+                {
+                    most = Math.Max(most, bin);
+                }
+
+                blockRow[bx] = most;
             }
         }
 

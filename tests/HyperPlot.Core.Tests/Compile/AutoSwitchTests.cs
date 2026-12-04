@@ -1871,7 +1871,9 @@ public sealed class AutoSwitchTests
     ///
     /// Expected:
     /// - The density's top over [100, 185] is under a hundredth of that over [120, 205]; over [111, 196] it is that of
-    ///   [120, 205] (the bound of a block); the Auto layer's largest bin is the density's top each time.
+    ///   [120, 205] (the bound of a block). The Auto layer's largest bin, read on its own frames, does the same. The values
+    ///   themselves, from counts of the data, are in
+    ///   <see cref="DensityDrawingTests.Top_AtTheViewsEdge_IsTheLargestOfTheBlocksInView"/>.
     /// </remarks>
     [Fact]
     public void LargestBin_IsTheBinsInView_NotTheTilesWhole()
@@ -1899,13 +1901,13 @@ public sealed class AutoSwitchTests
             }
         }
 
+        // Each drawing's own reading: the density's top, and the Auto layer's largest bin on frames that may draw raw points.
         var (off, edge, inside) = (tops[0].Top, tops[1].Top, tops[2].Top);
         Assert.True(off * 100 < inside, $"The top off the spot is {off}; in view of it {inside}.");
         Assert.Equal(inside, edge);
-        for (var view = 0; view < 3; view++)
-        {
-            Assert.Equal(tops[view].Top, tops[3 + view].Bin);
-        }
+        (off, edge, inside) = (tops[3].Bin, tops[4].Bin, tops[5].Bin);
+        Assert.True(off * 100 < inside, $"The largest bin off the spot is {off}; in view of it {inside}.");
+        Assert.Equal(inside, edge);
     }
 
     /// <summary>

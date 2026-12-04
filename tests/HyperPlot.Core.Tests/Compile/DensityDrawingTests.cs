@@ -339,6 +339,109 @@ public sealed class DensityDrawingTests
     }
 
     /// <summary>
+    /// The top of a density and the largest bin of an Auto layer are the largest of the blocks of 16 × 16 bins that the
+    /// view touches in each tile drawn, the view's first bin rounded down and its last up: at the view's edge in a cell's own
+    /// tile, at a block's and at a cell's boundary, outside the data, in an empty band of a tile, on a log, a clamped, and a
+    /// reversed axis (design §5.5.2 "最大のビン", "濃さの上端 m", "クランプする軸", Issue #572).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - <see cref="Blocks"/>: 16 points a square unit over [0, 256]² but the band y ∈ [64, 80), two corner points, and
+    ///   spikes of 20,000 points at (40.25, 100.25) and 15,000 at (127.75, 4.25). With x along u (the case's axis: u itself,
+    ///   or 10^(u / 64) under a log scale), the quadrants [0, 128)² and [128, 256]² pass the density split and have tiles of
+    ///   their own (bins of 0.5 units), the other two read the root's (bins of 1 unit). A bin of a quadrant's tile holds 4
+    ///   points, the spikes' 20,004 and 15,004, in the blocks (5, 12) and (15, 0) of [0, 128)²'s tile; the band's blocks
+    ///   hold 0. A root's bin holds 16.
+    /// - A panel of 512 × 384 at 3 pixels a unit of u and of y (bins of 1.5 × 1.5 and 3 × 3 pixels, level 1), Density and
+    ///   Auto at 1 DIP, Linear over Viridis.
+    ///
+    /// Steps, x from u = left, y from bottom:
+    /// - far: left 50, bottom 20 (the spike at x = 40.25 is a block and more left of the view).
+    /// - widened left: left 47.9 (the spike's block [40, 48) touches the view at its first bin, 95.8 rounded down).
+    /// - widened right: the view's right end at 40.1 (the spike's bin, 80.2 rounded up, is the view's last).
+    /// - block boundary: left 48, the first bin 96 exactly, the spike's block left out (not on the log axis).
+    /// - cell boundary: left 128, bottom 0: the quadrant [0, 128)² touches the view along x = 128 alone, its part is empty,
+    ///   and the spike at (127.75, 4.25) is outside.
+    /// - outside: left 300, past the data.
+    /// - empty band: left 20, y over [68, 76] at 48 pixels a unit (still level 1, by the narrower axis): every block the view
+    ///   touches lies in the band.
+    ///
+    /// Expected, the density's top and the Auto layer's largest bin each:
+    /// - far 16/9 (4 points over 2.25 px², and 16 over 9); widened left and right 20,004 / 2.25, read from [0, 128)²'s own
+    ///   tile; block and cell boundary 16/9; outside 0; empty band 0; to within 1e-9 of each, on every axis of the case.
+    /// </remarks>
+    [Theory]
+    [InlineData("linear")]
+    [InlineData("log")]
+    [InlineData("clamp")]
+    [InlineData("reverse")]
+    public void Top_AtTheViewsEdge_IsTheLargestOfTheBlocksInView(string axis)
+    {
+        const double Lattice = 16.0 / 9;
+        const double Spike = 20_004 / 2.25;
+        using var data = Blocks(log: axis == "log");
+        using var pool = new PlotWorkerPool(4);
+        using var plan = TestPlans.Create(pool, Width, Height);
+        IndexedPointPlan Draw(PointDraw draw, double left, double bottom, double perUnitY)
+        {
+            var (from, to) = (left, left + (Width / 3.0));
+            var scaleX = axis switch
+            {
+                "log" => (ScaleSpec)Scale.Log().WithDomain(Math.Pow(10, from / 64), Math.Pow(10, to / 64)),
+                "clamp" => Scale.Linear().WithDomain(from, to) with { Clamp = true },
+                "reverse" => Scale.Linear().WithDomain(from, to) with { Reverse = true },
+                _ => Scale.Linear().WithDomain(from, to),
+            };
+            var scaleY = Scale.Linear().WithDomain(bottom, bottom + (Height / perUnitY)) with { Clamp = axis == "clamp" };
+            var point = new PointLayerSpec
+            {
+                X = data.Table.Col<double>("x"),
+                Y = data.Table.Col<double>("y"),
+                Draw = draw,
+                Size = 1,
+                DensityNorm = DensityNorm.Linear,
+                DensityMap = ColorMaps.Viridis,
+            };
+            _ = plan.Render(GeomTesting.Spec(data.Table, point) with { ScaleX = scaleX, ScaleY = scaleY });
+            var guide = plan.Guides.PanelAt(0);
+            Assert.Equal((0, 0, Width, Height), (guide.Left, guide.Top, guide.Width, guide.Height));
+            var layer = (IndexedPointPlan)plan.Layers[0];
+            Assert.Equal(1, layer.TileLevel);
+            return layer;
+        }
+
+        var cases = new List<(string Name, double Left, double Bottom, double PerUnitY, double Top)>
+        {
+            ("far", 50, 20, 3, Lattice),
+            ("widened left", 47.9, 20, 3, Spike),
+            ("widened right", 40.1 - (Width / 3.0), 20, 3, Spike),
+            ("cell boundary", 128, 0, 3, Lattice),
+            ("outside", 300, 20, 3, 0),
+            ("empty band", 20, 68, 48, 0),
+        };
+        if (axis != "log")
+        {
+            cases.Add(("block boundary", 48, 20, 3, Lattice));
+        }
+
+        foreach (var (name, left, bottom, perUnitY, top) in cases)
+        {
+            var density = Draw(PointDraw.Density, left, bottom, perUnitY);
+            Assert.True(Math.Abs(density.PieceTop - top) <= 1e-9 * top, $"{axis}, {name}: the density's top is {density.PieceTop}, not {top}.");
+            if (top == Spike)
+            {
+                // The spike's quadrant is drawn from its own tile.
+                Assert.Contains(new DensityPiece(0, 1, 0, 1, 0), density.Pieces.ToArray());
+            }
+
+            var auto = Draw(PointDraw.Auto, left, bottom, perUnitY);
+            Assert.False(auto.DrewDensity, $"{axis}, {name}: the Auto layer drew a density.");
+            var bin = auto.Switch.LastLargestBin;
+            Assert.True(Math.Abs(bin - top) <= 1e-9 * top, $"{axis}, {name}: the Auto layer's largest bin is {bin}, not {top}.");
+        }
+    }
+
+    /// <summary>
     /// A density's image record holds the cell's face, the part of its own or its ancestor's tile it reads, the paint of
     /// its norm under the top for the tile's bin area on the screen, the color table, the opacity, and the zero-is-
     /// transparent flag (design §5.5.2 "描き方", "祖先のタイル", "広さで正規化する").
@@ -553,16 +656,48 @@ public sealed class DensityDrawingTests
         return new LatticeData(x, y, k);
     }
 
+    /// <summary>
+    /// Makes the data of <see cref="Top_AtTheViewsEdge_IsTheLargestOfTheBlocksInView"/>, along u and y: 1,024 × 1,024 points
+    /// at ((i + 0.5) / 4, (j + 0.5) / 4) but the 64 rows of y ∈ [64, 80), two at (0, 0) and (256, 256), 20,000 at
+    /// (40.25, 100.25), and 15,000 at (127.75, 4.25). x is u, or 10^(u / 64) for a log scale, whose space is then u / 64.
+    /// </summary>
+    private static LatticeData Blocks(bool log)
+    {
+        var (u, y) = (new List<double>(), new List<double>());
+        for (var j = 0; j < 1024; j++)
+        {
+            for (var i = 0; i < 1024 && (j < 256 || j >= 320); i++)
+            {
+                u.Add((i + 0.5) / 4);
+                y.Add((j + 0.5) / 4);
+            }
+        }
+
+        u.AddRange([0, 256, .. Enumerable.Repeat(40.25, 20_000), .. Enumerable.Repeat(127.75, 15_000)]);
+        y.AddRange([0, 256, .. Enumerable.Repeat(100.25, 20_000), .. Enumerable.Repeat(4.25, 15_000)]);
+
+        // The quadrants [0, 128)² and [128, 256]² pass the density split; the other two do not, and the band holds none.
+        var split = (long)SpatialIndexTuning.Default.DensitySplit;
+        int In(double x0, double x1, double y0, double y1) =>
+            Enumerable.Range(0, u.Count).Count(k => u[k] >= x0 && u[k] < x1 && y[k] >= y0 && y[k] < y1);
+        Assert.True(In(0, 128, 0, 128) > split && In(128, 257, 128, 257) > split);
+        Assert.True(In(128, 257, 0, 128) <= split && In(0, 128, 128, 257) <= split);
+        Assert.Equal(0, In(0, 257, 64, 80));
+        var x = log ? u.Select(v => Math.Pow(10, v / 64)).ToArray() : [.. u];
+        return new LatticeData(x, [.. y], k: null);
+    }
+
     /// <summary>The lattice's columns and table.</summary>
     private sealed class LatticeData : IDisposable
     {
         private readonly Column<double> _x;
         private readonly Column<double> _y;
 
-        public LatticeData(double[] x, double[] y, string?[] k)
+        public LatticeData(double[] x, double[] y, string?[]? k)
         {
             (_x, _y) = (Column.Wrap(x), Column.Wrap(y));
-            Table = DataTable.Create().Add("x", _x).Add("y", _y).Add("k", Column.Categorical(k)).Build();
+            var table = DataTable.Create().Add("x", _x).Add("y", _y);
+            Table = (k is null ? table : table.Add("k", Column.Categorical(k))).Build();
         }
 
         public DataTable Table { get; }

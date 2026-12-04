@@ -808,6 +808,9 @@ internal sealed class IndexedPointPlan : LayerPlan
             coarse.Release();
             _coarse = null;
         }
+
+        // The blocks' largest counts stay for the next coarse snapshot; the reference to the released one does not.
+        _coarseBlocksOf = null;
     }
 
     /// <summary>
@@ -985,14 +988,24 @@ internal sealed class IndexedPointPlan : LayerPlan
         Add(new DensityPiece(0, 0, 0, 0, 0));
         if (!ReferenceEquals(_coarseBlocksOf, snapshot))
         {
+            // Row by row, a block's 16 bins of the row at a time, as DensityBuilder.Pack makes a tile's.
             _coarseBlocks ??= new ulong[DensityTiles.BlockCount];
             Array.Clear(_coarseBlocks);
             var counts = snapshot.CoarseDensity;
-            for (var bin = 0; bin < counts.Length; bin++)
+            for (var binY = 0; binY < DensityTiles.Side; binY++)
             {
-                var (bx, by) = ((bin % DensityTiles.Side) / DensityTiles.BlockSide, bin / DensityTiles.Side / DensityTiles.BlockSide);
-                ref var most = ref _coarseBlocks[(by * DensityTiles.BlocksPerSide) + bx];
-                most = Math.Max(most, (ulong)Math.Max(0, counts[bin]));
+                var row = counts.Slice(binY * DensityTiles.Side, DensityTiles.Side);
+                var blockRow = _coarseBlocks.AsSpan(binY / DensityTiles.BlockSide * DensityTiles.BlocksPerSide, DensityTiles.BlocksPerSide);
+                for (var bx = 0; bx < DensityTiles.BlocksPerSide; bx++)
+                {
+                    var most = blockRow[bx];
+                    foreach (var count in row.Slice(bx * DensityTiles.BlockSide, DensityTiles.BlockSide))
+                    {
+                        most = Math.Max(most, (ulong)Math.Max(0, count));
+                    }
+
+                    blockRow[bx] = most;
+                }
             }
 
             _coarseLargest = 0;
@@ -1043,14 +1056,15 @@ internal sealed class IndexedPointPlan : LayerPlan
                 {
                     // The largest bin of the part of the tile the piece draws in view: the cell's box (a part of an
                     // ancestor's tile) cut to the view, widened to blocks of 16 bins (design §5.5.2 "最大のビン", Issue #572).
+                    // The view's ends are ordered whatever the axis's direction (AxisMap.Low and High).
                     Add(new DensityPiece(cell.Code, cell.Level, code, at, 0));
                     var (tileCornerX, tileCornerY, tileX, tileY) = snapshot.CellBox(code, at);
                     var (cellX, cellY, cellExtentX, cellExtentY) = snapshot.CellBox(cell.Code, cell.Level);
                     var part = new SpatialRect(
-                        Math.Max(Math.Min(rect.XMin, rect.XMax), cellX),
-                        Math.Min(Math.Max(rect.XMin, rect.XMax), cellX + cellExtentX),
-                        Math.Max(Math.Min(rect.YMin, rect.YMax), cellY),
-                        Math.Min(Math.Max(rect.YMin, rect.YMax), cellY + cellExtentY)
+                        Math.Max(rect.XMin, cellX),
+                        Math.Min(rect.XMax, cellX + cellExtentX),
+                        Math.Max(rect.YMin, cellY),
+                        Math.Min(rect.YMax, cellY + cellExtentY)
                     );
                     var largest = tile.LargestInBox(tileCornerX, tileCornerY, tileX, tileY, part);
                     top = Math.Max(top, DensityMath.Normalized(largest, DensityMath.BinArea(tileX, tileY, x.PerUnit, y.PerUnit)));
