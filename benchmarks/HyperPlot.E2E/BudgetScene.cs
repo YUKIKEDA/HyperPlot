@@ -22,6 +22,9 @@ internal static class BudgetScene
 {
     private const int Warmup = 120;
     private const int Measured = 600;
+
+    // Issue #697: the frames of the filled whole view drawn, and as many recorded and not drawn.
+    private const int Steady = 300;
     private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(1000.0 / 60);
     private static readonly TimeSpan Deadline = TimeSpan.FromMinutes(10);
     private static readonly PanelId Panel = new(0, 0);
@@ -134,6 +137,9 @@ internal static class BudgetScene
             var filling = Stopwatch.StartNew();
             var frames = 0;
 
+            // Issue #697: the reads withdrawn and the pages read and let go of unsent over the fill.
+            var reads = (pages.WithdrawnUnasked, pages.WithdrawnForRoom, pages.LetGoUnsent);
+
             // Until a frame finds every page it asks for on the GPU and is not provisional.
             while (frames == 0 || engine.IsProvisional || pages.MissedThisFrame > 0)
             {
@@ -150,16 +156,22 @@ internal static class BudgetScene
                 cpu.Add(time);
                 begin.Add(beginUs);
                 sent += cache.BytesThisTick;
+                var plan = engine.Plan!;
                 rows.Add(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"{frames},{at:HH:mm:ss.fff},{time:F3},{beginUs:F2},{cache.BytesThisTick},{pages.PagesInUse},{pages.ReadsInUse},{pages.BytesInUse},{(engine.IsProvisional ? 1 : 0)},{bytes}"
+                        $"{frames},{at:HH:mm:ss.fff},{time:F3},{beginUs:F2},{cache.BytesThisTick},{pages.PagesInUse},{pages.ReadsInUse},{pages.BytesInUse},{(engine.IsProvisional ? 1 : 0)},{bytes},{backend.Runs},{backend.Points},{Ms(plan.ScanTicks):F3},{Ms(plan.RecordTicks):F3},{Ms(backend.DrawTicks):F3},{Ms(backend.EndTicks):F3},{pages.WithdrawnUnasked - reads.WithdrawnUnasked},{pages.WithdrawnForRoom - reads.WithdrawnForRoom},{pages.LetGoUnsent - reads.LetGoUnsent}"
                     )
                 );
             }
 
             var filled = filling.Elapsed;
             var (others, own) = MachineLoad.CoresSince(load);
+            var withdrawn = (
+                pages.WithdrawnUnasked - reads.WithdrawnUnasked,
+                pages.WithdrawnForRoom - reads.WithdrawnForRoom,
+                pages.LetGoUnsent - reads.LetGoUnsent
+            );
             var settled = new List<double>();
             for (var f = 0; f < 300; f++)
             {
@@ -167,10 +179,85 @@ internal static class BudgetScene
                 settled.Add(pages.BeginTicks * 1e6 / Stopwatch.Frequency);
             }
 
+            // Issue #697: the frame that draws every page of the whole view, once filled: 300 frames drawn and 300 recorded
+            // and not drawn, each at a view moved by a millionth of the side every other frame, so that each records; the
+            // stages (the scan, the recording, the backend's drawing, the close of the frame), the draw calls, and the GPU time.
+            var nudge = PointFiles.Side * 1e-6;
+            var view = new PanelView2D(ViewRange.FromValues(0, PointFiles.Side), ViewRange.FromValues(0, PointFiles.Side));
+            var other = new PanelView2D(ViewRange.FromValues(nudge, PointFiles.Side + nudge), ViewRange.FromValues(0, PointFiles.Side));
+            var first = inner.FramesBegun;
+            var timed = new double[(2 * Steady) + 16];
+            Array.Fill(timed, double.NaN);
+            inner.Timer.TestTimed = time =>
+            {
+                var at = time.Frame - first;
+                if (at >= 0 && at < timed.Length)
+                {
+                    timed[at] = time.Duration.TotalMilliseconds;
+                }
+            };
+            var stages = new List<string>(2 * Steady);
+            var (drawn, recorded, numbers) = (new double[Steady], new double[Steady], new long[Steady]);
+            var (scanMs, recordMs, drawMs, endMs, runsDrawn) = (new double[Steady], new double[Steady], new double[Steady], new double[Steady], 0);
+            var steadyLoad = MachineLoad.Now();
+            for (var f = 0; f < 2 * Steady; f++)
+            {
+                backend.Skips = f >= Steady;
+                var number = inner.FramesBegun - first;
+                var (time, bytes) = Frame(engine, f % 2 == 0 ? other : view);
+                var plan = engine.Plan!;
+                stages.Add(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{f},{(backend.Skips ? "record" : "draw")},{time:F3},{Ms(plan.ScanTicks):F3},{Ms(plan.RecordTicks):F3},{Ms(backend.DrawTicks):F3},{Ms(backend.EndTicks):F3},{backend.Runs},{backend.Points},{bytes}"
+                    )
+                );
+                if (f < Steady)
+                {
+                    (drawn[f], numbers[f], scanMs[f], recordMs[f], drawMs[f], endMs[f], runsDrawn) = (
+                        time,
+                        number,
+                        Ms(plan.ScanTicks),
+                        Ms(plan.RecordTicks),
+                        Ms(backend.DrawTicks),
+                        Ms(backend.EndTicks),
+                        backend.Runs
+                    );
+                }
+                else
+                {
+                    recorded[f - Steady] = time;
+                }
+            }
+
+            backend.Skips = false;
+            var (steadyOthers, steadyOwn) = MachineLoad.CoresSince(steadyLoad);
+            inner.Timer.TestTimed = null;
+            var gpu = numbers.Select(n => timed[n]).Where(double.IsFinite).ToArray();
             if (frameFile is not null)
             {
-                File.WriteAllLines(frameFile, ["frame,time,cpu_ms,begin_us,sent_bytes,pages,reads,page_bytes,provisional,bytes", .. rows]);
+                File.WriteAllLines(
+                    frameFile,
+                    [
+                        "frame,time,cpu_ms,begin_us,sent_bytes,pages,reads,page_bytes,provisional,bytes,runs,points,scan_ms,record_ms,draw_ms,end_ms,withdrawn_unasked,withdrawn_for_room,let_go_unsent",
+                        .. rows,
+                    ]
+                );
+                File.WriteAllLines(frameFile + ".steady.csv", ["frame,form,cpu_ms,scan_ms,record_ms,draw_ms,end_ms,runs,points,bytes", .. stages]);
             }
+
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"fill steady: {runsDrawn} draw calls a frame; drawn cpu p50={PointsScene.Percentile(drawn, 0.5):F3} p95={PointsScene.Percentile(drawn, 0.95):F3} max={drawn.Max():F3} ms (scan p50={PointsScene.Percentile(scanMs, 0.5):F3}, record p50={PointsScene.Percentile(recordMs, 0.5):F3}, backend draw p50={PointsScene.Percentile(drawMs, 0.5):F3}, close p50={PointsScene.Percentile(endMs, 0.5):F3} ms); gpu frames={gpu.Length} p50={(gpu.Length == 0 ? double.NaN : PointsScene.Percentile(gpu, 0.5)):F3} p95={(gpu.Length == 0 ? double.NaN : PointsScene.Percentile(gpu, 0.95)):F3} ms; recorded not drawn cpu p50={PointsScene.Percentile(recorded, 0.5):F3} p95={PointsScene.Percentile(recorded, 0.95):F3} ms; other processes' cores {steadyOthers:F2}, this process's {steadyOwn:F2}"
+                )
+            );
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"fill reads: withdrawn as not asked again {withdrawn.Item1}, withdrawn for room {withdrawn.Item2}, pages read and let go of unsent {withdrawn.Item3}"
+                )
+            );
 
             Console.WriteLine(
                 string.Create(

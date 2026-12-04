@@ -62,6 +62,24 @@
 #           the index's full snapshot until none is provisional, and the time of the pages' start of a frame, against
 #           -Baseline (an executable of main with this scene and the time of that start), alternated head, main, main,
 #           head, head, main; its 8 GB of data files go under .dev/r3b2p682-data and are deleted at the end
+#   Issue #697 (the seventh part; data under .dev/r3b2p7-data, deleted at the end; -DevRoot names another .dev/):
+#   lowclock 1e8 uniform points, Auto, the switch script of row R3b1, each raw-point frame past 16.7 ms held after it;
+#            3 runs
+#   edge     (Issue #572) a pan that brings a dense tile in at the screen's edge and a sway around the first change, a
+#            spot and the clump, Auto, alternated
+#   sixdip   uniform points drawn as points at 6 DIPs, whole view, 1e7 to 1.6e7, 3 rounds
+#   drawf    4.4e7 uniform points drawn as points past the budget (step 1/2), at 1 and 6 DIPs, alternated
+#   least    the same at 1 DIP on budgets of 1,100 KiB (step 1/512) and 768 KiB (under it), alternated
+#   mixed    past the budget: 8 parts, two Points layers, a Points layer beside an Auto one, clustered points; 2 rounds
+#   backhead Issue #682's pan back at the ratio 2, this build alone, with the reads withdrawn; 3 runs
+#   fillhead Issue #682's fill of 1e9 points, this build alone, with the frame of every page timed by stage; 3 runs
+#   p3       requirement P-3: 1e9 points with Auto over the zoom script, uniform twice and clustered once
+#   level    a zoom across the tile levels and a sway at the first change, clumps of 1e7 (σ 10) and 5e6 (σ 7)
+#   autobudget an Auto layer that only the budget switches, moved past the budget at once and by a zoom
+#   fmove    a slow pan and a zoom of the Points layer past the budget: f's moves
+#   zoom16   1.6e8 points at the middle sixteenth, 8 parts and 1, Points and Auto
+#   draws    the points of the filled 1e9-point view (15,625,000, 6 DIPs, opaque) drawn in whole pages; 3 runs
+#   cells613 (Issue #613) the resident cells of 1e9 clustered points of the prototype's seed (1)
 # Usage, from PowerShell 7: pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b2-overlap-budget.ps1 <output file> [sets]
 # The machine log and the GPU clock log go next to the output file (<output>.machine.log, <output>.clocks.csv), and so
 # does a file of one row a frame for each run (<output>.<run>.csv). The published build goes under .dev/ and is deleted at
@@ -77,13 +95,15 @@ param(
     [int] $FirstRound = 1,
     [string] $Only = '.',
     # The folder under .dev/ the build is published to: runs from two worktrees name their own.
-    [string] $PublishName = 'r3b2-pub577'
+    [string] $PublishName = 'r3b2-pub577',
+    # The .dev/ folder of the build and the data files, when not the main checkout's (Issue #697: the worktree's own).
+    [string] $DevRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 # The main checkout's .dev/, also from a worktree under it: the parent of the shared .git folder.
-$dev = Join-Path (Split-Path -Parent (Resolve-Path (git -C $repo rev-parse --path-format=absolute --git-common-dir))) '.dev'
+$dev = if ($DevRoot) { $DevRoot } else { Join-Path (Split-Path -Parent (Resolve-Path (git -C $repo rev-parse --path-format=absolute --git-common-dir))) '.dev' }
 $publish = Join-Path $dev $PublishName
 $machineLog = "$Out.machine.log"
 $clockLog = "$Out.clocks.csv"
@@ -417,6 +437,167 @@ try {
         }
         finally {
             Remove-Item -LiteralPath $data682 -Recurse -Force
+        }
+    }
+
+    # Issue #697: the seventh part's sets. Their data files go under .dev/r3b2p7-data and are deleted at the end.
+    $data7 = Join-Path $dev 'r3b2p7-data'
+    if ($Sets | Where-Object { $_ -in @('lowclock', 'drawf', 'least', 'mixed', 'backhead', 'fillhead', 'p3', 'cells613', 'autobudget', 'fmove', 'zoom16') }) {
+        New-Item -ItemType Directory -Force -Path $data7 | Out-Null
+    }
+
+    try {
+        if ($Sets -contains 'lowclock') {
+            # The low-clock frames of row R3b1 (design §9): 1e8 uniform points with Auto over the switch script, each raw-point
+            # frame past 16.7 ms then held until the clock rises; 3 runs.
+            for ($round = 1; $round -le 3; $round++) {
+                Invoke-Scene "lowclock 1e8 uniform switch, run $round" @($data7, '1e8', 'uniform', 'switch', '600', 'auto', "$Out.lowclock-r$round.csv") $exe 'density'
+            }
+        }
+
+        if ($Sets -contains 'edge') {
+            # Issue #572: the dense tile at the screen's edge, a spot and the clump, Auto, alternated.
+            $round = 0
+            foreach ($distribution in @('spot', 'cluster', 'cluster', 'spot')) {
+                $round++
+                Invoke-Scene "edge $distribution, run $round" @('10000000', '6', '0.6', $distribution, '600', '0', 'edge', 'color', 'Circle', 'blocks', 'draw')
+            }
+        }
+
+        if ($Sets -contains 'sixdip') {
+            # The uniform points drawn as points at 6 DIPs, whole view, by their count: the most that fits 16.7 ms; 3 rounds.
+            $counts = @('10000000', '12000000', '14000000', '16000000')
+            for ($round = 1; $round -le 3; $round++) {
+                $order = if ($round % 2) { 0..3 } else { 3..0 }
+                foreach ($i in $order) {
+                    [string[]] $arguments = @(
+                        $counts[$i], '6', '0.6', 'uniform', '600', '0', 'whole', 'color', 'Circle', 'blocks', 'draw',
+                        "$Out.sixdip-$($counts[$i])-r$round.csv", 'none', '10', '0', 'points', 'even'
+                    )
+                    Invoke-Scene "sixdip $($counts[$i]), round $round" $arguments
+                }
+            }
+        }
+
+        if ($Sets -contains 'drawf') {
+            # The Points layer past the budget (4.4e7 points, step 1/2) drawn at 1 and 6 DIPs, alternated.
+            $round = 0
+            foreach ($diameter in @('1', '6', '6', '1', '1', '6')) {
+                $round++
+                Invoke-Scene "drawf 4.4e7 $diameter DIP, run $round" @('draw', $data7, '4.4e7', $diameter, '0', 'one', 'uniform', "$Out.drawf-$diameter-r$round.csv") $exe 'share'
+            }
+        }
+
+        if ($Sets -contains 'least') {
+            # The least step: a budget of 1,100 KiB (the share 0.00213, step 1/512) and of 768 KiB (0.00149, under it), alternated.
+            $round = 0
+            foreach ($budget in @('1100', '768', '768', '1100')) {
+                $round++
+                Invoke-Scene "least 4.4e7 budget $budget KiB, run $round" @('draw', $data7, '4.4e7', '1', $budget, 'one', 'uniform', "$Out.least-$budget-r$round.csv") $exe 'share'
+            }
+        }
+
+        if ($Sets -contains 'mixed') {
+            # Split and several layers past the budget: 8 parts, two Points layers, a Points layer beside an Auto one, and
+            # the clustered points; 2 rounds, the second in the reverse order.
+            $cases = @(@('parts8', 'uniform'), @('two', 'uniform'), @('auto', 'uniform'), @('one', 'clustered'))
+            for ($round = 1; $round -le 2; $round++) {
+                $order = if ($round % 2) { 0..3 } else { 3..0 }
+                foreach ($i in $order) {
+                    $c = $cases[$i]
+                    Invoke-Scene "mixed $($c[0]) $($c[1]), round $round" @('draw', $data7, '4.4e7', '1', '0', $c[0], $c[1], "$Out.mixed-$($c[0])-$($c[1])-r$round.csv") $exe 'share'
+                }
+            }
+        }
+
+        if ($Sets -contains 'backhead') {
+            # Issue #682's pan back at the ratio 2, this build alone: the reads withdrawn; 3 runs.
+            for ($round = 1; $round -le 3; $round++) {
+                Invoke-Scene "backhead deep pan 4.4e7, run $round" @('pan', $data7, '4.4e7', '1', '0.8', "$Out.backhead-r$round.csv", '0.8') $exe 'share'
+            }
+        }
+
+        if ($Sets -contains 'fillhead') {
+            # Issue #682's fill of 1e9 points, this build alone: the frames while filling and the filled frame's stages; 3 runs.
+            for ($round = 1; $round -le 3; $round++) {
+                Invoke-Scene "fillhead 1e9 uniform, run $round" @('fill', $data7, '1e9', "$Out.fillhead-r$round.csv") $exe 'budget'
+            }
+        }
+
+        if ($Sets -contains 'p3') {
+            # Requirement P-3: 1e9 points with Auto over the zoom script, uniform twice and clustered once (whose first
+            # display also prints the resident cells of the product's seed, Issue #613).
+            foreach ($run in @(@('uniform', 1), @('cluster', 1), @('uniform', 2))) {
+                Invoke-Scene "p3 1e9 $($run[0]) zoom auto, run $($run[1])" @($data7, '1e9', $run[0], 'zoom', '600', 'auto', "$Out.p3-$($run[0])-r$($run[1]).csv") $exe 'density'
+            }
+        }
+
+        if ($Sets -contains 'level') {
+            # Design §9 "水準の境の前後の予測時間": a zoom across the tile levels and a sway around the first level change, the
+            # clump of 1e7 points (σ 10) and of 5e6 points (σ 7), Auto, alternated.
+            $round = 0
+            foreach ($case in @(@('10000000', '10'), @('5000000', '7'), @('5000000', '7'), @('10000000', '10'))) {
+                $round++
+                [string[]] $arguments = @(
+                    $case[0], '6', '0.6', 'cluster', '600', '0', 'level', 'color', 'Circle', 'blocks', 'draw',
+                    "$Out.level-$($case[0])-r$round.csv", 'none', $case[1]
+                )
+                Invoke-Scene "level $($case[0]) sigma $($case[1]), run $round" $arguments
+            }
+        }
+
+        if ($Sets -contains 'autobudget') {
+            # Design §9 "`Auto` の層が予算を超えたとき": an Auto layer that only the budget switches, moved past it at once
+            # and by a zoom, alternated.
+            $round = 0
+            foreach ($form in @('jump', 'zoom', 'zoom', 'jump')) {
+                $round++
+                Invoke-Scene "autobudget 4.4e7 $form, run $round" @('autobudget', $data7, '4.4e7', $form, "$Out.autobudget-$form-r$round.csv") $exe 'share'
+            }
+        }
+
+        if ($Sets -contains 'fmove') {
+            # Design §9 "f の動き方": a slow pan off the data and back, and a zoom into the middle sixteenth and out, alternated.
+            $round = 0
+            foreach ($kind in @('slow', 'zoomf', 'zoomf', 'slow', 'slow', 'zoomf')) {
+                $round++
+                Invoke-Scene "fmove 4.4e7 $kind, run $round" @($kind, $data7, '4.4e7', '1', '0.8', "$Out.fmove-$kind-r$round.csv", '0.6') $exe 'share'
+            }
+        }
+
+        if ($Sets -contains 'zoom16') {
+            # Design §9 "拡大した分けた層": 1.6e8 points at the middle sixteenth, 6 DIPs, 8 parts and 1, Points and Auto; 2 rounds.
+            $cases = @(@('parts8', 'points'), @('parts8', 'auto'), @('one', 'points'), @('one', 'auto'))
+            for ($round = 1; $round -le 2; $round++) {
+                $order = if ($round % 2) { 0..3 } else { 3..0 }
+                foreach ($i in $order) {
+                    $c = $cases[$i]
+                    Invoke-Scene "zoom16 1.6e8 $($c[0]) $($c[1]), round $round" @('draw', $data7, '1.6e8', '6', '0', $c[0], 'uniform', "$Out.zoom16-$($c[0])-$($c[1])-r$round.csv", 'center16', $c[1]) $exe 'share'
+                }
+            }
+        }
+
+        if ($Sets -contains 'draws') {
+            # The points the filled 1e9-point view draws (15,625,000 at step 1/64, 6 DIPs, opaque) in 239 pages of every
+            # point instead of 15,259 pages of 1,024: the GPU time of the draw calls apart from that of the points; 3 runs.
+            for ($round = 1; $round -le 3; $round++) {
+                [string[]] $arguments = @(
+                    '15625000', '6', '1', 'uniform', '600', '0', 'whole', 'color', 'Circle', 'blocks', 'draw',
+                    "$Out.draws-r$round.csv", 'none', '10', '0', 'points', 'even'
+                )
+                Invoke-Scene "draws 15625000, run $round" $arguments
+            }
+        }
+
+        if ($Sets -contains 'cells613') {
+            # Issue #613: the resident cells of the prototype's clustered data (generate-points' seed 1) with this index.
+            # The mode "first" writes no file of frames; the name only holds the seed's place (an empty argument is dropped).
+            Invoke-Scene 'cells613 1e9 cluster seed 1' @($data7, '1e9', 'cluster', 'first', '600', 'auto', "$Out.cells613.csv", '1') $exe 'density'
+        }
+    }
+    finally {
+        if (Test-Path $data7) {
+            Remove-Item -LiteralPath $data7 -Recurse -Force
         }
     }
 
