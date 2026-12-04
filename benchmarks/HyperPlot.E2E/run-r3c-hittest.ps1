@@ -10,14 +10,17 @@
 # the CPU path's 131,072 points of row R3a's scene. -Tag names the queue's prefix and the folders (r3c526 by default).
 # The machine is shared and no run waits for it to be quiet (.cursor/rules/bench.mdc): each scene prints the cores the other
 # processes used. The machine log and the GPU clock log go next to the output file (<output>.machine.log,
-# <output>.clocks.csv). Each step's start, end, and exit code go to .dev/out/queue.log with the prefix r3c526; the first
-# step that fails or passes its time limit stops the rest. The data (8 GB a distribution at 1e9, and the index's copy of
+# <output>.clocks.csv). The whole run waits for the machine and holds it through tools/queue-run.ps1 (prefix -Tag, label run);
+# each step's start, end, and exit code go to the output file, and the first step that fails or passes its time limit stops the
+# rest. The data (8 GB a distribution at 1e9, and the index's copy of
 # 12 GB while a scene runs) goes under .dev/ and is deleted at the end with the published build.
 param(
     [Parameter(Mandatory)] [string] $Out,
     [switch] $Pilot,
     [string[]] $Only = @(),
-    [string] $Tag = 'r3c526'
+    [string] $Tag = 'r3c526',
+    # Set by the script itself when it runs again inside the queue.
+    [switch] $Queued
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,7 +31,6 @@ $repo = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dev = Join-Path (Split-Path -Parent (Resolve-Path (git -C $repo rev-parse --path-format=absolute --git-common-dir))) '.dev'
 $data = Join-Path $dev "$Tag-data"
 $publish = Join-Path $dev "$Tag-pub"
-$queue = Join-Path $dev 'out\queue.log'
 $machineLog = "$Out.machine.log"
 $clockLog = "$Out.clocks.csv"
 $exe = Join-Path $publish 'HyperPlot.E2E.exe'
@@ -38,23 +40,18 @@ function Write-Out([string] $text) {
     $text | Out-File -FilePath $Out -Append -Encoding utf8
 }
 
-function Write-Queue([string] $text) {
-    "$Tag $text $((Get-Date).ToString('HH:mm:ss'))" | Out-File -FilePath $queue -Append -Encoding utf8
-}
-
-# One step: the scene with a time limit. A step that fails, or that is stopped at its limit (no result), stops the queue.
+# One step: the scene with a time limit. A step that fails, or that is stopped at its limit (no result), stops the steps after it.
 function Invoke-Step([string] $name, [int] $minutes, [string[]] $arguments) {
     if ($Only.Count -gt 0 -and $name -notin $Only) {
         return
     }
 
     if ($script:stopped) {
-        Write-Out "=== $name not run: an earlier step stopped the queue"
+        Write-Out "=== $name not run: an earlier step stopped the run"
         return
     }
 
     $began = Get-Date
-    Write-Queue "$name start"
     Write-Out "=== $name started $($began.ToString('HH:mm:ss')): $($arguments -join ' ')"
     $stdout = "$Out.step.out"
     $stderr = "$Out.step.err"
@@ -72,12 +69,20 @@ function Invoke-Step([string] $name, [int] $minutes, [string[]] $arguments) {
     Get-Content -LiteralPath $stdout, $stderr | Out-File -FilePath $Out -Append -Encoding utf8
     Remove-Item -LiteralPath $stdout, $stderr -Force
     Write-Out "=== $name ended $((Get-Date).ToString('HH:mm:ss')) after $([math]::Round(((Get-Date) - $began).TotalSeconds, 1)) s, exit $code"
-    Write-Queue "$name exit $code"
     if ("$code" -ne '0') {
         $script:stopped = $true
     }
 }
 
+# The run takes the machine through the shared queue, as one run: it starts this script again inside the queue.
+if (-not $Queued) {
+    $quote = { "'" + "$args".Replace("'", "''") + "'" }
+    $again = "& pwsh -NoProfile -File $(& $quote $PSCommandPath) -Out $(& $quote ([IO.Path]::GetFullPath($Out))) -Tag $(& $quote $Tag) -Queued"
+    if ($Pilot) { $again += ' -Pilot' }
+    if ($Only.Count -gt 0) { $again += " -Only $(& $quote ($Only -join ','))" }
+    & (Join-Path $repo 'tools\queue-run.ps1') -Prefix $Tag -Label run -Command ([scriptblock]::Create($again))
+    exit $LASTEXITCODE
+}
 Set-Content -Path $Out -Value "# hit test and selection run (Issue #526), $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), commit $(git -C $repo rev-parse --short HEAD), pilot $($Pilot.IsPresent)" -Encoding utf8
 $watcher = $null
 $clocks = $null
@@ -88,12 +93,10 @@ try {
     }
 
     $env:PATH += ';C:\Program Files (x86)\Microsoft Visual Studio\Installer'
-    Write-Queue 'publish start'
     Write-Out '## publish'
     dotnet publish (Join-Path $repo 'benchmarks\HyperPlot.E2E') -c Release -r win-x64 -o $publish 2>&1 |
         ForEach-Object { "$_" } | Out-File -FilePath $Out -Append -Encoding utf8
     $published = $LASTEXITCODE
-    Write-Queue "publish exit $published"
     if ($published -ne 0 -or -not (Test-Path $exe)) {
         throw "publish failed with exit $published"
     }
@@ -142,5 +145,4 @@ finally {
 
     Write-Out "## stopped early: $stopped; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
     Write-Out "DONE $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
-    Write-Queue 'done'
 }
