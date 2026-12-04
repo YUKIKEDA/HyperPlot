@@ -10,7 +10,8 @@
       prefix and label) and its wait line is the oldest wait line with no start after it. It checks every 0.3 s.
     - After it writes its start, it backs off and waits again when another run's start landed in the same second.
     - It writes "<Prefix> <Label> exit <code> HH:mm:ss" on every path, a failure and a stop included.
-    The command's exit code is the script's exit code.
+    The command's result is the script's exit code: the last native command's exit code, or 1 when the command throws. The
+    command must not call `exit`, which would leave this script with its code lost; the exit line then says so.
 
 .EXAMPLE
     ./tools/queue-run.ps1 -Prefix p705 -Label gate -Command { ./build.ps1 }
@@ -80,7 +81,10 @@ try {
         Start-Sleep -Milliseconds 300
     }
 
+    # A command that calls `exit` leaves this script at once and its code is lost (PowerShell passes on neither the code nor
+    # the exit), so the command must not call `exit`: its result is the last native command's exit code, or 1 when it throws.
     $global:LASTEXITCODE = 0
+    $code = $null
     & $Command
     $code = if ($?) { $LASTEXITCODE } else { 1 }
 }
@@ -90,7 +94,12 @@ catch {
 }
 finally {
     if ($started) {
-        Write-Line 'exit' "$code"
+        if ($null -eq $code) {
+            Write-Line 'exit' 'unknown-the-command-called-exit'
+        }
+        else {
+            Write-Line 'exit' "$code"
+        }
     }
     else {
         Write-Line 'exit' 'not-started'
