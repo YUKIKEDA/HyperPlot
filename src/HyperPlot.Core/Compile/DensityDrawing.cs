@@ -516,7 +516,9 @@ internal sealed class PointBudget
         if (sum > cache.Budget)
         {
             var raw = CollectionsMarshal.AsSpan(_raw);
+            var probeSort = global::HyperPlot.AllocProbe.Now();
             raw.Sort(static (a, b) => a.Needed != b.Needed ? b.Needed.CompareTo(a.Needed) : First(a, b));
+            global::HyperPlot.AllocProbe.Site("PointBudget.Decide raw.Sort", probeSort, raw.Length);
             foreach (var layer in raw)
             {
                 sum -= layer.Needed;
