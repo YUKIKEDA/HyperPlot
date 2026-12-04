@@ -165,12 +165,22 @@ public sealed class HeadlessRenderer : IDisposable
             _target.Clear(plot.Theme.Background);
             _backend.Draw(_target, list);
 
-            // A render that waits sends what the workers read, ten pages at most a round, until the view's pages are on
-            // the GPU (design §5.5.2 "ヘッドレス"): the calling thread reads no copy.
+            // A render that waits sends what the workers read, ten pages' worth of bytes at most a round, until the view's
+            // pages are on the GPU (design §5.5.2 "ヘッドレス"): the calling thread reads no copy.
+            var (rounds, capped, cap) = (1, false, Waits ? RoundCap(plot) : 1);
             while (Waits && _backend.Images.Points.AwaitReads())
             {
+                if (rounds >= cap)
+                {
+                    // The cap on the rounds (design §5.5.2 "ヘッドレス", Issue #688's decision of 2026-11-29): the render
+                    // returns with the image drawn last, as the valve below does, and the next render goes on from there.
+                    capped = true;
+                    break;
+                }
+
                 var recordings = _plan.Recordings;
                 list = _plan.Render(plot);
+                rounds++;
                 if (_plan.Recordings == recordings)
                 {
                     // The safety valve (design §5.5.2 "ヘッドレス", Issue #603's decision of 2026-11-27): a round that records
@@ -182,6 +192,7 @@ public sealed class HeadlessRenderer : IDisposable
                 _backend.Draw(_target, list);
             }
 
+            (Rounds, Capped) = (rounds, capped);
             PointFraction = _plan.PointFraction;
             if (overlay is { Commands.Length: > 0 })
             {
@@ -391,11 +402,21 @@ public sealed class HeadlessRenderer : IDisposable
             using var frame = _backend.BeginFrame();
             DrawFigure(figure);
 
-            // As for a plot (design §5.5.2 "ヘッドレス"): the plots share the cache's ten reads.
+            // As for a plot (design §5.5.2 "ヘッドレス"): the plots share the cache's reads, and the cap counts the Auto
+            // layers of all of them.
+            var (rounds, capped, cap) = (1, false, Waits ? RoundCap(figure) : 1);
             while (Waits && _backend.Images.Points.AwaitReads())
             {
+                if (rounds >= cap)
+                {
+                    // The cap on the rounds, as for a plot.
+                    capped = true;
+                    break;
+                }
+
                 var recordings = Recordings(_figure);
                 _figure.Render(figure, views);
+                rounds++;
                 if (Recordings(_figure) == recordings)
                 {
                     // The safety valve, as for a plot: no plot recorded, so the image drawn is the last.
@@ -405,6 +426,7 @@ public sealed class HeadlessRenderer : IDisposable
                 DrawFigure(figure);
             }
 
+            (Rounds, Capped) = (rounds, capped);
             PointFraction = DrawnFraction(_figure);
             if (overlay is { Commands.Length: > 0 })
             {
@@ -423,6 +445,46 @@ public sealed class HeadlessRenderer : IDisposable
         for (var i = 0; i < plans.Count; i++)
         {
             count += plans[i].Recordings;
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Returns the most rounds a render of a plot that waits draws (design §5.5.2 "ヘッドレス", Issue #688's decision of
+    /// 2026-11-29): <see cref="MaxRounds"/> when a test set it; else 8 × ⌈the cache's budget ÷ the bytes the reads hold at
+    /// once⌉ + the plot's point layers drawn with <see cref="PointDraw.Auto"/> + 2: 282 and the Auto layers at
+    /// <see cref="ResidencyCache.DefaultBudget"/>. A round sends what the round before read, and the reads' room is free
+    /// again only once it is sent, so the reads' bytes take two rounds; the cap is above the rounds that fill the budget,
+    /// send it all again at another step, and let each Auto layer back one a round, with as many again to spare.
+    /// </summary>
+    internal int RoundCap(PlotSpec plot) => MaxRounds ?? Cap(_backend.Images.Budget, AutoLayers(plot));
+
+    /// <summary>Returns the most rounds a render of a figure that waits draws: as for a plot, with the Auto layers of all its plots.</summary>
+    internal int RoundCap(FigureSpec figure) => MaxRounds ?? Cap(_backend.Images.Budget, AutoLayers(figure));
+
+    private static int Cap(long budget, int autoLayers) =>
+        (int)Math.Min(int.MaxValue, (8 * ((budget / PointPages.ReadBytes) + (budget % PointPages.ReadBytes > 0 ? 1 : 0))) + autoLayers + 2L);
+
+    // The point layers of a plot drawn with Auto, which the cap counts.
+    private static int AutoLayers(PlotSpec plot)
+    {
+        var (layers, count) = (plot.Layers, 0);
+        for (var i = 0; i < layers.Count; i++)
+        {
+            count += layers[i] is PointLayerSpec { Draw: PointDraw.Auto } ? 1 : 0;
+        }
+
+        return count;
+    }
+
+    // The same over every plot of a figure.
+    private static int AutoLayers(FigureSpec figure)
+    {
+        var count = 0;
+        for (var i = 0; i < FigurePlan.PlotCount(figure); i++)
+        {
+            count += AutoLayers(FigurePlan.PlotAt(figure, i));
         }
 
         return count;
@@ -465,6 +527,25 @@ public sealed class HeadlessRenderer : IDisposable
             _figure?.Waits = value;
         }
     } = true;
+
+    /// <summary>
+    /// Gets or sets the most rounds a render that waits draws, 1 or more, in place of the cap the cache's budget and the
+    /// Auto layers set (<see cref="RoundCap(PlotSpec)"/>); null for that cap. Tests only.
+    /// </summary>
+    internal int? MaxRounds { get; set; }
+
+    /// <summary>
+    /// Gets the rounds the last render drew, a round that kept its list too: 1 for a render that does not wait; a render
+    /// that throws leaves it. Tests only.
+    /// </summary>
+    internal int Rounds { get; private set; }
+
+    /// <summary>
+    /// Gets a value indicating whether the last render ended at the cap on its rounds (<see cref="RoundCap(PlotSpec)"/>)
+    /// while the reads asked for another: its image is the last round's, and the next render goes on from there. A render
+    /// that throws leaves it. Tests only.
+    /// </summary>
+    internal bool Capped { get; private set; }
 
     /// <summary>Gets the compiled plot, or null before the first <see cref="Render(PlotSpec)"/>. Tests only.</summary>
     internal PlotPlan? Plan => _plan;
