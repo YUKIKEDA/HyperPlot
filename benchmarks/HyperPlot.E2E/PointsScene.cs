@@ -38,10 +38,22 @@ internal static partial class PointsScene
         var count = int.Parse(args[0], CultureInfo.InvariantCulture);
         var diameter = float.Parse(args[1], CultureInfo.InvariantCulture);
         var opacity = double.Parse(args[2], CultureInfo.InvariantCulture);
+
+        // Issue #697: "spot", nine points in ten uniform and one in ten in a spot of σ 0.05 at (80, 50), for a dense tile at
+        // the edge of the screen (design §5.5.2 "水準が替わるところ", Issue #572).
         var cluster = args[3] == "cluster";
+        var spot = args[3] == "spot";
         var frames = args.Length > 4 ? int.Parse(args[4], CultureInfo.InvariantCulture) : 600;
         var categories = args.Length > 5 ? int.Parse(args[5], CultureInfo.InvariantCulture) : 0;
         var whole = args.Length > 6 && args[6] == "whole";
+
+        // Issue #697: "edge", a pan at one zoom that brings the dense tile in at the screen's right edge and out again, then
+        // a sway around the first frame the drawing changed.
+        var edge = args.Length > 6 && args[6] is "edge" or "level";
+
+        // Issue #697: "level", a zoom at the middle from the whole view to a sixteenth of it and back, across the tile levels
+        // (design §9 "水準の境の前後の予測時間"), then a sway of the zoom around the first level change.
+        var level = args.Length > 6 && args[6] == "level";
 
         // Row R3f: what the categories set (the color, the shape, or both), whether a number sizes the points, and the shape.
         var channel = args.Length > 7 ? args[7] : "color";
@@ -86,7 +98,13 @@ internal static partial class PointsScene
             var (xs, ys) = (new double[count], new double[count]);
             for (var i = 0; i < count; i++)
             {
-                if (clumped)
+                if (spot && i % 10 == 9)
+                {
+                    var r = 0.05 * Math.Sqrt(-2 * Math.Log(1 - seeded.NextDouble()));
+                    var a = 2 * Math.PI * seeded.NextDouble();
+                    (xs[i], ys[i]) = (80 + (r * Math.Cos(a)), 50 + (r * Math.Sin(a)));
+                }
+                else if (clumped)
                 {
                     var r = sigma * Math.Sqrt(-2 * Math.Log(1 - seeded.NextDouble()));
                     var a = 2 * Math.PI * seeded.NextDouble();
@@ -212,18 +230,61 @@ internal static partial class PointsScene
 
         var total = frames + Warmup;
         var views = new PanelView2D[total];
+
+        // Issue #697: the edge's view (its side, and its center's x at the pan's two ends), by the distribution: the spot's
+        // tile comes in at the right edge before the spot, and the clump's central tiles before its peak.
+        var (edgeSpan, edgeFrom, edgeTo) = spot ? (50.0, 30.0, 80.0) : (80.0, 0.0, 50.0);
+
+        // The level script: the side from 102 down to 102 / 16 and back, a power a frame, 150 frames each way.
+        static double LevelSpan(int f)
+        {
+            var t = f % 300;
+            return 102 * Math.Pow(16, -(t < 150 ? t : 300 - t) / 150.0);
+        }
+
+        double EdgeCenter(int f)
+        {
+            var t = f % 300;
+            var along = t < 150 ? t / 150.0 : (300 - t) / 150.0;
+            return edgeFrom + ((edgeTo - edgeFrom) * along);
+        }
+
         for (var f = 0; f < total; f++)
         {
             var t = (f % 300) / 300.0;
 
             // "whole": the whole data stays in view, moved by a hundredth of the side, so that every frame draws every point.
-            var span = whole ? 102 : 100 * Math.Pow(10, -Math.Sin(t * Math.PI));
-            var (cx, cy) = whole
-                ? (50 + Math.Sin(t * 2 * Math.PI), 50 + Math.Cos(t * 2 * Math.PI))
+            var span =
+                whole ? 102
+                : level ? LevelSpan(f)
+                : edge ? edgeSpan
+                : 100 * Math.Pow(10, -Math.Sin(t * Math.PI));
+            var (cx, cy) =
+                whole ? (50 + Math.Sin(t * 2 * Math.PI), 50 + Math.Cos(t * 2 * Math.PI))
+                : level ? (50.0, 50.0)
+                : edge ? (EdgeCenter(f), 50.0)
                 : (50 + (20 * Math.Sin(t * 2 * Math.PI)), 50 + (10 * Math.Cos(t * 2 * Math.PI)));
             views[f] = new PanelView2D(
                 ViewRange.FromValues(cx - (span / 2), cx + (span / 2)),
                 ViewRange.FromValues(cy - (span / 2), cy + (span / 2))
+            );
+        }
+
+        // Auto reads the largest bin from the density tiles once they come: the edge's frames start after them.
+        if (edge)
+        {
+            var tilesWaited = Stopwatch.StartNew();
+            while (!TilesCame(engine.Plan!) && tilesWaited.Elapsed < TimeSpan.FromSeconds(60))
+            {
+                Thread.Sleep(10);
+                engine.RenderFrame();
+            }
+
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"edge: tiles came {TilesCame(engine.Plan!)} after {tilesWaited.Elapsed.TotalSeconds:F2} s"
+                )
             );
         }
 
@@ -247,6 +308,9 @@ internal static partial class PointsScene
 
         // Issue #650: the time of the choice over the layers (the panels' sums, the budget, the way back), each frame.
         var decide = new double[total];
+
+        // Issue #697: what Auto read each frame (the upper count, the largest bin, the predicted time and that at four times the bin).
+        var (upper, bin, predicted, atFour) = (new long[total], new double[total], new double[total], new double[total]);
         Array.Fill(gpuOf, double.NaN);
         backend.Skips = recordOnly;
         var (busyFrom, ownFrom, clockFrom) = (MachineBusy(), Environment.CpuUsage.TotalTime, DateTime.Now);
@@ -265,6 +329,12 @@ internal static partial class PointsScene
             (runs[f], drawn[f], highlighted[f], inDraw[f]) = (backend.Runs, backend.Points, backend.Highlighted, backend.DrawBytes);
             (scan[f], dense[f]) = (engine.Plan!.ScanTicks * 1000.0 / Stopwatch.Frequency, first is { DrewDensity: true });
             decide[f] = engine.Plan!.Budget.DecideTicks * 1000.0 / Stopwatch.Frequency;
+            if (first is not null)
+            {
+                var choice = first.Switch;
+                (upper[f], bin[f], predicted[f], atFour[f]) = (choice.LastCount, choice.LastLargestBin, choice.LastTime, choice.LastTimeAtFourBins);
+            }
+
             if (backend.LastFrameTime is { } time && time.Frame > lastTimed)
             {
                 lastTimed = time.Frame;
@@ -295,6 +365,10 @@ internal static partial class PointsScene
         var others = ((MachineBusy() - busyFrom) - (Environment.CpuUsage.TotalTime - ownFrom)).TotalSeconds / seconds;
         var clockTo = DateTime.Now;
         backend.Skips = false;
+        if (edge)
+        {
+            Edge(engine, first, views, (dense, upper, bin, predicted, atFour), level ? 0 : (edgeTo - edgeFrom) / 150, spot && !level, csv);
+        }
 
         // Hit tests at seeded pixels of the whole view, each timed alone.
         engine.Views.SetView(panel, new PanelView2D(ViewRange.FromValues(0, 100), ViewRange.FromValues(0, 100)));
@@ -341,7 +415,7 @@ internal static partial class PointsScene
         Console.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"points={count} diameter={diameter} opacity={opacity} dist={args[3]} second={second} threshold={threshold} layers={(second == "none" ? 1 : layerCount)} categories={categories} channel={channel} shape={shape} script={(whole ? "whole" : "zoom")} frames={frames} (after {Warmup}) frame_period_ms={seconds * 1000 / total:F2}"
+                $"points={count} diameter={diameter} opacity={opacity} dist={args[3]} second={second} threshold={threshold} layers={(second == "none" ? 1 : layerCount)} categories={categories} channel={channel} shape={shape} script={(whole ? "whole" : level ? "level" : edge ? "edge" : "zoom")} frames={frames} (after {Warmup}) frame_period_ms={seconds * 1000 / total:F2}"
             )
         );
         Console.WriteLine(
@@ -406,13 +480,15 @@ internal static partial class PointsScene
         if (csv is not null)
         {
             using var writer = new StreamWriter(csv);
-            writer.WriteLine("frame,began_ms,cpu_ms,gpu_ms,runs,points,allocated,view_bytes,draw_bytes,scan_ms,decide_ms");
+            writer.WriteLine(
+                "frame,began_ms,cpu_ms,gpu_ms,runs,points,allocated,view_bytes,draw_bytes,scan_ms,decide_ms,density,upper_count,largest_bin,predicted_ms,predicted_four_ms,right_edge"
+            );
             for (var f = 0; f < total; f++)
             {
                 writer.WriteLine(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"{f},{beganAt[f]:F3},{cpu[f]:F4},{gpuOf[f]:F4},{runs[f]},{drawn[f]},{allocated[f]},{inView[f]},{inDraw[f]},{scan[f]:F4},{decide[f]:F4}"
+                        $"{f},{beganAt[f]:F3},{cpu[f]:F4},{gpuOf[f]:F4},{runs[f]},{drawn[f]},{allocated[f]},{inView[f]},{inDraw[f]},{scan[f]:F4},{decide[f]:F4},{(dense[f] ? 1 : 0)},{upper[f]},{bin[f]:F3},{predicted[f]:F3},{atFour[f]:F3},{views[f].X.HighValue:F4}"
                     )
                 );
             }
@@ -509,6 +585,132 @@ internal static partial class PointsScene
                 string.Create(CultureInfo.InvariantCulture, $"panel_time_tiles (the layers' sum, the fixed term once): {sum} ms over {sampled} views")
             );
         }
+    }
+
+    /// <summary>
+    /// Issue #697 (Issue #572, design §5.5.2 "水準が替わるところ"): prints each measured frame of the edge's pan where the
+    /// drawing changed, with the largest bin, the predicted time, and that at four times the bin of the frame before and of
+    /// it, and the view's right edge; then sways the view around the first such frame (or, with none, the frame whose bin
+    /// grew the most), 3 frames of the pan each way over 20 frames, for 300 frames, and prints how often the drawing changed.
+    /// </summary>
+    private static void Edge(
+        PlotEngine engine,
+        IndexedPointPlan? part,
+        PanelView2D[] views,
+        (bool[] Dense, long[] Upper, double[] Bin, double[] Time, double[] AtFour) read,
+        double step,
+        bool spot,
+        string? csv
+    )
+    {
+        var (changes, around) = (0, -1);
+        for (var f = Warmup + 1; f < views.Length; f++)
+        {
+            if (read.Dense[f] == read.Dense[f - 1])
+            {
+                continue;
+            }
+
+            changes++;
+            around = around < 0 ? f : around;
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"edge change at frame {f}: {(read.Dense[f] ? "points -> density" : "density -> points")}, right edge {views[f - 1].X.HighValue:F3} -> {views[f].X.HighValue:F3}; count {read.Upper[f - 1]} -> {read.Upper[f]}; largest bin {read.Bin[f - 1]:F3} -> {read.Bin[f]:F3} ({read.Bin[f] / read.Bin[f - 1]:F2}x); predicted {read.Time[f - 1]:F3} -> {read.Time[f]:F3} ms; at four bins {read.AtFour[f - 1]:F3} -> {read.AtFour[f]:F3} ms{(spot ? $"; spot (x 80 ± 0.15) in view {views[f].X.HighValue >= 79.85}" : string.Empty)}"
+                )
+            );
+        }
+
+        // The largest jump of the bin between two frames of the pan, a change of the drawing or not.
+        var (jump, jumpAt) = (0.0, -1);
+        for (var f = Warmup + 1; f < views.Length; f++)
+        {
+            var ratio = read.Bin[f - 1] > 0 ? read.Bin[f] / read.Bin[f - 1] : 0;
+            (jump, jumpAt) = ratio > jump ? (ratio, f) : (jump, jumpAt);
+        }
+
+        Console.WriteLine(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"edge pan: changes {changes} over {views.Length - Warmup} frames; the largest jump of the bin {jump:F2}x at frame {jumpAt} (right edge {views[Math.Max(jumpAt, 0)].X.HighValue:F3}, bin {read.Bin[Math.Max(jumpAt - 1, 0)]:F3} -> {read.Bin[Math.Max(jumpAt, 0)]:F3})"
+            )
+        );
+
+        // The level script (step 0): every frame where the bin changed by 1.5 times or more, a change of the tile level, and
+        // the sway around the first of them, so that the view crosses that level's edge.
+        var zoom = step == 0;
+        if (zoom)
+        {
+            around = -1;
+            for (var f = Warmup + 1; f < views.Length; f++)
+            {
+                var ratio = read.Bin[f - 1] > 0 ? read.Bin[f] / read.Bin[f - 1] : 0;
+                if (ratio is >= 1.5 or (> 0 and <= 1 / 1.5))
+                {
+                    around = around < 0 && ratio > 1 ? f : around;
+                    Console.WriteLine(
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"level change at frame {f}: side {views[f - 1].X.HighValue - views[f - 1].X.LowValue:F3} -> {views[f].X.HighValue - views[f].X.LowValue:F3}; count {read.Upper[f - 1]} -> {read.Upper[f]}; largest bin {read.Bin[f - 1]:F3} -> {read.Bin[f]:F3} ({ratio:F2}x); predicted {read.Time[f - 1]:F3} -> {read.Time[f]:F3} ms; at four bins {read.AtFour[f - 1]:F3} -> {read.AtFour[f]:F3} ms; density {read.Dense[f - 1]} -> {read.Dense[f]}"
+                        )
+                    );
+                }
+            }
+        }
+
+        around = around < 0 ? jumpAt : around;
+        if (around < 0 || part is null)
+        {
+            return;
+        }
+
+        var panel = new PanelId(0, 0);
+        var center = (views[around].X.LowValue + views[around].X.HighValue) / 2;
+        var half = (views[around].X.HighValue - views[around].X.LowValue) / 2;
+        const int Frames = 300;
+        var (flips, densities, rows) = (
+            0,
+            0,
+            new List<string>(Frames + 1) { "frame,right_edge,density,upper_count,largest_bin,predicted_ms,predicted_four_ms" }
+        );
+        var last = part.DrewDensity;
+        for (var k = 0; k < Frames; k++)
+        {
+            var start = Stopwatch.GetTimestamp();
+            var cx = center + (3 * step * Math.Sin(2 * Math.PI * k / 20));
+            var side = zoom ? half * Math.Pow(16, 3.0 / 150 * Math.Sin(2 * Math.PI * k / 20)) : half;
+            var swayed = zoom
+                ? new PanelView2D(ViewRange.FromValues(center - side, center + side), ViewRange.FromValues(center - side, center + side))
+                : new PanelView2D(ViewRange.FromValues(cx - half, cx + half), views[around].Y);
+            engine.Views.SetView(panel, swayed);
+            engine.RenderFrame();
+            var choice = part.Switch;
+            var dense = part.DrewDensity;
+            (flips, densities, last) = (flips + (dense != last ? 1 : 0), densities + (dense ? 1 : 0), dense);
+            rows.Add(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{k},{(zoom ? 2 * side : cx + half):F4},{(dense ? 1 : 0)},{choice.LastCount},{choice.LastLargestBin:F3},{choice.LastTime:F3},{choice.LastTimeAtFourBins:F3}"
+                )
+            );
+            var left = TimeSpan.FromMilliseconds(1000.0 / 60) - Stopwatch.GetElapsedTime(start);
+            if (left > TimeSpan.Zero)
+            {
+                Thread.Sleep(left);
+            }
+        }
+
+        if (csv is not null)
+        {
+            File.WriteAllLines(csv + ".sway.csv", rows);
+        }
+
+        Console.WriteLine(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"{(zoom ? "level" : "edge")} sway around frame {around} ({(zoom ? $"side {2 * half:F3} × 16^±0.02" : $"right edge {views[around].X.HighValue:F3} ± {3 * step:F3}")}, 20 frames a sway): changes {flips} over {Frames} frames, density frames {densities}"
+            )
+        );
     }
 
     // Whether every part of the plot's layers on the index path, in every panel, has a full snapshot with its density tiles.
@@ -620,6 +822,9 @@ internal static partial class PointsScene
     {
         public bool Skips { get; set; }
 
+        // Issue #697: the hardware's backend, whose count of outermost frames numbers the GPU times.
+        public D3D11Backend Inner => inner;
+
         public int Runs { get; private set; }
 
         public long Points { get; private set; }
@@ -662,15 +867,23 @@ internal static partial class PointsScene
             return new FrameScope(this, _open.Count);
         }
 
+        // Issue #697: the time of the hardware's drawing of the last frame (the sending of its pages and its draw calls), and
+        // of the closing of its outermost frame (the timer's queries and the Flush), in Stopwatch ticks.
+        public long DrawTicks { get; private set; }
+
+        public long EndTicks { get; private set; }
+
         public void Draw(IRenderTarget target, RenderList list)
         {
             var bytes = GC.GetAllocatedBytesForCurrentThread();
             Count(list);
+            var start = Stopwatch.GetTimestamp();
             if (!Skips)
             {
                 inner.Draw(target, list);
             }
 
+            DrawTicks = Stopwatch.GetTimestamp() - start;
             DrawBytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
         }
 
@@ -695,7 +908,9 @@ internal static partial class PointsScene
         {
             if (token > 0 && token == _open.Count)
             {
+                var start = Stopwatch.GetTimestamp();
                 _open.Pop().Dispose();
+                EndTicks = _open.Count == 0 ? Stopwatch.GetTimestamp() - start : EndTicks;
             }
         }
 
