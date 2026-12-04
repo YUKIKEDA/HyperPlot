@@ -21,6 +21,9 @@ public sealed class PointBudgetTests : IDisposable
 {
     private const long Page = (long)PointPages.PagePoints * PointPages.PointBytes;
 
+    // A watchdog over a render that waits, far above the seconds one takes: a render that reaches it fails its test.
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(60);
+
     private readonly PlotWorkerPool _pool = new(3);
     private readonly List<IDisposable> _columns = [];
     private DataTable? _table;
@@ -241,12 +244,15 @@ public sealed class PointBudgetTests : IDisposable
     ///
     /// Steps:
     /// - Render headless. Render again with P drawn as a density, so that the raw layers need 3 pages (Q's); the tiles' slots
-    ///   are none (a budget under 64 faces makes no texture array). Render the same spec 30 more times.
+    ///   are none (a budget under 64 faces makes no texture array). Render the same spec 30 more times. Each render on
+    ///   another thread, for 60 s at most.
     ///
     /// Expected:
     /// - First: S and L draw densities. Then S goes back (3 + 3 = 6 pages under 9.6) and L stays a density (6 + 4 = 10 pages
     ///   is not under 9.6, though it is within the budget); the sum left is 6 pages. In 30 more renders of the same spec,
-    ///   no frame changes either drawing.
+    ///   no frame changes either drawing. No render ends at the cap on its rounds (design §5.5.2 "ヘッドレス"): with the
+    ///   bytes' condition of the way back taken out, the second render swings S between raw points and a density each
+    ///   round, ends at the cap, and fails here instead of waiting without end (Issue #688).
     /// </remarks>
     [Fact]
     public void Back_FewestBytesFirst_WhileUnderEightTenths()
@@ -254,24 +260,27 @@ public sealed class PointBudgetTests : IDisposable
         var table = Table(7, 3, 3, 4);
         var backend = new NullBackend { Images = new ResidencyCache(12 * Page) };
         using var renderer = new HeadlessRenderer(backend, 640, 360, _pool);
-        renderer.Render(Spec(table, Points(0), Points(1), Auto(2), Auto(3)));
+        Waited(() => renderer.Render(Spec(table, Points(0), Points(1), Auto(2), Auto(3))));
+        Assert.False(renderer.Capped, $"the first render ended at the cap of {renderer.Rounds} rounds");
         Assert.Equal((true, true), (Layer(renderer, 2).DrewDensity, Layer(renderer, 3).DrewDensity));
 
-        renderer.Render(Spec(table, Points(0) with { Draw = PointDraw.Density }, Points(1), Auto(2), Auto(3)));
+        Waited(() => renderer.Render(Spec(table, Points(0) with { Draw = PointDraw.Density }, Points(1), Auto(2), Auto(3))));
+        Assert.False(renderer.Capped, $"the second render ended at the cap of {renderer.Rounds} rounds");
         Assert.Equal(0, backend.Images.TileBytesLastFrame);
         Assert.Equal((false, true), (Layer(renderer, 2).DrewDensity, Layer(renderer, 3).DrewDensity));
         Assert.Equal(6 * Page, renderer.Plan!.Budget.LastSum);
 
         // The same view for 30 more renders, each a frame or more: the drawings do not swing between frames.
-        var changes = 0;
+        var (changes, capped) = (0, 0);
         for (var round = 0; round < 30; round++)
         {
             backend.Images.Sent();
-            renderer.Render(Spec(table, Points(0) with { Draw = PointDraw.Density }, Points(1), Auto(2), Auto(3)));
+            Waited(() => renderer.Render(Spec(table, Points(0) with { Draw = PointDraw.Density }, Points(1), Auto(2), Auto(3))));
             changes += Layer(renderer, 2).DrewDensity || !Layer(renderer, 3).DrewDensity ? 1 : 0;
+            capped += renderer.Capped ? 1 : 0;
         }
 
-        Assert.Equal(0, changes);
+        Assert.Equal((0, 0), (changes, capped));
     }
 
     /// <summary>
@@ -858,6 +867,166 @@ public sealed class PointBudgetTests : IDisposable
         renderer.GpuTimeScale = 2;
         renderer.Render(Figure.HConcat(still, Spec(table, Points(2))));
         Assert.True(plans[0].Recordings > recordings);
+    }
+
+    /// <summary>
+    /// A render that waits returns at the cap on its rounds, as the safety valve does, with no exception (design §5.5.2
+    /// "ヘッドレス", Issue #688's decision of 2026-11-29): its image is the last round's, it marks that it ended at the cap,
+    /// it reads the share of the Points layers its last choice found, and the next render sends the pages left.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 24 pages. A Points layer of 32 pages: the share is 0.75, so its pages hold half their points, 16 pages'
+    ///   worth, more than the reads hold at once (10 pages' worth). A round sends what the round before read, and the reads'
+    ///   room is free again only once it is sent, so a render that waits asks for 20 pages, sends them, asks for 12, and
+    ///   sends them: 4 rounds.
+    /// - A renderer with no cap set, and one whose cap a test sets to 2 rounds, each on a backend of its own.
+    ///
+    /// Steps:
+    /// - Render with each, on another thread, for 60 s at most. Render again with the renderer of the cap of 2, its cap no
+    ///   longer set.
+    ///
+    /// Expected:
+    /// - With no cap set: 4 rounds, not at the cap, a share of 0.5, the 32 pages sent, and every run on a page on the GPU.
+    /// - At the cap of 2: 2 rounds, at the cap; the share of 0.5 as the render that did not stop; the 20 pages of the first
+    ///   round's reads sent, and the last list's runs of the 12 others on no page.
+    /// - The next render: not at the cap; it sends the 12 pages left (32 in all, none twice), and every run is on a page on
+    ///   the GPU.
+    /// </remarks>
+    [Fact]
+    public void WaitingRender_AtTheCap_ReturnsAndTheNextGoesOn()
+    {
+        var table = Table(32);
+        var spec = Spec(table, Points(0));
+        var whole = new NullBackend { Images = new ResidencyCache(24 * Page) };
+        using (var uncapped = new HeadlessRenderer(whole, 640, 360, _pool))
+        {
+            Waited(() => uncapped.Render(spec));
+            Assert.Equal((4, false, 0.5, 32), (uncapped.Rounds, uncapped.Capped, uncapped.PointFraction, whole.PagesSent));
+            Assert.All(
+                whole.LastList!.ResidentRuns.ToArray(),
+                run => Assert.True(run.Slot >= 0, "every run of the render with no cap set is on a page on the GPU")
+            );
+        }
+
+        var backend = new NullBackend { Images = new ResidencyCache(24 * Page) };
+        using var renderer = new HeadlessRenderer(backend, 640, 360, _pool) { MaxRounds = 2 };
+        Waited(() => renderer.Render(spec));
+        Assert.Equal((2, true, 0.5, 20), (renderer.Rounds, renderer.Capped, renderer.PointFraction, backend.PagesSent));
+        Assert.Equal(12, backend.LastList!.ResidentRuns.ToArray().Count(run => run.Slot < 0));
+
+        renderer.MaxRounds = null;
+        Waited(() => renderer.Render(spec));
+        Assert.False(renderer.Capped, "the next render did not end at the cap");
+        Assert.Equal((0.5, 32), (renderer.PointFraction, backend.PagesSent));
+        Assert.All(
+            backend.LastList!.ResidentRuns.ToArray(),
+            run => Assert.True(run.Slot >= 0, "every run of the next render is on a page on the GPU")
+        );
+    }
+
+    /// <summary>
+    /// The cap on a figure's rounds counts the Auto layers of all its plots, and a figure's render that waits returns at it
+    /// as a plot's does (design §5.5.2 "ヘッドレス"): the plots share the cache's reads.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 24 pages. A figure of two plots side by side on 1,280 × 360, each a Points layer of 16 pages (32 in
+    ///   all): the share is 0.75, so the pages hold half their points, and a render that waits draws 4 rounds.
+    /// - A renderer whose cap a test sets to 2 rounds.
+    ///
+    /// Steps:
+    /// - Render the figure on another thread, for 60 s at most. Render it again with the cap no longer set.
+    ///
+    /// Expected:
+    /// - 2 rounds, at the cap; the share of 0.5; the 20 pages of the first round's reads sent, and the two plots' runs of
+    ///   the 12 others on no page.
+    /// - The next render: not at the cap; 32 pages sent in all, and every run of both plots on a page on the GPU.
+    /// </remarks>
+    [Fact]
+    public void WaitingRender_FiguresRoundsAtTheCap_ReturnsAndTheNextGoesOn()
+    {
+        var table = Table(16, 16);
+        var figure = Figure.HConcat(Spec(table, Points(0)), Spec(table, Points(1)));
+        var backend = new NullBackend { Images = new ResidencyCache(24 * Page) };
+        using var renderer = new HeadlessRenderer(backend, 1280, 360, _pool) { MaxRounds = 2 };
+        int Unsent() => renderer.Figure!.Plans.Sum(plan => plan.List.ResidentRuns.ToArray().Count(run => run.Slot < 0));
+        Waited(() => renderer.Render(figure));
+        Assert.Equal((2, true, 0.5, 20), (renderer.Rounds, renderer.Capped, renderer.PointFraction, backend.PagesSent));
+        Assert.Equal(12, Unsent());
+
+        renderer.MaxRounds = null;
+        Waited(() => renderer.Render(figure));
+        Assert.False(renderer.Capped, "the next render did not end at the cap");
+        Assert.Equal((0.5, 32, 0), (renderer.PointFraction, backend.PagesSent, Unsent()));
+    }
+
+    /// <summary>
+    /// The cap the budget and the Auto layers set (design §5.5.2 "ヘッドレス"), 8 × ⌈budget ÷ 7,864,320 B⌉ + the Auto
+    /// layers + 2, is above the rounds of a render that fills the whole budget, which ends without it.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 40 pages (31,457,280 B, 4 times the reads' bytes). A Points layer of 40 pages: the share is 1, so the
+    ///   render sends the whole budget, 10 pages every second round (a round sends what the round before read, and the
+    ///   reads' room is free again only once it is sent).
+    /// - The same budget with a plot of three Auto layers and a Points layer, and a figure of that plot and one of a Points
+    ///   layer and an Auto layer. The default budget with one Auto layer.
+    ///
+    /// Steps:
+    /// - Read the caps. Render the Points layer on another thread, for 60 s at most.
+    ///
+    /// Expected:
+    /// - The caps: 34 for the Points layer (8 × 4 + 2); 37 for the plot of three Auto layers; 38 for the figure, its two
+    ///   plots' four Auto layers; 283 at the default budget (8 × ⌈268,435,456 ÷ 7,864,320⌉ = 8 × 35, + 1 + 2).
+    /// - The render draws 8 rounds (four that ask for 10 pages each, and four that send them), under the cap, and ends not
+    ///   at it: the 40 pages sent, and every run on a page on the GPU.
+    /// </remarks>
+    [Fact]
+    public void WaitingRender_FillingTheBudget_StaysUnderTheCap()
+    {
+        var table = Table(40, 1, 1, 1);
+        var backend = new NullBackend { Images = new ResidencyCache(40 * Page) };
+        using var renderer = new HeadlessRenderer(backend, 640, 360, _pool);
+        var spec = Spec(table, Points(0));
+        var three = Spec(table, Auto(1), Points(3), Auto(2), Auto(3));
+        Assert.Equal(34, renderer.RoundCap(spec));
+        Assert.Equal(37, renderer.RoundCap(three));
+        Assert.Equal(38, renderer.RoundCap(Figure.HConcat(three, Spec(table, Points(1), Auto(2)))));
+        using (var standard = new HeadlessRenderer(new NullBackend(), 640, 360, _pool))
+        {
+            Assert.Equal(283, standard.RoundCap(Spec(table, Auto(1))));
+        }
+
+        Waited(() => renderer.Render(spec));
+        Assert.Equal((8, false, 1.0, 40), (renderer.Rounds, renderer.Capped, renderer.PointFraction, backend.PagesSent));
+        Assert.All(backend.LastList!.ResidentRuns.ToArray(), run => Assert.True(run.Slot >= 0, "every run is on a page on the GPU"));
+    }
+
+    /// <summary>Renders on another thread and fails past <see cref="Deadline"/>: a render that waits without end fails the test instead of holding the run.</summary>
+    private static void Waited(Action render)
+    {
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                render();
+            }
+            catch (Exception e)
+            {
+                error = e;
+            }
+        })
+        {
+            IsBackground = true,
+        };
+        thread.Start();
+        Assert.True(thread.Join(Deadline), $"The render that waits did not return in {Deadline.TotalSeconds} s.");
+        if (error is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+        }
     }
 
     /// <summary>Returns the markers' diameter, in pixels, that makes a count and a largest bin predict a time.</summary>
