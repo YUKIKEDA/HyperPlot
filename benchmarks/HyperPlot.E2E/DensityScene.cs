@@ -340,15 +340,18 @@ internal static class DensityScene
 
         // The wall clock of the frames, to match the GPU clock log of nvidia-smi to them.
         var from = DateTime.Now;
+        var report = new ProbeReport(total);
         var began = Stopwatch.GetTimestamp();
         for (var f = 0; f < total; f++)
         {
+            ProbeReport.Before(f);
             var bytes = GC.GetAllocatedBytesForCurrentThread();
             var start = Stopwatch.GetTimestamp();
             engine.Views.SetView(panel, views[f]);
             engine.RenderFrame();
             cpu[f] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             allocated[f] = GC.GetAllocatedBytesForCurrentThread() - bytes;
+            report.After(f, allocated[f]);
 
             // A time arrives some frames after its frame (design §5.2); each goes to the frame it timed.
             if (backend.LastFrameTime is { } time && time.Frame >= rendered && time.Frame < rendered + total)
@@ -371,6 +374,7 @@ internal static class DensityScene
         }
 
         var seconds = Stopwatch.GetElapsedTime(began).TotalSeconds;
+        report.Print(mode);
         var to = DateTime.Now;
         var kept = cpu[Warmup..];
         var gpuKept = gpu[Warmup..].Where(g => !double.IsNaN(g)).ToArray();

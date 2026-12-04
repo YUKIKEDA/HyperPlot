@@ -349,7 +349,7 @@ public sealed class ResidencyCache
         offset = _stagingFaces * FaceTexels;
         if (offset + FaceTexels > _staging.Length)
         {
-            Array.Resize(ref _staging, _staging.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _staging, _staging.Length * 2); global::HyperPlot.AllocProbe.Site("ResidencyCache:352 _staging", probeBytes, _staging.Length); }
         }
 
         return slot;
@@ -359,7 +359,7 @@ public sealed class ResidencyCache
     private void Staged(Format format, int slot, int offset)
     {
         _stagingFaces++;
-        _uploads.Add(new Upload(format, slot, offset));
+        var probeUp = global::HyperPlot.AllocProbe.Now(); _uploads.Add(new Upload(format, slot, offset)); global::HyperPlot.AllocProbe.Site("ResidencyCache _uploads List", probeUp, _uploads.Capacity);
     }
 
     /// <summary>What a slot holds (design §5.2): the mipmap, its level, the tile, the stamp of the tile's rows, and the origin.</summary>
@@ -415,10 +415,10 @@ public sealed class ResidencyCache
             if (count + PageSlots <= capacity)
             {
                 Pages++;
-                Array.Resize(ref _keys, Pages * PageSlots);
-                Array.Resize(ref _densityKeys, Pages * PageSlots);
+                { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _keys, Pages * PageSlots); global::HyperPlot.AllocProbe.Site("ResidencyCache:418 _keys", probeBytes, _keys.Length); }
+                { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _densityKeys, Pages * PageSlots); global::HyperPlot.AllocProbe.Site("ResidencyCache:419 _densityKeys", probeBytes, _densityKeys.Length); }
                 var used = LastUsed;
-                Array.Resize(ref used, Pages * PageSlots);
+                { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref used, Pages * PageSlots); global::HyperPlot.AllocProbe.Site("ResidencyCache:421 used", probeBytes, used.Length); }
                 LastUsed = used;
                 return count;
             }
@@ -443,14 +443,14 @@ public sealed class ResidencyCache
         public void Assign(int slot, in TileKey key, long frame)
         {
             _keys[slot] = key;
-            Slots[key] = slot;
+            var probeSl = global::HyperPlot.AllocProbe.Now(); Slots[key] = slot; global::HyperPlot.AllocProbe.Site("ResidencyCache Pool.Slots Dictionary", probeSl, Slots.EnsureCapacity(0));
             LastUsed[slot] = frame;
         }
 
         public void Assign(int slot, in DensityKey key, long frame)
         {
             _densityKeys[slot] = key;
-            DensitySlots[key] = slot;
+            var probeDs = global::HyperPlot.AllocProbe.Now(); DensitySlots[key] = slot; global::HyperPlot.AllocProbe.Site("ResidencyCache Pool.DensitySlots Dictionary", probeDs, DensitySlots.EnsureCapacity(0));
             LastUsed[slot] = frame;
         }
 

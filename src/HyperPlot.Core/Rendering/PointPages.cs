@@ -151,14 +151,14 @@ internal sealed class PointPages
         {
             slot = _keys.Length;
             var length = Math.Max(16, slot * 2);
-            Array.Resize(ref _keys, length);
-            Array.Resize(ref _lastUsed, length);
-            Array.Resize(ref _counts, length);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _keys, length); global::HyperPlot.AllocProbe.Site("PointPages:154 _keys", probeBytes, _keys.Length); }
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _lastUsed, length); global::HyperPlot.AllocProbe.Site("PointPages:155 _lastUsed", probeBytes, _lastUsed.Length); }
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _counts, length); global::HyperPlot.AllocProbe.Site("PointPages:156 _counts", probeBytes, _counts.Length); }
         }
 
         if (_staged + count > _staging.Length)
         {
-            Array.Resize(ref _staging, Math.Max(_staged + count, _staging.Length * 2));
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _staging, Math.Max(_staged + count, _staging.Length * 2)); global::HyperPlot.AllocProbe.Site("PointPages:161 _staging", probeBytes, _staging.Length); }
         }
 
         var ordered = _ordered.AsSpan(0, count);
@@ -178,7 +178,7 @@ internal sealed class PointPages
         _uploads.Add(new PointUpload(slot, _staged, count));
         _staged += count;
         (_keys[slot], _lastUsed[slot], _counts[slot]) = (key, frame, count);
-        _slots.Add(key, slot);
+        var probeSlots = global::HyperPlot.AllocProbe.Now(); _slots.Add(key, slot); global::HyperPlot.AllocProbe.Site("PointPages _slots Dictionary", probeSlots, _slots.EnsureCapacity(0));
         BytesInUse += bytes;
 
         // A slot let go of and taken again in one frame is not released after its new buffer is made.
@@ -229,7 +229,7 @@ internal sealed class PointPages
         _ = _slots.Remove(_keys[slot]!.Value);
         _keys[slot] = null;
         BytesInUse -= (long)_counts[slot] * PointBytes;
-        _dropped.Add(slot);
+        var probeDrop = global::HyperPlot.AllocProbe.Now(); _dropped.Add(slot); global::HyperPlot.AllocProbe.Site("PointPages _dropped List", probeDrop, _dropped.Capacity);
     }
 
     /// <summary>A page to send: its slot, where its points begin in the staging, and how many they are.</summary>

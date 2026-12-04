@@ -1046,7 +1046,7 @@ internal abstract class LayerPlan
     {
         if (buffer.Length < length)
         {
-            Array.Resize(ref buffer, Math.Max(length, buffer.Length * 2));
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref buffer, Math.Max(length, buffer.Length * 2)); global::HyperPlot.AllocProbe.Site("LayerPlans:1049 buffer", probeBytes, buffer.Length); }
         }
     }
 
@@ -1191,7 +1191,7 @@ internal abstract class LayerPlan
             if (at < 0)
             {
                 at = _runRanges.Length;
-                Array.Resize(ref _runRanges, at + 1);
+                { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _runRanges, at + 1); global::HyperPlot.AllocProbe.Site("LayerPlans:1194 _runRanges", probeBytes, _runRanges.Length); }
             }
 
             _runRanges[at] = new RunRange(column, version, found, min, max);
@@ -1252,7 +1252,7 @@ internal abstract class LayerPlan
         if (at < 0)
         {
             at = _runRanges.Length;
-            Array.Resize(ref _runRanges, at + 1);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _runRanges, at + 1); global::HyperPlot.AllocProbe.Site("LayerPlans:1255 _runRanges", probeBytes, _runRanges.Length); }
         }
 
         _runRanges[at] = range;
@@ -2239,7 +2239,7 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     {
         if (buffer.Length < length)
         {
-            Array.Resize(ref buffer, Math.Max(length, buffer.Length * 2));
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref buffer, Math.Max(length, buffer.Length * 2)); global::HyperPlot.AllocProbe.Site("LayerPlans:2242 buffer", probeBytes, buffer.Length); }
         }
     }
 

@@ -301,9 +301,9 @@ internal sealed class FigurePlan : IDisposable
         if (_batches.Length < total + batches.Length)
         {
             var length = Math.Max(total + batches.Length, _batches.Length * 2);
-            Array.Resize(ref _batches, length);
-            Array.Resize(ref _origins, length);
-            Array.Resize(ref _boundaries, length);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _batches, length); global::HyperPlot.AllocProbe.Site("FigurePlan:304 _batches", probeBytes, _batches.Length); }
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _origins, length); global::HyperPlot.AllocProbe.Site("FigurePlan:305 _origins", probeBytes, _origins.Length); }
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _boundaries, length); global::HyperPlot.AllocProbe.Site("FigurePlan:306 _boundaries", probeBytes, _boundaries.Length); }
         }
 
         batches.CopyTo(_batches, total);

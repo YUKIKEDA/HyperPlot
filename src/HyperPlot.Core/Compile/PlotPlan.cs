@@ -236,10 +236,10 @@ internal sealed partial class PlotPlan : IDisposable
         Compile(spec);
         if (Prepare())
         {
-            _pool.ExtractTogether(_allBatches, _allOrigins, _allBoundaries, _allBatches.Length, rethrow: Waits);
+            global::HyperPlot.AllocProbe.Enter(6); _pool.ExtractTogether(_allBatches, _allOrigins, _allBoundaries, _allBatches.Length, rethrow: Waits); global::HyperPlot.AllocProbe.Exit();
         }
 
-        Finish();
+        global::HyperPlot.AllocProbe.Enter(17); Finish(); global::HyperPlot.AllocProbe.Exit();
         return _list;
     }
 
@@ -664,7 +664,7 @@ internal sealed partial class PlotPlan : IDisposable
             return false;
         }
 
-        PollIndexes();
+        global::HyperPlot.AllocProbe.Enter(2); PollIndexes(); global::HyperPlot.AllocProbe.Exit();
         ViewsDropped = false;
         MappingChanged = scales || _views.Length != _panels.Length;
         if (MappingChanged && AnyView())
@@ -680,6 +680,7 @@ internal sealed partial class PlotPlan : IDisposable
         _viewChanged = false;
         if (learn)
         {
+            global::HyperPlot.AllocProbe.Enter(3);
             Learnings++;
             _indexes.Incomplete = false;
 
@@ -755,6 +756,8 @@ internal sealed partial class PlotPlan : IDisposable
                             : first.LearnedY2;
                 }
             }
+
+            global::HyperPlot.AllocProbe.Exit();
         }
 
         if (extract || looks)
@@ -786,6 +789,7 @@ internal sealed partial class PlotPlan : IDisposable
                 );
             }
 
+            global::HyperPlot.AllocProbe.Enter(4);
             _guides.Layout(
                 spec,
                 _xTransform,
@@ -799,6 +803,7 @@ internal sealed partial class PlotPlan : IDisposable
                 _facet?.Arrangement,
                 _learned
             );
+            global::HyperPlot.AllocProbe.Exit();
 
             // The full view: what the plot draws with no view (row I1a). An axis with a view keeps the last one it drew, which
             // a learning since may have moved.
@@ -917,7 +922,7 @@ internal sealed partial class PlotPlan : IDisposable
 
             if (!Waits)
             {
-                ReadSeries();
+                global::HyperPlot.AllocProbe.Enter(7); ReadSeries(); global::HyperPlot.AllocProbe.Exit();
             }
         }
 
@@ -2628,7 +2633,7 @@ internal sealed partial class PlotPlan : IDisposable
             RecordPanel(spec, p, _panels[p], _guides.PanelAt(p), flipped);
         }
 
-        _guides.RecordOver(_list, spec);
+        global::HyperPlot.AllocProbe.Enter(16); _guides.RecordOver(_list, spec); global::HyperPlot.AllocProbe.Exit();
     }
 
     /// <summary>Records a panel's layers inside its clip, mapped by its axes (row G6b).</summary>

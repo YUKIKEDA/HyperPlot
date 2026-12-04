@@ -181,7 +181,7 @@ internal sealed class ImagePlan : LayerPlan
 
         if (_tiles.Length < count)
         {
-            Array.Resize(ref _tiles, Math.Max(count, _tiles.Length * 2));
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _tiles, Math.Max(count, _tiles.Length * 2)); global::HyperPlot.AllocProbe.Site("ImagePlan:184 _tiles", probeBytes, _tiles.Length); }
         }
 
         // Nearest the middle of the visible part first, so that the budget of a frame goes where the eye is.

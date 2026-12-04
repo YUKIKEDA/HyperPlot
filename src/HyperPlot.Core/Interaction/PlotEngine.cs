@@ -328,6 +328,7 @@ public sealed partial class PlotEngine : IDisposable
             DrawPlot();
         }
 
+        global::HyperPlot.AllocProbe.Enter(20);
         _overlay.Clear();
         DrawSelections(_overlay);
         DrawMeasurement(_overlay);
@@ -346,6 +347,7 @@ public sealed partial class PlotEngine : IDisposable
         }
 
         _renderer.DrawOver(_overlay);
+        global::HyperPlot.AllocProbe.Exit();
     }
 
     /// <summary>Reads the last frame as RGBA, top row first, alpha not premultiplied (design §7.5).</summary>

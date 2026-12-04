@@ -127,9 +127,11 @@ public sealed class HeadlessRenderer : IDisposable
         try
         {
             var list = _plan.Render(plot);
+            global::HyperPlot.AllocProbe.Enter(18);
             using var frame = _backend.BeginFrame();
             _target.Clear(plot.Theme.Background);
-            _backend.Draw(_target, list);
+            global::HyperPlot.AllocProbe.Exit();
+            global::HyperPlot.AllocProbe.Enter(19); _backend.Draw(_target, list); global::HyperPlot.AllocProbe.Exit();
             if (overlay is { Commands.Length: > 0 })
             {
                 _backend.Draw(_target, overlay);

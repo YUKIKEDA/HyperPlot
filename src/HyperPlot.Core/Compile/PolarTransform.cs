@@ -300,7 +300,7 @@ internal readonly struct PolarTransform
     {
         if (count == output.Length)
         {
-            Array.Resize(ref output, output.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref output, output.Length * 2); global::HyperPlot.AllocProbe.Site("PolarTransform:303 output", probeBytes, output.Length); }
         }
 
         output[count++] = point;

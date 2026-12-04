@@ -709,7 +709,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         var found = snapshot.GetCells(rect, level, _cells);
         if (found > _cells.Length)
         {
-            _cells = new SpatialCell[Math.Max(found, _cells.Length * 2)];
+            var probeCells = global::HyperPlot.AllocProbe.Now(); _cells = new SpatialCell[Math.Max(found, _cells.Length * 2)]; global::HyperPlot.AllocProbe.Site("IndexedPointPlan _cells", probeCells, _cells.Length);
             found = snapshot.GetCells(rect, level, _cells);
         }
 
@@ -748,7 +748,7 @@ internal sealed class IndexedPointPlan : LayerPlan
     {
         if (_pieceCount == _pieces.Length)
         {
-            Array.Resize(ref _pieces, _pieces.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _pieces, _pieces.Length * 2); global::HyperPlot.AllocProbe.Site("IndexedPointPlan:751 _pieces", probeBytes, _pieces.Length); }
         }
 
         _pieces[_pieceCount++] = piece;
@@ -773,7 +773,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         var color = point.Color ?? SeriesColor;
         if (point.DensityMap is null && (_ramp is null || _rampColor != color))
         {
-            (_ramp, _rampColor) = (DensityMath.Ramp(color), color);
+            var probeRamp = global::HyperPlot.AllocProbe.Now(); (_ramp, _rampColor) = (DensityMath.Ramp(color), color); global::HyperPlot.AllocProbe.Site("IndexedPointPlan _ramp ColorMap", probeRamp, 1);
         }
 
         var map = point.DensityMap ?? _ramp!;
@@ -812,11 +812,11 @@ internal sealed class IndexedPointPlan : LayerPlan
                     continue;
                 }
 
-                slot = context.Images.RequestDensity(snapshot, piece.TileLevel, piece.TileCode, tile);
+                global::HyperPlot.AllocProbe.Enter(15); slot = context.Images.RequestDensity(snapshot, piece.TileLevel, piece.TileCode, tile); global::HyperPlot.AllocProbe.Exit();
             }
             else
             {
-                slot = context.Images.RequestCoarseDensity(snapshot);
+                global::HyperPlot.AllocProbe.Enter(15); slot = context.Images.RequestCoarseDensity(snapshot); global::HyperPlot.AllocProbe.Exit();
             }
 
             if (slot < 0)
