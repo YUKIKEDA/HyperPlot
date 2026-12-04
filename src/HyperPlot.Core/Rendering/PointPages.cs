@@ -38,7 +38,7 @@ internal sealed class PointPages
     /// not in the page cache still sends five whole pages a frame, and as many bytes of thinned pages. One set a cache, shared
     /// by every plot and layer that draws with it, whatever their pools.
     /// </summary>
-    internal const int ReadPages = 10;
+    internal static readonly int ReadPages = SpikeEnv("HP709_READPAGES", 10);
 
     /// <summary>
     /// The points a read's destination is counted in (design §5.5.2 "送り先"): those of a page at the least step, 1/512 of a
@@ -50,7 +50,7 @@ internal sealed class PointPages
     /// The reads a cache keeps (design §5.5.2 "読みの記録"): enough for <see cref="ReadPages"/> pages' worth of pages at the
     /// least step, 5,120.
     /// </summary>
-    internal const int Reads = ReadPages * (PagePoints / ReadUnit);
+    internal static readonly int Reads = ReadPages * (PagePoints / ReadUnit);
 
     /// <summary>
     /// The whole pages a read sorts from (design §5.5.2 "並べ替えの元"): one for each read being read, shared, so that at most
@@ -59,7 +59,32 @@ internal sealed class PointPages
     internal const int Sources = 10;
 
     /// <summary>The points of the staging: the pages to read into, then the pages' worth to send from.</summary>
-    internal const int StagingPoints = (Sources + ReadPages) * PagePoints;
+    internal static readonly int StagingPoints = (Sources + ReadPages) * PagePoints;
+
+    // Spike #709 (measurement only): the frames a read lives past the product's, and the log of the reads let go of.
+    internal static readonly int SpikeLife = SpikeEnv("HP709_LIFE", 0);
+
+    internal static int SpikeEnv(string name, int fallback) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), out var value) ? value : fallback;
+
+    /// <summary>Spike #709: one event. Type 0 let go at a frame's start, 1 let go for a Shrink's room, 2 withdrawn for room, 3 sent, 4 withdrawn unasked, 5 asked for and not refreshed (full), 6 asked for and not refreshed (slot does not rebuild).</summary>
+    internal readonly record struct SpikeEvent(int Type, int Kind, int Other, long Frame, long AskedFrame, long Wanted, long LastRequested, long Refused, long AskedTicks, long TakenTicks, long EndTicks, long AtTicks, int Count, int Reason, int State);
+
+    internal readonly List<SpikeEvent> SpikeEvents = new(1 << 16);
+    internal readonly List<(long Frame, long Ticks)> SpikeFrames = new(1 << 12);
+    private readonly Dictionary<Key, long> _spikeRequested = new(1 << 16);
+    internal bool SpikeOn { get; set; }
+
+    private void SpikeLog(int type, ReadSlot read, int kind, int other, int reason)
+    {
+        if (!SpikeOn)
+        {
+            return;
+        }
+
+        var requested = _spikeRequested.TryGetValue(read.Key, out var at) ? at : -1;
+        SpikeEvents.Add(new SpikeEvent(type, kind, other, _owner.Frame, read.AskedFrame, read.Wanted, requested, read.Refused, read.AskedTicks, read.TakenTicks, read.EndTicks, TimeProvider.System.GetTimestamp(), read.Count, reason, Volatile.Read(ref read.State)));
+    }
 
     /// <summary>
     /// The step through a block's points in the copy's order: point k of the block on the GPU is point k × 104,729 modulo
@@ -370,6 +395,11 @@ internal sealed class PointPages
         ArgumentOutOfRangeException.ThrowIfGreaterThan(step, LeastStep(_owner.StepsPerHalving));
         var key = new Key(snapshot, page, block);
         var frame = _owner.Frame;
+        if (SpikeOn)
+        {
+            _spikeRequested[key] = frame;
+        }
+
         if (_slots.TryGetValue(key, out var slot))
         {
             if (_lastUsed[slot] != frame)
@@ -384,6 +414,10 @@ internal sealed class PointPages
                 Rebuild(key, slot, step, frame);
                 WaitingThisFrame += Rebuilds(slot) ? 1 : 0;
             }
+            else if (SpikeOn && _readOf is not null && _readOf.TryGetValue(key, out var held) && _reads[held].Held && _reads[held].Wanted != frame)
+            {
+                SpikeLog(6, _reads[held], (int)_reads[held].Kind, 0, 0);
+            }
 
             return slot;
         }
@@ -393,6 +427,11 @@ internal sealed class PointPages
         MissedThisFrame++;
         if (_owner.IsFull((long)KeptOfPage(PointsOf(snapshot, page), block, step, _owner.StepsPerHalving) * PointBytes))
         {
+            if (SpikeOn && _readOf is not null && _readOf.TryGetValue(key, out var held) && _reads[held].Held && _reads[held].Wanted != frame)
+            {
+                SpikeLog(5, _reads[held], (int)_reads[held].Kind, 0, 0);
+            }
+
             return -1;
         }
 
@@ -543,7 +582,12 @@ internal sealed class PointPages
     internal void BeginFrame()
     {
         var began = TimeProvider.System.GetTimestamp();
-        var last = _owner.Frame - 1;
+        var last = _owner.Frame - 1 - SpikeLife;
+        if (SpikeOn)
+        {
+            SpikeFrames.Add((_owner.Frame, began));
+        }
+
         (MissedThisFrame, ScheduledThisFrame, UsedThisFrame, SearchesThisFrame, WaitingThisFrame) = (0, 0, 0, 0, 0);
         Array.Fill(_roomless, int.MaxValue);
         foreach (var read in Live)
@@ -551,6 +595,7 @@ internal sealed class PointPages
             var state = Volatile.Read(ref read.State);
             if (state == Asked && read.Wanted < last)
             {
+                SpikeLog(4, read, (int)read.Kind, 0, 0);
                 WithdrawnUnasked += Withdraw(read) ? 1 : 0;
             }
             else if (state == Free && read.Held)
@@ -564,6 +609,7 @@ internal sealed class PointPages
                 && (read.Wanted < last || read.Failure is not null || read.Lost || read.Generation != read.AskedGeneration)
             )
             {
+                SpikeLog(0, read, (int)read.Kind, 0, read.Failure is not null ? 2 : read.Lost || read.Generation != read.AskedGeneration ? 3 : 1);
                 LetGoUnsent++;
                 Release(read);
             }
@@ -613,6 +659,7 @@ internal sealed class PointPages
             {
                 if (_reads[r].Scheduled)
                 {
+                    SpikeLog(3, _reads[r], (int)_reads[r].Kind, 0, 0);
                     Release(_reads[r]);
                 }
             }
@@ -893,6 +940,7 @@ internal sealed class PointPages
         (free.Key, free.Pool, free.Points, free.Wanted) = (key, pool, points, frame);
         (free.Step, free.Count, free.Kind) = (step, count, kind);
         (free.AskedGeneration, free.Failure, free.Lost) = (free.Generation, null, false);
+        (free.AskedFrame, free.AskedTicks, free.TakenTicks, free.EndTicks) = (frame, TimeProvider.System.GetTimestamp(), 0L, 0L);
 
         // The fields are written before the state: a worker that sees the request sees them. The count comes first, so a
         // worker that sees the request does not pass it over for a count of none. The exchange is a full barrier before the
@@ -952,6 +1000,7 @@ internal sealed class PointPages
             var yields = kind == ReadKind.New ? read.Kind == ReadKind.Grow : read.Kind != ReadKind.Shrink;
             if (read.Held && yields && read.Units > 0 && Volatile.Read(ref read.State) == Asked && Withdraw(read))
             {
+                SpikeLog(2, read, (int)kind, (int)read.Kind, 0);
                 WithdrawnForRoom++;
                 unit = _destinations.Take(units);
             }
@@ -962,6 +1011,7 @@ internal sealed class PointPages
             var read = _reads[r];
             if (read.Held && read.Kind == ReadKind.New && read.Units > 0 && !read.Scheduled && Volatile.Read(ref read.State) == Read)
             {
+                SpikeLog(1, read, (int)kind, (int)read.Kind, 0);
                 LetGoUnsent++;
                 Release(read);
                 unit = _destinations.Take(units);
@@ -1106,6 +1156,7 @@ internal sealed class PointPages
             if (owner == pool)
             {
                 read.Source = source;
+                read.TakenTicks = TimeProvider.System.GetTimestamp();
                 return r;
             }
 
@@ -1224,6 +1275,7 @@ internal sealed class PointPages
 
     private void Ended(ReadSlot read)
     {
+        read.EndTicks = TimeProvider.System.GetTimestamp();
         _ = Interlocked.Exchange(ref read.State, Read);
         Woken();
     }
@@ -1271,7 +1323,7 @@ internal sealed class PointPages
     private readonly record struct Key(SpatialSnapshot Snapshot, int Page, int Block);
 
     // What a read is for (design §5.5.2 "送り直し"): a page not on the GPU, a page put again at more points, or at fewer.
-    private enum ReadKind
+    internal enum ReadKind
     {
         New,
         Grow,
@@ -1300,6 +1352,12 @@ internal sealed class PointPages
 
         // The frame that last asked for the page.
         public long Wanted;
+
+        // Spike #709: the frame and the time of the request, and the times a worker took it and ended it.
+        public long AskedFrame;
+        public long AskedTicks;
+        public long TakenTicks;
+        public long EndTicks;
 
         // Moved on when the page's snapshot is given back or the device is lost; the request remembers the one it was asked at.
         public int Generation;

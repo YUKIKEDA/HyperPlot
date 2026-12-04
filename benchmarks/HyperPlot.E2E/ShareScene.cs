@@ -322,6 +322,7 @@ internal static class ShareScene
             var reads = (cache.Points.WithdrawnUnasked, cache.Points.WithdrawnForRoom, cache.Points.LetGoUnsent);
             var load = MachineLoad.Now();
             var began = DateTime.Now;
+            cache.Points.SpikeOn = true;
             for (var f = 0; f < Measured; f++)
             {
                 var rebuiltBefore = cache.Points.Rebuilt;
@@ -352,7 +353,21 @@ internal static class ShareScene
             }
 
             var ended = DateTime.Now;
+            cache.Points.SpikeOn = false;
             var (others, own) = MachineLoad.CoresSince(load);
+            if (Environment.GetEnvironmentVariable("HP709_EVENTS") is { Length: > 0 } eventsFile)
+            {
+                // Spike #709: every read event over the measured frames, and each frame's start.
+                var lines = new List<string> { $"# readpages={PointPages.ReadPages} life={PointPages.SpikeLife} freq={Stopwatch.Frequency} firstframe={firstFrame}", "type,kind,other,frame,asked_frame,wanted,last_requested,refused,asked_ticks,taken_ticks,end_ticks,at_ticks,count,reason,state" };
+                foreach (var e in cache.Points.SpikeEvents)
+                {
+                    lines.Add(string.Create(CultureInfo.InvariantCulture, $"{e.Type},{e.Kind},{e.Other},{e.Frame},{e.AskedFrame},{e.Wanted},{e.LastRequested},{e.Refused},{e.AskedTicks},{e.TakenTicks},{e.EndTicks},{e.AtTicks},{e.Count},{e.Reason},{e.State}"));
+                }
+
+                File.WriteAllLines(eventsFile, lines);
+                File.WriteAllLines(eventsFile + ".frames.csv", ["frame,ticks", .. cache.Points.SpikeFrames.Select(x => string.Create(CultureInfo.InvariantCulture, $"{x.Frame},{x.Ticks}"))]);
+            }
+
             if (frameFile is not null)
             {
                 File.WriteAllLines(frameFile, ["frame,offset,share,step,cpu_ms,sent_bytes,rebuilt,provisional,held_bytes,points", .. rows]);
