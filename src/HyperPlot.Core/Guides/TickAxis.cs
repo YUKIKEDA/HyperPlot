@@ -470,7 +470,7 @@ internal sealed partial class TickAxis
 
         if (_chars.Length - _charCount < text.Length)
         {
-            Array.Resize(ref _chars, Math.Max(_charCount + text.Length, _chars.Length * 2));
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _chars, Math.Max(_charCount + text.Length, _chars.Length * 2)); global::HyperPlot.AllocProbe.Site("TickAxis:473 _chars", probeBytes, _chars.Length); }
         }
 
         text.CopyTo(_chars.AsSpan(_charCount));
@@ -486,13 +486,13 @@ internal sealed partial class TickAxis
         }
 
         var size = _pixels.Length * 2;
-        Array.Resize(ref _pixels, size);
-        Array.Resize(ref _labelStarts, size);
-        Array.Resize(ref _labelLengths, size);
-        Array.Resize(ref _extents, size);
-        Array.Resize(ref _numbers, size);
-        Array.Resize(ref _times, size);
-        Array.Resize(ref _boundaries, size);
+        { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _pixels, size); global::HyperPlot.AllocProbe.Site("TickAxis:489 _pixels", probeBytes, _pixels.Length); }
+        { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _labelStarts, size); global::HyperPlot.AllocProbe.Site("TickAxis:490 _labelStarts", probeBytes, _labelStarts.Length); }
+        { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _labelLengths, size); global::HyperPlot.AllocProbe.Site("TickAxis:491 _labelLengths", probeBytes, _labelLengths.Length); }
+        { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _extents, size); global::HyperPlot.AllocProbe.Site("TickAxis:492 _extents", probeBytes, _extents.Length); }
+        { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _numbers, size); global::HyperPlot.AllocProbe.Site("TickAxis:493 _numbers", probeBytes, _numbers.Length); }
+        { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _times, size); global::HyperPlot.AllocProbe.Site("TickAxis:494 _times", probeBytes, _times.Length); }
+        { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _boundaries, size); global::HyperPlot.AllocProbe.Site("TickAxis:495 _boundaries", probeBytes, _boundaries.Length); }
     }
 }
 

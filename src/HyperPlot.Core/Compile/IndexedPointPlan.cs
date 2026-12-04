@@ -461,7 +461,7 @@ internal sealed class IndexedPointPlan : LayerPlan
                 {
                     // A page held at a step of fewer points than the layer's draws what it holds, and the frame is
                     // provisional until it is put again (design §5.5.2 "暫定の印"); one of more draws the layer's step.
-                    run.Slot = pages.Request(snapshot, (int)page, block, step);
+                    global::HyperPlot.AllocProbe.Enter(14); run.Slot = pages.Request(snapshot, (int)page, block, step); global::HyperPlot.AllocProbe.Exit();
                     run.Held = run.Slot >= 0 ? pages.StepOf(run.Slot) : step;
                     run.Points = points;
                     _missing |= run.Slot < 0 || run.Held > step;
@@ -898,8 +898,10 @@ internal sealed class IndexedPointPlan : LayerPlan
     {
         if (_visible.Length < cells.Length)
         {
+            var probeVis = global::HyperPlot.AllocProbe.Now();
             _visible = new int[Math.Max(cells.Length, _visible.Length * 2)];
             _records = new ResidentCellRecord[_visible.Length];
+            global::HyperPlot.AllocProbe.Site("IndexedPointPlan _visible+_records", probeVis, _visible.Length);
         }
 
         // A cell outside the view by less than a marker's reach has markers that cover pixels in it (design §5.5.2 "ページ"):
@@ -997,7 +999,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         var found = snapshot.GetCells(rect, level, _cells);
         if (found > _cells.Length)
         {
-            _cells = new SpatialCell[Math.Max(found, _cells.Length * 2)];
+            var probeCells = global::HyperPlot.AllocProbe.Now(); _cells = new SpatialCell[Math.Max(found, _cells.Length * 2)]; global::HyperPlot.AllocProbe.Site("IndexedPointPlan _cells", probeCells, _cells.Length);
             found = snapshot.GetCells(rect, level, _cells);
         }
 
@@ -1036,7 +1038,7 @@ internal sealed class IndexedPointPlan : LayerPlan
     {
         if (_pieceCount == _pieces.Length)
         {
-            Array.Resize(ref _pieces, _pieces.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _pieces, _pieces.Length * 2); global::HyperPlot.AllocProbe.Site("IndexedPointPlan:1039 _pieces", probeBytes, _pieces.Length); }
         }
 
         _pieces[_pieceCount++] = piece;
@@ -1061,7 +1063,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         var color = point.Color ?? SeriesColor;
         if (point.DensityMap is null && (_ramp is null || _rampColor != color))
         {
-            (_ramp, _rampColor) = (DensityMath.Ramp(color), color);
+            var probeRamp = global::HyperPlot.AllocProbe.Now(); (_ramp, _rampColor) = (DensityMath.Ramp(color), color); global::HyperPlot.AllocProbe.Site("IndexedPointPlan _ramp ColorMap", probeRamp, 1);
         }
 
         var map = point.DensityMap ?? _ramp!;
@@ -1100,11 +1102,11 @@ internal sealed class IndexedPointPlan : LayerPlan
                     continue;
                 }
 
-                slot = context.Images.RequestDensity(snapshot, piece.TileLevel, piece.TileCode, tile);
+                global::HyperPlot.AllocProbe.Enter(15); slot = context.Images.RequestDensity(snapshot, piece.TileLevel, piece.TileCode, tile); global::HyperPlot.AllocProbe.Exit();
             }
             else
             {
-                slot = context.Images.RequestCoarseDensity(snapshot);
+                global::HyperPlot.AllocProbe.Enter(15); slot = context.Images.RequestCoarseDensity(snapshot); global::HyperPlot.AllocProbe.Exit();
             }
 
             if (slot < 0)

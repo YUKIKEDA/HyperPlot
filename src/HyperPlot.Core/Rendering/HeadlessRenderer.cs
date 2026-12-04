@@ -161,9 +161,11 @@ public sealed class HeadlessRenderer : IDisposable
         try
         {
             var list = _plan.Render(plot);
+            global::HyperPlot.AllocProbe.Enter(18);
             using var frame = _backend.BeginFrame();
             _target.Clear(plot.Theme.Background);
-            _backend.Draw(_target, list);
+            global::HyperPlot.AllocProbe.Exit();
+            global::HyperPlot.AllocProbe.Enter(19); _backend.Draw(_target, list); global::HyperPlot.AllocProbe.Exit();
 
             // A render that waits sends what the workers read, ten pages at most a round, until the view's pages are on
             // the GPU (design §5.5.2 "ヘッドレス"): the calling thread reads no copy.

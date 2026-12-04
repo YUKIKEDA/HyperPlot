@@ -163,6 +163,12 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     /// <summary>Gets the number of frames open, for the tests of nesting.</summary>
     internal int OpenFrames => _depth;
 
+    /// <summary>
+    /// Gets the number of outermost frames begun so far, the number <see cref="GpuFrameTime.Frame"/> gives the next one: a
+    /// scene puts each GPU time on the frame it timed (design §9, Issue #697). Measurements only.
+    /// </summary>
+    internal long FramesBegun => _frames;
+
     /// <summary>Makes a backend with a device of its own.</summary>
     /// <param name="useWarp">Use WARP even when there is hardware: for tests, which need the same pixels on every machine.</param>
     /// <param name="adapterLuid">
@@ -204,7 +210,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
 
         if (_depth == _open.Length)
         {
-            Array.Resize(ref _open, _open.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _open, _open.Length * 2); global::HyperPlot.AllocProbe.Site("D3D11Backend:213 _open", probeBytes, _open.Length); }
         }
 
         var token = _nextToken++;
@@ -234,14 +240,14 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         // Shaping and the atlas come first, so that a text that fails draws nothing of the list (design §5.6).
         var width = own.Description.Width;
         var height = own.Description.Height;
-        Text.Prepare(list, width, height);
+        global::HyperPlot.AllocProbe.Enter(23); Text.Prepare(list, width, height); global::HyperPlot.AllocProbe.Exit();
         var steps = Text.Steps;
         _glyphs.Upload(Text.Atlas, Text.Instances);
 
         // The tiles the frame sends go before the steps are looked at: the cache's staging is free once sent (row G9).
         // The pages of points first: the image pipeline tells the cache that the frame's uploads were sent (row R3a).
-        _residentMarkers.UploadPages(Images.Points);
-        _images.Upload(Images, list.Images);
+        global::HyperPlot.AllocProbe.Enter(24); _residentMarkers.UploadPages(Images.Points); global::HyperPlot.AllocProbe.Exit();
+        global::HyperPlot.AllocProbe.Enter(25); _images.Upload(Images, list.Images); global::HyperPlot.AllocProbe.Exit();
         if (steps.IsEmpty)
         {
             return;

@@ -153,8 +153,8 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
             if (upload.Slot >= _pages.Length)
             {
                 var length = Math.Max(16, Math.Max(upload.Slot + 1, _pages.Length * 2));
-                Array.Resize(ref _pages, length);
-                Array.Resize(ref _pageViews, length);
+                { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _pages, length); global::HyperPlot.AllocProbe.Site("D3D11ResidentMarkerPipeline:156 _pages", probeBytes, _pages.Length); }
+                { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _pageViews, length); global::HyperPlot.AllocProbe.Site("D3D11ResidentMarkerPipeline:157 _pageViews", probeBytes, _pageViews.Length); }
             }
 
             ReleasePage(upload.Slot);

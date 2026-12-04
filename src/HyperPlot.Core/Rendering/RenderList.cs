@@ -158,7 +158,7 @@ public sealed class RenderList
         var words = stride * (height + 1);
         if (_highlightMaskCount + words > _highlightMasks.Length)
         {
-            Array.Resize(ref _highlightMasks, Math.Max(_highlightMaskCount + words, _highlightMasks.Length * 2));
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _highlightMasks, Math.Max(_highlightMaskCount + words, _highlightMasks.Length * 2)); global::HyperPlot.AllocProbe.Site("RenderList:161 _highlightMasks", probeBytes, _highlightMasks.Length); }
         }
 
         var first = _highlightMaskCount;
@@ -263,7 +263,7 @@ public sealed class RenderList
     {
         if (_highlightCount == _highlights.Length)
         {
-            Array.Resize(ref _highlights, _highlights.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _highlights, _highlights.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:266 _highlights", probeBytes, _highlights.Length); }
         }
 
         _highlights[_highlightCount++] = region;
@@ -281,7 +281,7 @@ public sealed class RenderList
     {
         if (_residentCellCount + count > _residentCells.Length)
         {
-            Array.Resize(ref _residentCells, Math.Max(_residentCellCount + count, _residentCells.Length * 2));
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _residentCells, Math.Max(_residentCellCount + count, _residentCells.Length * 2)); global::HyperPlot.AllocProbe.Site("RenderList:284 _residentCells", probeBytes, _residentCells.Length); }
         }
 
         var first = _residentCellCount;
@@ -309,7 +309,7 @@ public sealed class RenderList
         ArgumentOutOfRangeException.ThrowIfGreaterThan(run.First + run.Count, PointPages.PagePoints, nameof(run));
         if (_residentRunCount == _residentRuns.Length)
         {
-            Array.Resize(ref _residentRuns, _residentRuns.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _residentRuns, _residentRuns.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:312 _residentRuns", probeBytes, _residentRuns.Length); }
         }
 
         AddCommand(new RenderCommand(RenderCommandKind.ResidentMarkers, _residentRunCount));
@@ -324,8 +324,8 @@ public sealed class RenderList
     {
         if (_imageCount == _images.Length)
         {
-            Array.Resize(ref _images, _images.Length * 2);
-            Array.Resize(ref _imageCalls, _imageCalls.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _images, _images.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:327 _images", probeBytes, _images.Length); }
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _imageCalls, _imageCalls.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:328 _imageCalls", probeBytes, _imageCalls.Length); }
         }
 
         AddCommand(new RenderCommand(RenderCommandKind.Image, _imageCount));
@@ -380,7 +380,7 @@ public sealed class RenderList
 
         if (_polylineCount == _polylines.Length)
         {
-            Array.Resize(ref _polylines, _polylines.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _polylines, _polylines.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:383 _polylines", probeBytes, _polylines.Length); }
         }
 
         AddCommand(new RenderCommand(RenderCommandKind.Polyline, _polylineCount));
@@ -418,7 +418,7 @@ public sealed class RenderList
             {
                 if (_segmentCount == _segments.Length)
                 {
-                    Array.Resize(ref _segments, _segments.Length * 2);
+                    { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _segments, _segments.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:421 _segments", probeBytes, _segments.Length); }
                 }
 
                 _segments[_segmentCount++] = new SegmentRecord(previous, point, along);
@@ -466,7 +466,7 @@ public sealed class RenderList
             {
                 if (_segmentCount == _segments.Length)
                 {
-                    Array.Resize(ref _segments, _segments.Length * 2);
+                    { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _segments, _segments.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:469 _segments", probeBytes, _segments.Length); }
                 }
 
                 _segments[_segmentCount++] = new SegmentRecord(previous, point, along);
@@ -557,7 +557,7 @@ public sealed class RenderList
 
         if (_textCount == _texts.Length)
         {
-            Array.Resize(ref _texts, _texts.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _texts, _texts.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:560 _texts", probeBytes, _texts.Length); }
         }
 
         if (_chars.Length - _charCount < text.Length)
@@ -618,8 +618,8 @@ public sealed class RenderList
 
         if (_rectCount == _rects.Length)
         {
-            Array.Resize(ref _rects, _rects.Length * 2);
-            Array.Resize(ref _rectClips, _rectClips.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _rects, _rects.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:621 _rects", probeBytes, _rects.Length); }
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _rectClips, _rectClips.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:622 _rectClips", probeBytes, _rectClips.Length); }
         }
 
         AddCommand(new RenderCommand(RenderCommandKind.Rect, _rectCount));
@@ -765,8 +765,8 @@ public sealed class RenderList
 
             if (_columnCount == _columns.Length)
             {
-                Array.Resize(ref _columns, _columns.Length * 2);
-                Array.Resize(ref _columnClips, _columnClips.Length * 2);
+                { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _columns, _columns.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:768 _columns", probeBytes, _columns.Length); }
+                { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _columnClips, _columnClips.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:769 _columnClips", probeBytes, _columnClips.Length); }
             }
 
             AddCommand(new RenderCommand(RenderCommandKind.Columns, _columnCount));
@@ -844,7 +844,7 @@ public sealed class RenderList
                 );
                 if (_sectorCount == _sectors.Length)
                 {
-                    Array.Resize(ref _sectors, _sectors.Length * 2);
+                    { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _sectors, _sectors.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:847 _sectors", probeBytes, _sectors.Length); }
                 }
 
                 _sectors[_sectorCount++] = piece;
@@ -863,7 +863,7 @@ public sealed class RenderList
 
         if (_sectorCallCount == _sectorCalls.Length)
         {
-            Array.Resize(ref _sectorCalls, _sectorCalls.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _sectorCalls, _sectorCalls.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:866 _sectorCalls", probeBytes, _sectorCalls.Length); }
         }
 
         AddCommand(new RenderCommand(RenderCommandKind.Sectors, _sectorCallCount));
@@ -986,7 +986,7 @@ public sealed class RenderList
 
         if (_markerCount + centers.Length > _markers.Length)
         {
-            Array.Resize(ref _markers, Math.Max(_markerCount + centers.Length, _markers.Length * 2));
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _markers, Math.Max(_markerCount + centers.Length, _markers.Length * 2)); global::HyperPlot.AllocProbe.Site("RenderList:989 _markers", probeBytes, _markers.Length); }
         }
 
         // The shape in the low 8 bits, and the stroke of a cross or an x above them in sixteenths of a pixel, as Markers.hlsl
@@ -1019,7 +1019,7 @@ public sealed class RenderList
 
         if (_markerCallCount == _markerCalls.Length)
         {
-            Array.Resize(ref _markerCalls, _markerCalls.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _markerCalls, _markerCalls.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:1022 _markerCalls", probeBytes, _markerCalls.Length); }
         }
 
         AddCommand(new RenderCommand(RenderCommandKind.Markers, _markerCallCount));
@@ -1030,7 +1030,7 @@ public sealed class RenderList
     {
         if (_commandCount == _commands.Length)
         {
-            Array.Resize(ref _commands, _commands.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _commands, _commands.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:1033 _commands", probeBytes, _commands.Length); }
         }
 
         _commands[_commandCount++] = command;
@@ -1221,7 +1221,7 @@ public sealed class RenderList
     {
         if (_pieceCount == _pieces.Length)
         {
-            Array.Resize(ref _pieces, _pieces.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _pieces, _pieces.Length * 2); global::HyperPlot.AllocProbe.Site("RenderList:1224 _pieces", probeBytes, _pieces.Length); }
         }
 
         // Made in its slot: a record built on the stack and copied in 16-byte halves that overlap stalled on the store

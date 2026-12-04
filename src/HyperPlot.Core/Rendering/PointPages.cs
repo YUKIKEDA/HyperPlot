@@ -235,6 +235,24 @@ internal sealed class PointPages
     internal int Rebuilt { get; private set; }
 
     /// <summary>
+    /// Gets the number of reads asked for that a frame's start withdrew so far, as the frame before did not ask for them
+    /// again (design §5.5.2 "要らなくなった読み"). Measurements only (Issue #697).
+    /// </summary>
+    internal int WithdrawnUnasked { get; private set; }
+
+    /// <summary>
+    /// Gets the number of reads asked for that a request withdrew so far to make room in the destinations for its own
+    /// (design §5.5.2 "取り下げ", Issue #682). Measurements only (Issue #697).
+    /// </summary>
+    internal int WithdrawnForRoom { get; private set; }
+
+    /// <summary>
+    /// Gets the number of pages read and let go of unsent so far: at a frame's start (not asked for again, stale, or failed)
+    /// or for the room of a shorter page put again (design §5.5.2 "要らなくなった読み"). Measurements only (Issue #697).
+    /// </summary>
+    internal int LetGoUnsent { get; private set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether a recording draws every block of each page it draws a block of, in view or
     /// not: the form the blocks in view are compared with (design §9 "重なりと予算", §10 R3b2 row). Tests and benchmarks
     /// only.
@@ -431,18 +449,18 @@ internal sealed class PointPages
         {
             slot = _keys.Length;
             var length = Math.Max(16, slot * 2);
-            Array.Resize(ref _keys, length);
-            Array.Resize(ref _lastUsed, length);
-            Array.Resize(ref _lastFreed, length);
-            Array.Resize(ref _counts, length);
-            Array.Resize(ref _steps, length);
-            Array.Resize(ref _wanted, length);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _keys, length); global::HyperPlot.AllocProbe.Site("PointPages:452 _keys", probeBytes, _keys.Length); }
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _lastUsed, length); global::HyperPlot.AllocProbe.Site("PointPages:453 _lastUsed", probeBytes, _lastUsed.Length); }
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _lastFreed, length); global::HyperPlot.AllocProbe.Site("PointPages:454 _lastFreed", probeBytes, _lastFreed.Length); }
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _counts, length); global::HyperPlot.AllocProbe.Site("PointPages:455 _counts", probeBytes, _counts.Length); }
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _steps, length); global::HyperPlot.AllocProbe.Site("PointPages:456 _steps", probeBytes, _steps.Length); }
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _wanted, length); global::HyperPlot.AllocProbe.Site("PointPages:457 _wanted", probeBytes, _wanted.Length); }
         }
 
         MissedThisFrame--;
         Schedule(read, r, slot);
         (_keys[slot], _lastUsed[slot], _wanted[slot]) = (key, frame, step);
-        _slots.Add(key, slot);
+        var probeSlots = global::HyperPlot.AllocProbe.Now(); _slots.Add(key, slot); global::HyperPlot.AllocProbe.Site("PointPages _slots Dictionary", probeSlots, _slots.EnsureCapacity(0));
         BytesInUse += bytes;
         UsedThisFrame++;
 
@@ -512,7 +530,7 @@ internal sealed class PointPages
         read.Scheduled = true;
         ScheduledThisFrame++;
         _scheduled!.Add(r);
-        _uploads.Add(new PointUpload(slot, read.Destination, read.Count));
+        var probeUp = global::HyperPlot.AllocProbe.Now(); _uploads.Add(new PointUpload(slot, read.Destination, read.Count)); global::HyperPlot.AllocProbe.Site("PointPages _uploads List", probeUp, _uploads.Capacity);
         _staged += read.Count;
         _owner.Stage((long)read.Count * PointBytes);
         (_counts[slot], _steps[slot]) = (read.Count, read.Step);
@@ -533,7 +551,7 @@ internal sealed class PointPages
             var state = Volatile.Read(ref read.State);
             if (state == Asked && read.Wanted < last)
             {
-                _ = Withdraw(read);
+                WithdrawnUnasked += Withdraw(read) ? 1 : 0;
             }
             else if (state == Free && read.Held)
             {
@@ -546,6 +564,7 @@ internal sealed class PointPages
                 && (read.Wanted < last || read.Failure is not null || read.Lost || read.Generation != read.AskedGeneration)
             )
             {
+                LetGoUnsent++;
                 Release(read);
             }
         }
@@ -933,6 +952,7 @@ internal sealed class PointPages
             var yields = kind == ReadKind.New ? read.Kind == ReadKind.Grow : read.Kind != ReadKind.Shrink;
             if (read.Held && yields && read.Units > 0 && Volatile.Read(ref read.State) == Asked && Withdraw(read))
             {
+                WithdrawnForRoom++;
                 unit = _destinations.Take(units);
             }
         }
@@ -942,6 +962,7 @@ internal sealed class PointPages
             var read = _reads[r];
             if (read.Held && read.Kind == ReadKind.New && read.Units > 0 && !read.Scheduled && Volatile.Read(ref read.State) == Read)
             {
+                LetGoUnsent++;
                 Release(read);
                 unit = _destinations.Take(units);
             }
@@ -1002,7 +1023,7 @@ internal sealed class PointPages
             return false;
         }
 
-        _readers.Add(made);
+        var probeRead = global::HyperPlot.AllocProbe.Now(); _readers.Add(made); global::HyperPlot.AllocProbe.Site("PointPages _readers List", probeRead, _readers.Count);
         return true;
     }
 
@@ -1241,7 +1262,7 @@ internal sealed class PointPages
         }
 
         BytesInUse -= (long)_counts[slot] * PointBytes;
-        _dropped.Add(slot);
+        var probeDrop = global::HyperPlot.AllocProbe.Now(); _dropped.Add(slot); global::HyperPlot.AllocProbe.Site("PointPages _dropped List", probeDrop, _dropped.Capacity);
     }
 
     /// <summary>A page to send: its slot, where its points begin in the staging, and how many they are.</summary>

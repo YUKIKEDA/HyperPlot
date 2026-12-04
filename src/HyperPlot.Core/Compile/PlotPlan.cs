@@ -332,16 +332,17 @@ internal sealed partial class PlotPlan : IDisposable
     /// </exception>
     internal RenderList Render(PlotSpec spec)
     {
-        Compile(spec);
+        global::HyperPlot.AllocProbe.Enter(1); Compile(spec); global::HyperPlot.AllocProbe.Exit();
         ExtractTicks = 0;
-        if (Prepare())
+        global::HyperPlot.AllocProbe.Enter(5); var probePrepared = Prepare(); global::HyperPlot.AllocProbe.Exit();
+        if (probePrepared)
         {
             var extracting = TimeProvider.System.GetTimestamp();
-            _pool.ExtractTogether(_allBatches, _allOrigins, _allBoundaries, _allBatches.Length, rethrow: Waits);
+            global::HyperPlot.AllocProbe.Enter(6); _pool.ExtractTogether(_allBatches, _allOrigins, _allBoundaries, _allBatches.Length, rethrow: Waits); global::HyperPlot.AllocProbe.Exit();
             ExtractTicks = TimeProvider.System.GetTimestamp() - extracting;
         }
 
-        Finish();
+        global::HyperPlot.AllocProbe.Enter(17); Finish(); global::HyperPlot.AllocProbe.Exit();
         return _list;
     }
 
@@ -789,7 +790,7 @@ internal sealed partial class PlotPlan : IDisposable
             return false;
         }
 
-        PollIndexes();
+        global::HyperPlot.AllocProbe.Enter(2); PollIndexes(); global::HyperPlot.AllocProbe.Exit();
         ViewsDropped = false;
         MappingChanged = scales || _views.Length != _panels.Length;
         if (MappingChanged && AnyView())
@@ -805,6 +806,7 @@ internal sealed partial class PlotPlan : IDisposable
         _viewChanged = false;
         if (learn)
         {
+            global::HyperPlot.AllocProbe.Enter(3);
             Learnings++;
             _indexes.Incomplete = false;
 
@@ -880,6 +882,8 @@ internal sealed partial class PlotPlan : IDisposable
                             : first.LearnedY2;
                 }
             }
+
+            global::HyperPlot.AllocProbe.Exit();
         }
 
         if (extract || looks)
@@ -911,6 +915,7 @@ internal sealed partial class PlotPlan : IDisposable
                 );
             }
 
+            global::HyperPlot.AllocProbe.Enter(4);
             _guides.Layout(
                 spec,
                 _xTransform,
@@ -924,6 +929,7 @@ internal sealed partial class PlotPlan : IDisposable
                 _facet?.Arrangement,
                 _learned
             );
+            global::HyperPlot.AllocProbe.Exit();
 
             // The full view: what the plot draws with no view (row I1a). An axis with a view keeps the last one it drew, which
             // a learning since may have moved.
@@ -1052,7 +1058,7 @@ internal sealed partial class PlotPlan : IDisposable
 
             if (!Waits)
             {
-                ReadSeries();
+                global::HyperPlot.AllocProbe.Enter(7); ReadSeries(); global::HyperPlot.AllocProbe.Exit();
             }
         }
 
@@ -1065,7 +1071,7 @@ internal sealed partial class PlotPlan : IDisposable
         // の数え方"); a figure's plot is in its figure's.
         if (!_inFigure)
         {
-            Join();
+            global::HyperPlot.AllocProbe.Enter(8); Join(); global::HyperPlot.AllocProbe.Exit();
         }
 
         // A kept list is recorded again when an item it draws was let go of since (a plot alone, whose cache other plans may
@@ -1074,7 +1080,7 @@ internal sealed partial class PlotPlan : IDisposable
         // layers enter the cache's budget with their last scan (design §5.5.2 "キャッシュを分け合う計画").
         if (_pendingKeep && !_inFigure)
         {
-            KeepAlone();
+            global::HyperPlot.AllocProbe.Enter(9); KeepAlone(); global::HyperPlot.AllocProbe.Exit();
         }
         else if (_pendingKeep && DrawingChanged())
         {
@@ -2798,10 +2804,10 @@ internal sealed partial class PlotPlan : IDisposable
     /// </summary>
     private void Record(PlotSpec spec, bool flipped)
     {
-        _list.Clear();
+        global::HyperPlot.AllocProbe.Enter(27); _list.Clear(); global::HyperPlot.AllocProbe.Exit();
         (_selectionChanged, _timeScaleChanged) = (false, false);
         _context.Theme = spec.Theme;
-        _guides.RecordBehind(_list, spec);
+        global::HyperPlot.AllocProbe.Enter(10); _guides.RecordBehind(_list, spec); global::HyperPlot.AllocProbe.Exit();
         LayersRecorded = 0;
         _annotationHits.Clear();
 
@@ -2809,22 +2815,22 @@ internal sealed partial class PlotPlan : IDisposable
         // parts, those of the panels after this one too. A plot alone then chooses the drawings by the budget, unless its
         // kept list chose them in this frame already; a figure has scanned every plot and chosen before any records (design
         // §5.5.2 "予算").
-        Scan(spec, flipped);
+        global::HyperPlot.AllocProbe.Enter(11); Scan(spec, flipped); global::HyperPlot.AllocProbe.Exit();
         if (!_inFigure && !_chosen)
         {
-            _context.Budget.Decide(_context.Images);
+            global::HyperPlot.AllocProbe.Enter(12); _context.Budget.Decide(_context.Images); global::HyperPlot.AllocProbe.Exit();
         }
 
         // Timed for the measurements of design §9 ("予算が満ちたフレーム": the time of Record).
         var recorded = TimeProvider.System.GetTimestamp();
         for (var p = 0; p < _panels.Length; p++)
         {
-            RecordPanel(spec, p, _panels[p], _guides.PanelAt(p), flipped);
+            global::HyperPlot.AllocProbe.Enter(13); RecordPanel(spec, p, _panels[p], _guides.PanelAt(p), flipped); global::HyperPlot.AllocProbe.Exit();
         }
 
         RecordTicks = TimeProvider.System.GetTimestamp() - recorded;
 
-        _guides.RecordOver(_list, spec);
+        global::HyperPlot.AllocProbe.Enter(16); _guides.RecordOver(_list, spec); global::HyperPlot.AllocProbe.Exit();
     }
 
     /// <summary>

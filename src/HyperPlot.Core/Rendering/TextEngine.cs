@@ -103,6 +103,8 @@ public sealed class TextEngine
             return entry.Shaped;
         }
 
+        global::HyperPlot.AllocProbe.Enter(21);
+        var probeEntry = global::HyperPlot.AllocProbe.Now();
         if (_cache.Count == CacheCapacity)
         {
             // The entry of the text used longest ago carries the new one.
@@ -118,8 +120,14 @@ public sealed class TextEngine
         // Out of the cache until the backend has shaped it: an exception leaves no entry with the old text's glyphs.
         entry.Set(text, style);
         Backend.Shape(text, style.FontFamily, style.Size, style.Weight, style.Locale, entry.Shaped);
+        global::HyperPlot.AllocProbe.Site("TextEngine entry+shape", probeEntry, _cache.Count + 1);
+        var probeSet = global::HyperPlot.AllocProbe.Now();
         _ = _cache.Add(entry);
+        global::HyperPlot.AllocProbe.Site("TextEngine _cache HashSet", probeSet, _cache.EnsureCapacity(0));
+        var probeOrder = global::HyperPlot.AllocProbe.Now();
         _order.AddFirst(entry.Node);
+        global::HyperPlot.AllocProbe.Site("TextEngine _order", probeOrder, _cache.Count);
+        global::HyperPlot.AllocProbe.Exit();
         return entry.Shaped;
     }
 
@@ -321,7 +329,7 @@ public sealed class TextEngine
     {
         if (_instanceCount == _instances.Length)
         {
-            Array.Resize(ref _instances, _instances.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _instances, _instances.Length * 2); global::HyperPlot.AllocProbe.Site("TextEngine:324 _instances", probeBytes, _instances.Length); }
         }
 
         _instances[_instanceCount++] = instance;
@@ -361,7 +369,7 @@ public sealed class TextEngine
     {
         if (_stepCount == _steps.Length)
         {
-            Array.Resize(ref _steps, _steps.Length * 2);
+            { var probeBytes = global::HyperPlot.AllocProbe.Now(); Array.Resize(ref _steps, _steps.Length * 2); global::HyperPlot.AllocProbe.Site("TextEngine:364 _steps", probeBytes, _steps.Length); }
         }
 
         _steps[_stepCount++] = step;
