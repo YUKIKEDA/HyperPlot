@@ -1127,6 +1127,122 @@ public sealed class PointPagesTests
     }
 
     /// <summary>
+    /// The asks again of a render that waits do not ask for a page not on the GPU once the frame is known full (design
+    /// §5.5.2 "断られた読みの求め直し", Issue #742's decision 15): they make the check a request makes before it asks, so
+    /// they ask for what the next round's recording would, and that recording asks for no page of a full frame.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A residency cache of a budget of 12 pages that sends past the frame's upload, as a render that waits does; the
+    ///   built index of 32 pages of uniform points. Pages 20 to 31 on the GPU, which fill the budget.
+    /// - A frame that asked for pages 0 to 9, whose reads have ended.
+    ///
+    /// Steps:
+    /// - Begin the next frame. Request pages 0 to 9: each is staged, letting go of pages 20 to 29, which this frame has not
+    ///   used. Request pages 10 to 14: the reads' room is held by the staged pages, so each is refused and kept. Request
+    ///   pages 30 and 31, so that every page on the GPU is used in the frame.
+    /// - Say the uploads were sent, which frees the reads' room, and ask again.
+    ///
+    /// Expected:
+    /// - The 5 requests were kept, and the frame is known full when it asks again.
+    /// - No read was asked for again, and none is held.
+    /// </remarks>
+    [Fact]
+    public void AskRefused_FullFrame_AsksForNoPageNotOnTheGpu()
+    {
+        const int Page = PointPages.PagePoints * PointPages.PointBytes;
+        var (xs, ys) = SpatialData.Uniform(32 * PointPages.PagePoints, seed: 137);
+        using var built = SpatialBuilt.Of(xs, ys);
+        var snapshot = built.Snapshot;
+        var cache = new ResidencyCache(12L * Page) { Unbounded = true };
+        var points = cache.Points;
+        cache.BeginFrame();
+        for (var page = 20; page < 32; page++)
+        {
+            _ = cache.Resident(snapshot, page, PointPages.MaxBlockPoints);
+        }
+
+        cache.Sent();
+        cache.BeginFrame();
+        for (var page = 0; page < 10; page++)
+        {
+            Assert.Equal(-1, points.Request(snapshot, page, PointPages.MaxBlockPoints));
+        }
+
+        _ = points.AwaitReads();
+        cache.Sent();
+        cache.BeginFrame();
+        for (var page = 0; page < 10; page++)
+        {
+            Assert.True(points.Request(snapshot, page, PointPages.MaxBlockPoints) >= 0, $"Page {page} was not staged.");
+        }
+
+        for (var page = 10; page < 15; page++)
+        {
+            Assert.Equal(-1, points.Request(snapshot, page, PointPages.MaxBlockPoints));
+        }
+
+        Assert.True(points.Request(snapshot, 30, PointPages.MaxBlockPoints) >= 0);
+        Assert.True(points.Request(snapshot, 31, PointPages.MaxBlockPoints) >= 0);
+        Assert.Equal(5, points.RefusedThisStage);
+        cache.Sent();
+        points.AskRefused();
+        Assert.True(cache.FullThisFrame, "The frame was not known full when it asked again.");
+        Assert.Equal((0, 0), (points.AskedAgain, points.ReadsInUse));
+    }
+
+    /// <summary>
+    /// The asks again skip a request whose page a read holds or that is on the GPU now (design §5.5.2 "断られた読みの求め直
+    /// し", Issue #742's decision 15): the request is not asked for twice, and a page on the GPU takes no read.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A residency cache of the default budget that sends past the frame's upload; the built index of 16 pages of uniform
+    ///   points.
+    ///
+    /// Steps:
+    /// - In one frame: request pages 0 to 9, which take the reads' room, and pages 10 and 11, which are refused and kept;
+    ///   wait for the reads. Request pages 0 to 9 again, which stages them, and say the uploads were sent, which frees the
+    ///   room. Request page 10, wait for its read, request it again, which stages it, and say it was sent: it is on the GPU.
+    ///   Request page 11: a read holds it.
+    /// - Ask again.
+    ///
+    /// Expected:
+    /// - The 2 requests were kept. Asking again asks for no read and throws nothing; one read is held, page 11's.
+    /// </remarks>
+    [Fact]
+    public void AskRefused_PageHeldOrOnTheGpu_IsNotAskedAgain()
+    {
+        var (xs, ys) = SpatialData.Uniform(16 * PointPages.PagePoints, seed: 139);
+        using var built = SpatialBuilt.Of(xs, ys);
+        var snapshot = built.Snapshot;
+        var cache = new ResidencyCache { Unbounded = true };
+        var points = cache.Points;
+        cache.BeginFrame();
+        for (var page = 0; page < 12; page++)
+        {
+            Assert.Equal(-1, points.Request(snapshot, page, PointPages.MaxBlockPoints));
+        }
+
+        Assert.Equal(2, points.RefusedThisStage);
+        _ = points.AwaitReads();
+        for (var page = 0; page < 10; page++)
+        {
+            Assert.True(points.Request(snapshot, page, PointPages.MaxBlockPoints) >= 0, $"Page {page} was not staged.");
+        }
+
+        cache.Sent();
+        Assert.Equal(-1, points.Request(snapshot, 10, PointPages.MaxBlockPoints));
+        _ = points.AwaitReads();
+        Assert.True(points.Request(snapshot, 10, PointPages.MaxBlockPoints) >= 0, "Page 10 was not staged.");
+        cache.Sent();
+        Assert.Equal(-1, points.Request(snapshot, 11, PointPages.MaxBlockPoints));
+        Assert.Equal(2, points.RefusedThisStage);
+        points.AskRefused();
+        Assert.Equal((0, 1), (points.AskedAgain, points.ReadsInUse));
+    }
+
+    /// <summary>
     /// A headless render that waits for its pages over rounds, each round a stage of the tick (design §8.4 "tick の中の段"),
     /// and asks again after each round's draw for the reads the round refused (design §5.5.2 "断られた読みの求め直し"),
     /// allocates nothing once warm (invariant 3, Issue #742's decision 1).
