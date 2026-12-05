@@ -80,6 +80,10 @@
 #   zoom16   1.6e8 points at the middle sixteenth, 8 parts and 1, Points and Auto
 #   draws    the points of the filled 1e9-point view (15,625,000, 6 DIPs, opaque) drawn in whole pages; 3 runs
 #   cells613 (Issue #613) the resident cells of 1e9 clustered points of the prototype's seed (1)
+#   Row R3b2's last items (design §9):
+#   switch   the level script of the clump of 1e7 (σ 10), which crosses the switch's threshold: the frames around each
+#            change of the drawing; 3 runs
+#   opaque   refit's d6-s10 and d6-uniform drawn as raw points at opacities 0.6 and 1; 4 rounds, the even ones reversed
 # Usage, from PowerShell 7: pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b2-overlap-budget.ps1 <output file> [sets]
 # The machine log and the GPU clock log go next to the output file (<output>.machine.log, <output>.clocks.csv), and so
 # does a file of one row a frame for each run (<output>.<run>.csv). The published build goes under .dev/ and is deleted at
@@ -543,6 +547,36 @@ try {
                     "$Out.level-$($case[0])-r$round.csv", 'none', $case[1]
                 )
                 Invoke-Scene "level $($case[0]) sigma $($case[1]), run $round" $arguments
+            }
+        }
+
+        if ($Sets -contains 'switch') {
+            # Design §9 "切り替えの動き": the level script of the clump of 1e7 points (σ 10), whose predicted time crosses the
+            # threshold (14.1 ms): it changes to density at a side of 46.93 and back to raw points at 31.25 (the scene prints
+            # the right edge, 50 + side / 2). The frames around each change of the drawing; 3 runs.
+            for ($round = 1; $round -le 3; $round++) {
+                [string[]] $arguments = @(
+                    '10000000', '6', '0.6', 'cluster', '600', '0', 'level', 'color', 'Circle', 'blocks', 'draw',
+                    "$Out.switch-r$round.csv", 'none', '10'
+                )
+                Invoke-Scene "switch 10000000 sigma 10, run $round" $arguments
+            }
+        }
+
+        if ($Sets -contains 'opaque') {
+            # Design §9 "不透明な層": refit's d6-s10 and d6-uniform drawn as raw points at opacities 0.6 and 1, nothing else
+            # changed; 4 rounds, the even ones in the reverse order, so that each opacity runs first as often as second.
+            $cases = @(@('d6-s10', 'cluster', '0.6'), @('d6-s10', 'cluster', '1'), @('d6-uniform', 'uniform', '1'), @('d6-uniform', 'uniform', '0.6'))
+            for ($round = 1; $round -le 4; $round++) {
+                $order = if ($round % 2) { 0..3 } else { 3..0 }
+                foreach ($i in $order) {
+                    $c = $cases[$i]
+                    [string[]] $arguments = @(
+                        '10000000', '6', $c[2], $c[1], '600', '0', 'whole', 'color', 'Circle', 'blocks', 'draw',
+                        "$Out.opaque-$($c[0])-$($c[2])-r$round.csv", 'none', '10', '0', 'points', 'even'
+                    )
+                    Invoke-Scene "opaque $($c[0]) opacity $($c[2]), round $round" $arguments
+                }
             }
         }
 
