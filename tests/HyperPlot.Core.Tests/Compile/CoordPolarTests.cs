@@ -619,9 +619,8 @@ public sealed class CoordPolarTests
         var axisWidth = Round(theme.AxisWidth);
         var x = (float)(axisWidth % 2 == 1 ? Math.Floor(edge - (axisWidth / 2.0)) + 0.5 : Math.Floor(edge - (axisWidth / 2.0) + 0.5));
         var segments = list.Segments.ToArray();
-        Assert.Contains(
-            segments,
-            s => s.Start.X == x && s.End.X == x && s.Start.Y == (float)polar.CenterY && s.End.Y == (float)(polar.CenterY - polar.Radius)
+        Assert.Contains(segments, s =>
+            s.Start.X == x && s.End.X == x && s.Start.Y == (float)polar.CenterY && s.End.Y == (float)(polar.CenterY - polar.Radius)
         );
 
         // The angle's labels: the last tick, 100, is the first's angle and is not drawn.
@@ -764,9 +763,8 @@ public sealed class CoordPolarTests
             {
                 var fills = plan.Render(Spec(data, layer) with { Coord = coord }).Sectors.ToArray();
                 Assert.NotEmpty(fills);
-                Assert.All(
-                    fills,
-                    s => Assert.True(Math.Min(Math.Min(s.InnerFrom, s.InnerTo), Math.Min(s.OuterFrom, s.OuterTo)) >= r0 - 1e-3, $"{s}")
+                Assert.All(fills, s =>
+                    Assert.True(Math.Min(Math.Min(s.InnerFrom, s.InnerTo), Math.Min(s.OuterFrom, s.OuterTo)) >= r0 - 1e-3, $"{s}")
                 );
             }
         }

@@ -602,9 +602,8 @@ public sealed class PointSelectionTests
         }
 
         Assert.True(some && others);
-        Assert.All(
-            after,
-            r => Assert.True(r.X >= clip.Left && r.Y >= clip.Top && r.X + r.Width <= clip.Right && r.Y + r.Height <= clip.Bottom, $"{r}")
+        Assert.All(after, r =>
+            Assert.True(r.X >= clip.Left && r.Y >= clip.Top && r.X + r.Width <= clip.Right && r.Y + r.Height <= clip.Bottom, $"{r}")
         );
         var onPanel = before.Sum(r =>
             Math.Max(0.0, Math.Min((double)r.X + r.Width, clip.Right) - Math.Max(r.X, clip.Left))

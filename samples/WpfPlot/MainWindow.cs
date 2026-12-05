@@ -86,16 +86,12 @@ internal sealed class MainWindow : Window, IDisposable
         // Two seeded sines with noise from a hash of the index, made in parallel; one point a millisecond from 2026-01-01.
         var first = new float[points];
         var second = new float[points];
-        Parallel.For(
-            0,
-            points,
-            i =>
-            {
-                var t = i / (double)points;
-                first[i] = (float)((Math.Sin(t * 40 * Math.PI) * 2.5) + Noise(i));
-                second[i] = (float)((Math.Cos(t * 9 * Math.PI) * 1.5) + 1 + (Noise(i + points) * 0.5));
-            }
-        );
+        Parallel.For(0, points, i =>
+        {
+            var t = i / (double)points;
+            first[i] = (float)((Math.Sin(t * 40 * Math.PI) * 2.5) + Noise(i));
+            second[i] = (float)((Math.Cos(t * 9 * Math.PI) * 1.5) + 1 + (Noise(i + points) * 0.5));
+        });
         var (ch1, ch2) = (Column.Wrap(first), Column.Wrap(second));
         _columns.Add(ch1);
         _columns.Add(ch2);

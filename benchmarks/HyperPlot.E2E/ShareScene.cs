@@ -455,21 +455,15 @@ internal static class ShareScene
         var table = builder.Build();
         var (lo, hi) = distribution == "uniform" ? (0.0, PointFiles.Side) : (-PointFiles.OutlierReach, PointFiles.OutlierReach);
         var made2 = Plot.Create(table)
-            .Point(
-                table.Col<float>("x"),
-                table.Col<float>("y"),
-                p =>
-                {
-                    _ = p.Draw(drawing).Size(diameter).Opacity(0.6);
-                    _ = variant == "parts8" ? p.ColorBy(table.Cat("c")) : p;
-                }
-            );
+            .Point(table.Col<float>("x"), table.Col<float>("y"), p =>
+            {
+                _ = p.Draw(drawing).Size(diameter).Opacity(0.6);
+                _ = variant == "parts8" ? p.ColorBy(table.Cat("c")) : p;
+            });
         if (variant is "two" or "auto")
         {
-            made2 = made2.Point(
-                table.Col<float>("y"),
-                table.Col<float>("x"),
-                p => p.Draw(variant == "two" ? PointDraw.Points : PointDraw.Auto).Size(diameter).Opacity(0.6)
+            made2 = made2.Point(table.Col<float>("y"), table.Col<float>("x"), p =>
+                p.Draw(variant == "two" ? PointDraw.Points : PointDraw.Auto).Size(diameter).Opacity(0.6)
             );
         }
 

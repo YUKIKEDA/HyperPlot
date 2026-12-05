@@ -133,12 +133,8 @@ public sealed class StatRenderTests
         var table = DataTable.Create().Add("site", Column.Categorical(rows.Select(r => (string?)sites[r.Site]).ToArray(), sites)).Add("y", y).Build();
         var spec = Plot.Create(table)
             .Summary(table.Cat("site"), table.Col<double>("y"))
-            .SummaryRange(
-                table.Cat("site"),
-                table.Col<double>("y"),
-                SummaryOp.Quantile(0.25),
-                SummaryOp.Quantile(0.75),
-                configure: e => e.Color(Colors.Black).Width(1.5f)
+            .SummaryRange(table.Cat("site"), table.Col<double>("y"), SummaryOp.Quantile(0.25), SummaryOp.Quantile(0.75), configure: e =>
+                e.Color(Colors.Black).Width(1.5f)
             )
             .ScaleX(Scale.Band().WithTitle("Site"))
             .ScaleY(Scale.Linear().WithTitle("Value"))

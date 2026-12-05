@@ -248,14 +248,11 @@ public sealed class CoordFlipTests
         Assert.Equal(Size / 2, plan.PixelColumns);
         Assert.All(flippedList.RectClips[1..].ToArray(), c => Assert.Equal(new ClipRect(0, 0, Size, Size / 2), c));
         Assert.InRange(flippedBars.Length, 1, Size);
-        Assert.All(
-            flippedBars,
-            r =>
-            {
-                Assert.Equal(1, r.Height);
-                Assert.Equal(Math.Floor(r.Y), r.Y);
-            }
-        );
+        Assert.All(flippedBars, r =>
+        {
+            Assert.Equal(1, r.Height);
+            Assert.Equal(Math.Floor(r.Y), r.Y);
+        });
 
         Assert.Equal(300, SegmentsOf(plan.Render(rules with { Coord = flip }), 0).Length);
         Assert.InRange(SegmentsOf(plan.Render(rules), 0).Length, 1, Size / 2);
@@ -298,11 +295,7 @@ public sealed class CoordFlipTests
         Assert.Equal((true, 37.5, 40, 40, 37.5, (0, 0, 100, 50)), geom.Read);
 
         // A panel whose left and top differ: a padding of 4 and a title band above.
-        var framed = spec with
-        {
-            Theme = TestPlans.Bare with { Padding = 4 },
-            Title = "T",
-        };
+        var framed = spec with { Theme = TestPlans.Bare with { Padding = 4 }, Title = "T" };
         foreach (var coord in new[] { Coord.Cartesian(), Coord.Cartesian(flip: true) })
         {
             _ = plan.Render(framed with { Coord = coord });

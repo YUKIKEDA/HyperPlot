@@ -590,10 +590,8 @@ public sealed class PositionTests
         using var wholeY = Column.Wrap(new double[] { 3, -1 });
         using var whole = SeriesStack.Build([new StackSeries(wholeX, wholeY, 0, 2)], area: true, fill: false, integer: true, origin: 0);
         var at = Assert.Single(Enumerable.Range(0, (int)whole.Length), i => whole.X.DifferenceAt(i, 0) is > 0 and < 10);
-        Assert.Equal(
-            (8.0, -0.2),
-            (whole.X.DifferenceAt(at, 0), whole.Negative[0]!.DifferenceAt(at, 0)),
-            (p, q) => p.Item1 == q.Item1 && Math.Abs(p.Item2 - q.Item2) < 1e-12
+        Assert.Equal((8.0, -0.2), (whole.X.DifferenceAt(at, 0), whole.Negative[0]!.DifferenceAt(at, 0)), (p, q) =>
+            p.Item1 == q.Item1 && Math.Abs(p.Item2 - q.Item2) < 1e-12
         );
     }
 
@@ -1354,10 +1352,7 @@ public sealed class PositionTests
         Assert.False(plan.Layers[0].Stale);
 
         // Another color column: the groups are made again, as a new plan draws them.
-        var swapped = Of(Position.Stack) with
-        {
-            Layers = [bars with { ColorBy = t.Cat("g2").ToColumnRef(), Position = Position.Stack }],
-        };
+        var swapped = Of(Position.Stack) with { Layers = [bars with { ColorBy = t.Cat("g2").ToColumnRef(), Position = Position.Stack }] };
         _ = plan.Render(Of(Position.Stack));
         using var fresh = TestPlans.Create(pool, Size, Size);
         AssertSameList(fresh.Render(swapped), plan.Render(swapped));

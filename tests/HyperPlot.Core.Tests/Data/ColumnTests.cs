@@ -74,16 +74,13 @@ public sealed class ColumnTests
         using var file = TempFile.Write<int>(values, prefixBytes: 0);
         using var wrapped = Column.Wrap(values);
         using var copied = Column.CopyToNative<int>(values);
-        using var filled = Column.CreateNative<int>(
-            length,
-            (first, destination) =>
+        using var filled = Column.CreateNative<int>(length, (first, destination) =>
+        {
+            for (var i = 0; i < destination.Length; i++)
             {
-                for (var i = 0; i < destination.Length; i++)
-                {
-                    destination[i] = (int)(first + i);
-                }
+                destination[i] = (int)(first + i);
             }
-        );
+        });
         using var mapped = Column.MapFile<int>(file.Path);
         fixed (int* pointer = values)
         {

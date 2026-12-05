@@ -72,21 +72,18 @@ internal sealed class SelectionQuery(Selection2D selection, GeomFrame.Axis x, Ge
 
         var bits = new ulong[(end + 63) / 64];
         var chunks = (int)((end + Column.ChunkLength - 1) / Column.ChunkLength);
-        await pool.RunChunks(
-                chunks,
-                chunk =>
+        await pool.RunChunks(chunks, chunk =>
+            {
+                var from = Math.Max(start, (long)chunk << Column.ChunkShift);
+                var to = Math.Min(end, ((long)chunk + 1) << Column.ChunkShift);
+                for (var row = from; row < to; row++)
                 {
-                    var from = Math.Max(start, (long)chunk << Column.ChunkShift);
-                    var to = Math.Min(end, ((long)chunk + 1) << Column.ChunkShift);
-                    for (var row = from; row < to; row++)
+                    if (Holds(shape, row))
                     {
-                        if (Holds(shape, row))
-                        {
-                            bits[row >> 6] |= 1UL << (int)(row & 63);
-                        }
+                        bits[row >> 6] |= 1UL << (int)(row & 63);
                     }
                 }
-            )
+            })
             .ConfigureAwait(false);
         return RowSelection.OfBits(bits, end, Derived);
     }

@@ -63,10 +63,8 @@ public sealed class SelectionRenderTests
         using var y = Column.Wrap(Enumerable.Range(0, Count).Select(_ => random.NextDouble() * 100).ToArray());
         var table = DataTable.Create().Add("x", x).Add("y", y).Build();
         var spec = Plot.Create(table)
-            .Point(
-                table.Col<double>("x"),
-                table.Col<double>("y"),
-                p => p.Draw(PointDraw.Points).Size(3).Shape(MarkerShape.Square).Color(new Color(0, 0, 0, 255))
+            .Point(table.Col<double>("x"), table.Col<double>("y"), p =>
+                p.Draw(PointDraw.Points).Size(3).Shape(MarkerShape.Square).Color(new Color(0, 0, 0, 255))
             )
             .ScaleX(Scale.Linear().WithDomain(0, 10))
             .ScaleY(Scale.Linear().WithDomain(0, 10))

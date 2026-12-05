@@ -40,10 +40,8 @@ public sealed class GuideRenderTests
         var table = DataTable.Create().Add("t", xColumn).Add("a", aColumn).Add("b", bColumn).Build();
         var spec = Plot.Create(table)
             .Line(table.Col<long>("t"), table.Col<float>("a"), l => l.Color(new Color(31, 119, 180, 255)).Label("signal"))
-            .Line(
-                table.Col<long>("t"),
-                table.Col<float>("b"),
-                l => l.Color(new Color(255, 127, 14, 255)).Width(2).Dash(new LineDash(6, 3)).Label("trend")
+            .Line(table.Col<long>("t"), table.Col<float>("b"), l =>
+                l.Color(new Color(255, 127, 14, 255)).Width(2).Dash(new LineDash(6, 3)).Label("trend")
             )
             .ScaleX(Scale.Time(TimeUnit.Nanoseconds).WithTitle("Time"))
             .ScaleY(Scale.Linear().WithTitle("Value") with { Nice = true })

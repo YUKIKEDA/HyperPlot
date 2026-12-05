@@ -500,15 +500,12 @@ public sealed class ColorChannelTests
                     Label = Names[c],
                 }
             ),
-            (
-                new RuleLayerSpec { X = x, ColorBy = cat },
-                c => new RuleLayerSpec
-                {
-                    X = R(r, "x", c),
-                    Style = new StrokeSpec(palette[c]),
-                    Label = Names[c],
-                }
-            ),
+            (new RuleLayerSpec { X = x, ColorBy = cat }, c => new RuleLayerSpec
+            {
+                X = R(r, "x", c),
+                Style = new StrokeSpec(palette[c]),
+                Label = Names[c],
+            }),
             (
                 new SegmentLayerSpec
                 {
@@ -1156,10 +1153,7 @@ public sealed class ColorChannelTests
         Assert.Equal((1, 0, 1), Counts(other with { ScaleColor = Scale.Ordinal(Palettes.Set1).WithTitle("T") }));
 
         // A split layer's new looks reach its series: a wider stroke records again, in every category.
-        var wide = other with
-        {
-            Layers = [((LineLayerSpec)other.Layers[0]) with { Style = new StrokeSpec(null, 3) }],
-        };
+        var wide = other with { Layers = [((LineLayerSpec)other.Layers[0]) with { Style = new StrokeSpec(null, 3) }] };
         Assert.Equal((1, 0, 1), Counts(wide));
         Assert.All(plan.Render(wide).Polylines[..3].ToArray(), polyline => Assert.Equal(3f, polyline.Style.Width));
 

@@ -105,11 +105,8 @@ var geomPlot = Plot.Create(geoms)
     .Bar(geomTime, geoms.Col<float>("ch1"), configure: b => b.Fill(new Color(31, 119, 180, 60)).Label("ch1 bars"))
     .Band(geomTime, geoms.Col<float>("low"), geoms.Col<float>("high"), b => b.Fill(new Color(44, 160, 44, 90)).Label("ch1 moving range"))
     .Step(geomTime, geoms.Col<float>("ch2"), configure: l => l.Color(new Color(255, 127, 14, 255)).Label("ch2 step"))
-    .ErrorBar(
-        geomTime,
-        geoms.Col<float>("errorLow"),
-        geoms.Col<float>("errorHigh"),
-        configure: l => l.Color(new Color(214, 39, 40, 255)).Width(2).Label("ch2 ± 0.6")
+    .ErrorBar(geomTime, geoms.Col<float>("errorLow"), geoms.Col<float>("errorHigh"), configure: l =>
+        l.Color(new Color(214, 39, 40, 255)).Width(2).Label("ch2 ± 0.6")
     )
     .ScaleX(Scale.Time(TimeUnit.Nanoseconds).WithTitle("Time"))
     .ScaleY(Scale.Linear().WithTitle("Value") with { Nice = true })

@@ -517,14 +517,11 @@ internal sealed class FacetData : IDisposable, ISourceRows
         }
 
         // The remap visits every column the layer reads, its color columns included.
-        _ = Remap(
-            spec,
-            r =>
-            {
-                Add(r);
-                return r;
-            }
-        );
+        _ = Remap(spec, r =>
+        {
+            Add(r);
+            return r;
+        });
     }
 
     /// <summary>Returns the keys of the pairs of used rows and columns, and their runs.</summary>
@@ -633,14 +630,11 @@ internal sealed class EmptyPlan : LayerPlan
     public static EmptyPlan Failed(LayerSpec spec, FacetSpec? facet)
     {
         var columns = new List<Column>();
-        _ = FacetData.Remap(
-            spec,
-            r =>
-            {
-                columns.Add(r.Column);
-                return r;
-            }
-        );
+        _ = FacetData.Remap(spec, r =>
+        {
+            columns.Add(r.Column);
+            return r;
+        });
         foreach (
             var by in facet switch
             {

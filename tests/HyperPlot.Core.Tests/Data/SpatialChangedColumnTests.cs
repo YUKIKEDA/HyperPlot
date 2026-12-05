@@ -112,17 +112,14 @@ public sealed class SpatialChangedColumnTests
         using var rig = new SpatialRig(points);
         BuildClean(rig);
 
-        var snapshot = Rebuild(
-            rig,
-            afterTable: () =>
+        var snapshot = Rebuild(rig, afterTable: () =>
+        {
+            for (var row = 990; row < Length; row++)
             {
-                for (var row = 990; row < Length; row++)
-                {
-                    rig.Xs[row] = row < 995 ? rig.Xs[0] : 100.5f;
-                    rig.Ys[row] = row < 995 ? rig.Ys[0] : 100.5f;
-                }
+                rig.Xs[row] = row < 995 ? rig.Xs[0] : 100.5f;
+                rig.Ys[row] = row < 995 ? rig.Ys[0] : 100.5f;
             }
-        );
+        });
 
         Assert.Equal(990, snapshot.PointCount);
         Assert.Equal(10, snapshot.ExcludedCount);
@@ -177,16 +174,13 @@ public sealed class SpatialChangedColumnTests
         var beforeLast = before[^2];
         long[] gone = [0, 1, 2, 3, 175, 176, 177, 178, 300, last];
 
-        var snapshot = Rebuild(
-            rig,
-            afterTable: () =>
+        var snapshot = Rebuild(rig, afterTable: () =>
+        {
+            foreach (var row in gone)
             {
-                foreach (var row in gone)
-                {
-                    rig.Xs[row] = float.NaN;
-                }
+                rig.Xs[row] = float.NaN;
             }
-        );
+        });
 
         Assert.Equal(Length, snapshot.PointCount);
         Assert.Equal(0, snapshot.ExcludedCount);

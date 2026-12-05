@@ -576,13 +576,11 @@ public sealed class MultiPanelTests
         var center = new Vector2((float)polar.CenterX, (float)polar.CenterY);
         var segments = f.Engine.Plan.List.Segments.ToArray();
         Assert.NotEmpty(segments);
-        Assert.All(
-            segments,
-            s =>
-                Assert.True(
-                    Math.Max((s.Start - center).Length(), (s.End - center).Length()) <= polar.Radius + PolarTransform.OuterTolerance + 1e-3,
-                    $"{s}"
-                )
+        Assert.All(segments, s =>
+            Assert.True(
+                Math.Max((s.Start - center).Length(), (s.End - center).Length()) <= polar.Radius + PolarTransform.OuterTolerance + 1e-3,
+                $"{s}"
+            )
         );
 
         f.Engine.Views.ZoomToRect(EngineFixture.Panel, center + new Vector2(20, -10), center + new Vector2(60, 30), animate: false);

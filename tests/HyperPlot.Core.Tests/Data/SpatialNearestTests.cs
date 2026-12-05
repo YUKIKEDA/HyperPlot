@@ -257,9 +257,8 @@ public sealed class SpatialNearestTests
         var tuning = new SpatialIndexTuning(LeafCapacity: 1, RowsPerUnit: 1 << 12, TableShare: 1e6, WideRows: 1L << 32);
         using var built = SpatialBuilt.Of(xs, ys, input, tuning: tuning);
         var snapshot = built.Snapshot;
-        Assert.Contains(
-            SpatialReference.Cells(snapshot, SpatialReference.Everything, 32),
-            cell => cell.Level == 3 && cell.Count == 1 && snapshot.CellBox(cell.Code, 3).CornerX == 10
+        Assert.Contains(SpatialReference.Cells(snapshot, SpatialReference.Everything, 32), cell =>
+            cell.Level == 3 && cell.Count == 1 && snapshot.CellBox(cell.Code, 3).CornerX == 10
         );
         var screen = new LinearScreen(1, 1, 0, 0);
 

@@ -612,29 +612,23 @@ public sealed class AxisSideTests : IDisposable
         var left = Snap(guides.Left - (axisWidth / 2.0), axisWidth);
         var bottom = Snap(guides.Top + guides.Height + (axisWidth / 2.0), axisWidth);
         Assert.Contains(segments, x => x.Start == new System.Numerics.Vector2(left, top) && x.End == new System.Numerics.Vector2(rightLine, top));
-        Assert.Contains(
-            segments,
-            x => x.Start == new System.Numerics.Vector2(rightLine, top) && x.End == new System.Numerics.Vector2(rightLine, bottom)
+        Assert.Contains(segments, x =>
+            x.Start == new System.Numerics.Vector2(rightLine, top) && x.End == new System.Numerics.Vector2(rightLine, bottom)
         );
         foreach (var pixel in guides.X2.Pixels)
         {
             var at = Snap(guides.Left + pixel, tickWidth);
-            Assert.Contains(
-                segments,
-                x =>
-                    x.Start == new System.Numerics.Vector2(at, top)
-                    && x.End == new System.Numerics.Vector2(at, Math.Min(top, guides.Top - t + halfTick))
+            Assert.Contains(segments, x =>
+                x.Start == new System.Numerics.Vector2(at, top) && x.End == new System.Numerics.Vector2(at, Math.Min(top, guides.Top - t + halfTick))
             );
         }
 
         foreach (var pixel in guides.Y2.Pixels)
         {
             var at = Snap(guides.Top + guides.Height - pixel, tickWidth);
-            Assert.Contains(
-                segments,
-                x =>
-                    x.Start == new System.Numerics.Vector2(rightLine, at)
-                    && x.End == new System.Numerics.Vector2(Math.Max(rightLine, guides.Left + guides.Width + t - halfTick), at)
+            Assert.Contains(segments, x =>
+                x.Start == new System.Numerics.Vector2(rightLine, at)
+                && x.End == new System.Numerics.Vector2(Math.Max(rightLine, guides.Left + guides.Width + t - halfTick), at)
             );
         }
 

@@ -58,19 +58,12 @@ public sealed class GeomRenderTests
         var x = table.Col<double>("x");
         var spec = Plot.Create(table)
             .Band(x, table.Col<double>("low"), table.Col<double>("high"), b => b.Fill(new Color(31, 119, 180, 90)).Label("band"))
-            .Area(
-                x,
-                table.Col<double>("area"),
-                0,
-                a => a.Fill(new Color(44, 160, 44, 110)).Outline(new StrokeSpec(new Color(20, 100, 20, 255), 1.5f)).Label("area")
+            .Area(x, table.Col<double>("area"), 0, a =>
+                a.Fill(new Color(44, 160, 44, 110)).Outline(new StrokeSpec(new Color(20, 100, 20, 255), 1.5f)).Label("area")
             )
             .Bar(x, table.Col<double>("bar"), 0, 3, b => b.Fill(new Color(214, 39, 40, 200)).Label("bar"))
-            .Rect(
-                table.Col<double>("x0"),
-                table.Col<double>("x1"),
-                table.Col<double>("y0"),
-                table.Col<double>("y1"),
-                r => r.Fill(new Color(148, 103, 189, 140)).Label("rect")
+            .Rect(table.Col<double>("x0"), table.Col<double>("x1"), table.Col<double>("y0"), table.Col<double>("y1"), r =>
+                r.Fill(new Color(148, 103, 189, 140)).Label("rect")
             )
             .ScaleY(Scale.Linear().WithDomain(-2.5, 6.5).WithTitle("Value"))
             .ScaleX(Scale.Linear().WithTitle("x"))
@@ -137,12 +130,8 @@ public sealed class GeomRenderTests
             .Step(x, table.Col<double>("after"), StepMode.After, l => l.Color(new Color(31, 119, 180, 255)).Label("after"))
             .Step(x, table.Col<double>("before"), StepMode.Before, l => l.Color(new Color(255, 127, 14, 255)).Label("before"))
             .Step(x, table.Col<double>("middle"), StepMode.Middle, l => l.Color(new Color(44, 160, 44, 255)).Label("middle"))
-            .Segment(
-                table.Col<double>("sx"),
-                table.Col<double>("sy"),
-                table.Col<double>("ex"),
-                table.Col<double>("ey"),
-                l => l.Color(new Color(148, 103, 189, 255)).Width(1.5f).Label("segment")
+            .Segment(table.Col<double>("sx"), table.Col<double>("sy"), table.Col<double>("ex"), table.Col<double>("ey"), l =>
+                l.Color(new Color(148, 103, 189, 255)).Width(1.5f).Label("segment")
             )
             .ErrorBar(x, table.Col<double>("lo"), table.Col<double>("hi"), 6, l => l.Color(new Color(214, 39, 40, 255)).Label("errorbar"))
             .ScaleY(Scale.Linear().WithDomain(0, 10).WithTitle("Value"))
@@ -419,12 +408,8 @@ public sealed class GeomRenderTests
         using var v = Column.Wrap(value);
         var table = DataTable.Create().Add("x0", xMin).Add("x1", xMax).Add("y0", yMin).Add("y1", yMax).Add("v", v).Build();
         var spec = Plot.Create(table)
-            .Rect(
-                table.Col<double>("x0"),
-                table.Col<double>("x1"),
-                table.Col<double>("y0"),
-                table.Col<double>("y1"),
-                r => r.ColorBy(table.Col<double>("v"))
+            .Rect(table.Col<double>("x0"), table.Col<double>("x1"), table.Col<double>("y0"), table.Col<double>("y1"), r =>
+                r.ColorBy(table.Col<double>("v"))
             )
             .ScaleColor(Scale.Sequential(ColorMaps.Viridis, Scale.Linear().WithTitle("Value")))
             .Title("Continuous color")
@@ -462,20 +447,13 @@ public sealed class GeomRenderTests
         var table = DataTable.Create().Add("name", Column.Categorical(names)).Add("y", y).Add("half", half).Build();
         var spec = Plot.Create(table)
             .Bar(table.Cat("name"), table.Col<double>("y"), 0, b => b.Fill(new Color(200, 200, 200, 255)))
-            .Text(
-                table.Cat("name"),
-                table.Col<double>("y"),
-                table.Col<double>("y"),
-                t =>
-                    t.Align(TextAlign.Center, TextBaseline.Bottom)
-                        .Offset(0, 4)
-                        .Format(static (v, d, out n) => v.TryFormat(d, out n, "N0", CultureInfo.InvariantCulture))
+            .Text(table.Cat("name"), table.Col<double>("y"), table.Col<double>("y"), t =>
+                t.Align(TextAlign.Center, TextBaseline.Bottom)
+                    .Offset(0, 4)
+                    .Format(static (v, d, out n) => v.TryFormat(d, out n, "N0", CultureInfo.InvariantCulture))
             )
-            .Text(
-                table.Cat("name"),
-                table.Col<double>("half"),
-                table.Cat("name"),
-                t => t.Rotation(TextRotation.Clockwise90).ColorBy(table.Cat("name"))
+            .Text(table.Cat("name"), table.Col<double>("half"), table.Cat("name"), t =>
+                t.Rotation(TextRotation.Clockwise90).ColorBy(table.Cat("name"))
             )
             .ScaleX(Scale.Band().WithTitle("Name"))
             .ScaleY(Scale.Linear().WithDomain(0, values.Max() * 1.2).WithTitle("Value"))
@@ -585,12 +563,8 @@ public sealed class GeomRenderTests
         using var y1 = Column.Wrap(new double[] { 48 });
         var table = DataTable.Create().Add("x0", x0).Add("x1", x1).Add("y0", y0).Add("y1", y1).Build();
         var spec = Plot.Create(table)
-            .Rect(
-                table.Col<double>("x0"),
-                table.Col<double>("x1"),
-                table.Col<double>("y0"),
-                table.Col<double>("y1"),
-                r => r.Fill(new Color(128, 128, 128, 255))
+            .Rect(table.Col<double>("x0"), table.Col<double>("x1"), table.Col<double>("y0"), table.Col<double>("y1"), r =>
+                r.Fill(new Color(128, 128, 128, 255))
             )
             .Image(Raster.Rgba(bytes, Width), i => i.Extent(0, 64, 0, 48).Opacity(0.8))
             .Title("RGBA image")

@@ -66,44 +66,41 @@ internal sealed class CategoryRuns
         var runs = new CategoryRuns(n, column.ChunkCount);
         var sync = new object();
         var (firstChunk, endChunk) = StatWork.ChunksOf(column, rows);
-        pool.RunChunks(
-                endChunk - firstChunk,
-                at =>
+        pool.RunChunks(endChunk - firstChunk, at =>
+            {
+                var chunk = firstChunk + at;
+                var (lo, hi) = StatWork.PartOf(column, chunk, rows);
+                var scratch = keys.Scratch();
+                var codes = keys.Codes(chunk, scratch)[lo..hi];
+                var start = ((long)chunk << Column.ChunkShift) + lo;
+                var counts = runs.ChunkCounts.AsSpan(chunk * n, n);
+                Span<long> first = n <= 256 ? stackalloc long[n] : new long[n];
+                Span<long> last = n <= 256 ? stackalloc long[n] : new long[n];
+                first.Fill(long.MaxValue);
+                last.Fill(-1);
+                for (var i = 0; i < codes.Length; i++)
                 {
-                    var chunk = firstChunk + at;
-                    var (lo, hi) = StatWork.PartOf(column, chunk, rows);
-                    var scratch = keys.Scratch();
-                    var codes = keys.Codes(chunk, scratch)[lo..hi];
-                    var start = ((long)chunk << Column.ChunkShift) + lo;
-                    var counts = runs.ChunkCounts.AsSpan(chunk * n, n);
-                    Span<long> first = n <= 256 ? stackalloc long[n] : new long[n];
-                    Span<long> last = n <= 256 ? stackalloc long[n] : new long[n];
-                    first.Fill(long.MaxValue);
-                    last.Fill(-1);
-                    for (var i = 0; i < codes.Length; i++)
+                    var code = codes[i];
+                    if (code >= 0)
                     {
-                        var code = codes[i];
-                        if (code >= 0)
-                        {
-                            counts[code]++;
-                            first[code] = Math.Min(first[code], start + i);
-                            last[code] = start + i;
-                        }
+                        counts[code]++;
+                        first[code] = Math.Min(first[code], start + i);
+                        last[code] = start + i;
                     }
-
-                    lock (sync)
-                    {
-                        for (var c = 0; c < n; c++)
-                        {
-                            runs.Count[c] += counts[c];
-                            runs.First[c] = Math.Min(runs.First[c], first[c]);
-                            runs.Last[c] = Math.Max(runs.Last[c], last[c]);
-                        }
-                    }
-
-                    keys.Return(scratch);
                 }
-            )
+
+                lock (sync)
+                {
+                    for (var c = 0; c < n; c++)
+                    {
+                        runs.Count[c] += counts[c];
+                        runs.First[c] = Math.Min(runs.First[c], first[c]);
+                        runs.Last[c] = Math.Max(runs.Last[c], last[c]);
+                    }
+                }
+
+                keys.Return(scratch);
+            })
             .GetAwaiter()
             .GetResult();
         return runs;
@@ -1217,25 +1214,22 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
 
         // Only the chunks the run lies in, and only its rows: the counts a chunk holds are the run's (row G6b).
         var (firstChunk, endChunk) = StatWork.ChunksOf(categories, rows);
-        pool.RunChunks(
-                endChunk - firstChunk,
-                at =>
+        pool.RunChunks(endChunk - firstChunk, at =>
+            {
+                var chunk = firstChunk + at;
+                var (lo, hi) = StatWork.PartOf(categories, chunk, rows);
+                var start = starts.AsSpan(chunk * n, n);
+                Span<long> positions = n <= 256 ? stackalloc long[n] : new long[n];
+                var scratch = keys.Scratch();
+                var codes = keys.Codes(chunk, scratch)[lo..hi];
+                foreach (var gather in gathers)
                 {
-                    var chunk = firstChunk + at;
-                    var (lo, hi) = StatWork.PartOf(categories, chunk, rows);
-                    var start = starts.AsSpan(chunk * n, n);
-                    Span<long> positions = n <= 256 ? stackalloc long[n] : new long[n];
-                    var scratch = keys.Scratch();
-                    var codes = keys.Codes(chunk, scratch)[lo..hi];
-                    foreach (var gather in gathers)
-                    {
-                        start.CopyTo(positions);
-                        gather.Copy(chunk, lo, codes, positions);
-                    }
-
-                    keys.Return(scratch);
+                    start.CopyTo(positions);
+                    gather.Copy(chunk, lo, codes, positions);
                 }
-            )
+
+                keys.Return(scratch);
+            })
             .GetAwaiter()
             .GetResult();
     }

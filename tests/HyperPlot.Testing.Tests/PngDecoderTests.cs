@@ -121,14 +121,8 @@ public sealed class PngDecoderTests
     [Fact]
     public void Decode_DataNotInflating_Throws()
     {
-        var png = Images.Png(
-            3,
-            3,
-            8,
-            6,
-            0,
-            Images.Rows(Images.Gradient(3, 3), 3, 3, filter: 0),
-            idat: data => [data[0], data[1], 0xFF, 0xFF, 0xFF, 0xFF]
+        var png = Images.Png(3, 3, 8, 6, 0, Images.Rows(Images.Gradient(3, 3), 3, 3, filter: 0), idat: data =>
+            [data[0], data[1], 0xFF, 0xFF, 0xFF, 0xFF]
         );
 
         var exception = Assert.Throws<InvalidDataException>(() => PngDecoder.Decode(png));

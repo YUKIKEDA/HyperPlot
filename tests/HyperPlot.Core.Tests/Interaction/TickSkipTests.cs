@@ -489,38 +489,32 @@ public sealed class TickSkipTests : IDisposable
         var (step, skips) = (0, new List<bool>());
         var recordings = engine.Plan!.Recordings;
         script.Wait(script.Step * 2);
-        script.Run(
-            engine,
-            _ =>
+        script.Run(engine, _ =>
+        {
+            if (step++ == 1)
             {
-                if (step++ == 1)
-                {
-                    skips.Add(engine.LastFrameSkipped);
-                }
-
-                backend.FramesInFlight = step == 1 ? 2 : 0;
-                if (step == 1)
-                {
-                    engine.Views.SetView(Panel, Views[1]);
-                }
+                skips.Add(engine.LastFrameSkipped);
             }
-        );
+
+            backend.FramesInFlight = step == 1 ? 2 : 0;
+            if (step == 1)
+            {
+                engine.Views.SetView(Panel, Views[1]);
+            }
+        });
         var first = (skips[0], engine.LastFrameSkipped, engine.Plan.Recordings - recordings);
 
         (step, requests, recordings) = (0, 0, engine.Plan.Recordings);
         var again = new InputScript();
         again.Wait(again.Step * 3);
-        again.Run(
-            engine,
-            _ =>
+        again.Run(engine, _ =>
+        {
+            backend.FramesInFlight = 2;
+            if (step++ == 0)
             {
-                backend.FramesInFlight = 2;
-                if (step++ == 0)
-                {
-                    engine.Views.SetView(Panel, Views[0]);
-                }
+                engine.Views.SetView(Panel, Views[0]);
             }
-        );
+        });
 
         Assert.Equal((true, false, 1), first);
         Assert.Equal((0, 4, true), (engine.Plan.Recordings - recordings, requests, engine.LastFrameSkipped));
