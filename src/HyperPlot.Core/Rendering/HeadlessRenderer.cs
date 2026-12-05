@@ -215,6 +215,16 @@ public sealed class HeadlessRenderer : IDisposable
     internal FrameScope BeginFrame() => _backend.BeginFrame();
 
     /// <summary>
+    /// Joins the engine's frame to the drawing tick of the backend's engines and returns whether the tick is skipped (design
+    /// §7.1 "tick を飛ばす", <see cref="ResidencyCache.JoinTick"/>). A headless render does not call it: it never skips.
+    /// </summary>
+    internal bool JoinTick(ref long tick)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _backend.Images.JoinTick(ref tick, _backend);
+    }
+
+    /// <summary>
     /// Keeps the image drawn so far in a target of the renderer's own (design §5.4, row I2b): the plot, before what the engine
     /// draws over it. The target is made the first time, and again for a new size.
     /// </summary>

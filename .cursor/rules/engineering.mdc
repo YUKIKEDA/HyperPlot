@@ -1,5 +1,5 @@
 ---
-description: Layout, targets, analyzers, and the local gate
+description: Layout, targets, analyzers, and the gate (the local check before a push, and CI)
 alwaysApply: true
 ---
 
@@ -30,11 +30,35 @@ Details: `docs/conventions.md`. C# style: `.cursor/rules/csharp.mdc`. Tests: `.c
 
 ## Gate
 
-`./build.ps1` before a PR. It runs tool restore, the CSharpier check, restore, then for Release and for Debug a build and every test project. Release is what ships; Debug runs the checks that only exist there (`Invariant.Fail` throws instead of ending the process). Hosted CI runs the same script, on Windows (the merge gate) and Linux. A step the gate needs later (a native library build) joins `build.ps1` and CI in the PR that adds what needs it. The shader generator (`tools/ShaderGen`) does not run in the gate: its output is committed, and a test compares the SHA-256 written in it with the HLSL's (design §5.7), so a shader changed without generating fails on every OS.
+The gate has two parts: the local check that an agent runs before each push, and CI, which runs `./build.ps1` for each push to a PR. This section is the one place that says what each part runs; the other rules point here.
 
-A change to files that the gate does not read gets no gate run, local or hosted: `./build.ps1` checks the format of C#, builds, and runs the tests, and reads no `*.md`, nothing under `docs/`, `.cursor/`, `.agents/`, or `.claude/`. Running it there verifies nothing about the change, takes the machine for a quarter of an hour, and stops on the flaky tests of open Issues. The CI workflow leaves such a change out by its paths. The PR's `## Verification` names what did check the change instead: the lint of added Japanese (`natural-japanese`), a search for each file, type, Issue, and figure the text cites, and `diff -r .agents/skills .claude/skills` when a skill changed. Before running a check, ask what in it reads the change; the owner asked this of PR #411's first gate runs, which had checked a rules-only branch three times.
+`./build.ps1` runs tool restore, the CSharpier check, restore, then for Release and for Debug a build and every test project. Release is what ships; Debug runs the checks that only exist there (`Invariant.Fail` throws instead of ending the process). CI runs it on Windows (the merge gate) and Linux. It stays runnable on this machine, and a person may run it before a PR (`CONTRIBUTING.md`); an agent does not run it for each PR. A step the gate needs later (a native library build) joins `build.ps1` and CI in the PR that adds what needs it. The shader generator (`tools/ShaderGen`) does not run in the gate: its output is committed, and a test compares the SHA-256 written in it with the HLSL's (design §5.7), so a shader changed without generating fails on every OS.
 
-The gate stops at the first step that fails, and Debug comes after Release. A report of a failed gate says which steps ran: the gate of PR #409's first head stopped in the Release WPF tests, so its Debug half had not run.
+The local check runs these steps in order and stops at the first that fails:
+
+1. `dotnet csharpier check .`
+2. `dotnet build HyperPlot.slnx -c Release` (warnings are errors). Debug too when the change touches code that differs in Debug: `Invariant.Fail`, `#if DEBUG`, a test that starts with `RequireDebugBuild()`.
+3. The related test classes, in one configuration (the one built; Debug when step 2 built Debug for the change): `dotnet test --project tests/<Project>.Tests --no-build -c Release -- --filter-class "<Namespace>.<Class>"`, with one `--filter-class` for each class (the options of the test executable are xUnit's, `.cursor/rules/testing.mdc`). The related classes are:
+   - the test class of each changed type (`FooTests` for `Foo`, `.cursor/rules/testing.mdc`, "Structure");
+   - every test class in which a changed shared type appears (a cache, a pool, a backend, a fixture, process-wide state), found by a search of `tests/` for the type's name (`rg -l '\bPlotWorkerPool\b' tests`);
+   - the Zero-Alloc tests of an allocation path the change touches (`.cursor/rules/bench.mdc`).
+   When it is not clear which classes those are, run the whole test project of each changed assembly, in one configuration. The WPF tests are left to CI; an agent runs one locally only to look into a failure, under the limits of `.cursor/rules/testing.mdc`.
+
+The build and the tests are machine-bound, and go through `tools/queue-run.ps1` as one run (`.cursor/rules/bench.mdc`). They now take minutes, not the quarter of an hour of the whole script.
+
+The whole suite, both configurations, both OSes, and the WPF tests run on CI only. After the push, the agent does not wait for CI: it goes on with the next work, follows the run in the background, and fixes the cause at once when the run fails (`.cursor/rules/workflow.mdc`, item 6). A PR reported ready carries CI's finished result for the pushed head, or says that the run has not finished.
+
+The owner decided this on 2026-12-05. Before, the agent ran the whole of `./build.ps1` for each PR: it took about 15 to 25 minutes, held the shared machine one run at a time, and kept measurements waiting, while CI runs the same steps anyway.
+
+A change to files that the gate does not read gets no local check and no CI run: `./build.ps1` checks the format of C#, builds, and runs the tests, and reads no `*.md`, nothing under `docs/`, `.cursor/`, `.agents/`, or `.claude/`. Running a check there verifies nothing about the change, takes the machine, and stops on the flaky tests of open Issues. The CI workflow leaves such a change out by its paths. The PR's `## Verification` names what did check the change instead: the lint of added Japanese (`natural-japanese`), a search for each file, type, Issue, and figure the text cites, and `diff -r .agents/skills .claude/skills` when a skill changed. Before running a check, ask what in it reads the change; the owner asked this of PR #411's first gate runs, which had checked a rules-only branch three times.
+
+`./build.ps1` stops at the first step that fails, and Debug comes after Release. A report of a failed CI run says which steps ran: the run of PR #409's first head stopped in the Release WPF tests, so its Debug half had not run.
+
+```text
+# BAD — changes M4Batch, runs ./build.ps1 for 25 minutes, then waits on CI before the next work
+# GOOD — csharpier check, Release build, M4BatchTests and the other classes that use M4Batch, through
+#        tools/queue-run.ps1; push; the next work starts; CI's result is read when it comes
+```
 
 A script calls an operating-system tool by its full path, not the first one on `PATH`: run from Git Bash, `tar` is GNU tar, which reads the `C:` of a path as a remote host (`System32/tar.exe` is the Windows one).
 

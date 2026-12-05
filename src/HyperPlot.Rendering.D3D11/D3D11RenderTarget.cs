@@ -78,7 +78,7 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
     public void Clear(Color color)
     {
         ThrowIfDisposed();
-        using var frame = _backend.BeginFrame();
+        using var frame = _backend.BeginSending();
 
         // The integer premultiplied value k, written as k / 255: the GPU's float-to-UNORM rounding gives back k exactly.
         var a = color.A;
@@ -106,7 +106,7 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
             );
         }
 
-        using var frame = _backend.BeginFrame();
+        using var frame = _backend.BeginSending();
         var context = _backend.Context;
         context->CopyResource((ID3D11Resource*)_staging, (ID3D11Resource*)_texture);
 
