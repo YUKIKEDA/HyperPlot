@@ -375,23 +375,24 @@ public sealed class FrameTests
     /// <remarks>
     /// Preconditions:
     /// - A WARP backend and a target (frame 0); a read back (frame 1) and reads of the count until it is 0; then the timer
-    ///   reads the sets of frames 2 and above as not ready; every time read is recorded.
+    ///   reads the sets of frames 2 and above as not ready, and every time read from then on is recorded.
     ///
     /// Steps:
     /// - Read the count; draw a frame and read it, three times. Let the sets be read; read the count until it is 0.
     ///
     /// Expected:
-    /// - The count is 0, 1, 2, 3. It comes back to 0, and the times of frames 2, 3, and 4 arrive, in that order, after those of
-    ///   frames 0 and 1.
+    /// - The count is 0, 1, 2, 3. It comes back to 0, and the times of frames 2, 3, and 4 arrive, in that order, and no other.
+    ///   Frames 0 and 1 are not compared: frame 0's time may be read in its own close, inside CreateRenderTarget, before
+    ///   any hook can be set (Issue #740).
     /// </remarks>
     [Fact]
     public void FramesInFlight_HeldFrames_CountsEachAndFallsBackWhenDone()
     {
         using var backend = D3D11Backend.Create(useWarp: true);
         using var target = backend.CreateRenderTarget(new RenderTargetDescription(8, 8));
+        Settle(backend, target);
         var times = new List<GpuFrameTime>();
         backend.Timer.TestTimed = times.Add;
-        Settle(backend, target);
         backend.Timer.TestHold = frame => frame >= 2;
         var list = Line();
 
@@ -405,7 +406,7 @@ public sealed class FrameTests
         Assert.Equal([0, 1, 2, 3], counts.ToArray());
         backend.Timer.TestHold = null;
         Assert.True(SpinWait.SpinUntil(() => backend.FramesInFlight == 0, 30_000), "The count did not come back to 0.");
-        Assert.Equal([0L, 1, 2, 3, 4], times.Select(t => t.Frame).ToArray());
+        Assert.Equal([2L, 3, 4], times.Select(t => t.Frame).ToArray());
     }
 
     /// <summary>
@@ -415,7 +416,7 @@ public sealed class FrameTests
     /// <remarks>
     /// Preconditions:
     /// - A WARP backend and a target, settled to no unfinished frame as in the test above (frames 0 and 1); the timer reads
-    ///   the sets of frames 2 and above as not ready.
+    ///   the sets of frames 2 and above as not ready, and every time read from then on is recorded.
     ///
     /// Steps:
     /// - Note the set the next frame takes and the last time; open and close an outermost frame (frame 2) with nothing in
@@ -423,17 +424,17 @@ public sealed class FrameTests
     ///
     /// Expected:
     /// - After the empty frames the count is 0, the set the next frame takes and the last time are as noted. After the draw
-    ///   the count is 1, and the next set is the one after the noted set. The times that arrive are of frames 0, 1, and 4:
-    ///   the empty frames have none.
+    ///   the count is 1, and the next set is the one after the noted set. The only time that arrives is frame 4's: the empty
+    ///   frames have none. Frames 0 and 1 are not compared, as in the test above.
     /// </remarks>
     [Fact]
     public void FramesInFlight_FrameThatSendsNothing_IsNotCountedAndTakesNoSet()
     {
         using var backend = D3D11Backend.Create(useWarp: true);
         using var target = backend.CreateRenderTarget(new RenderTargetDescription(8, 8));
+        Settle(backend, target);
         var times = new List<GpuFrameTime>();
         backend.Timer.TestTimed = times.Add;
-        Settle(backend, target);
         backend.Timer.TestHold = frame => frame >= 2;
         var (set, last) = (backend.Timer.NextSet, backend.LastFrameTime);
 
@@ -449,7 +450,7 @@ public sealed class FrameTests
         Assert.Equal((1, (set + 1) % D3D11FrameTimer.Sets), (backend.FramesInFlight, backend.Timer.NextSet));
         backend.Timer.TestHold = null;
         Assert.True(SpinWait.SpinUntil(() => backend.FramesInFlight == 0, 30_000), "The count did not come back to 0.");
-        Assert.Equal([0L, 1, 4], times.Select(t => t.Frame).ToArray());
+        Assert.Equal([4L], times.Select(t => t.Frame).ToArray());
     }
 
     /// <summary>
