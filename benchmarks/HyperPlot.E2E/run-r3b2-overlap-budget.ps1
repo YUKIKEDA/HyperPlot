@@ -120,6 +120,7 @@ $machineLog = "$Out.machine.log"
 $clockLog = "$Out.clocks.csv"
 $exe = Join-Path $publish 'HyperPlot.E2E.exe'
 $failed = 0
+$outRuns = 0
 $ran = [System.Collections.Generic.List[object]]::new()
 
 function Write-Out([string] $text) {
@@ -161,9 +162,22 @@ function Write-Clocks([string] $name, [string[]] $lines) {
     }
 }
 
-# One run of the scene; a run that fails or passes its time limit is written and counted, and the next runs
-# (.cursor/rules/bench.mdc).
+# One run of the scene. A run whose sleeps woke too late (benchmarks/Shared/TickTimer.cs, Issue #702) does not
+# count: it is counted and run again, two times at most.
 function Invoke-Scene([string] $name, [string[]] $arguments, [string] $program = $exe, [string] $scene = 'points') {
+    for ($again = 0; $again -le 2; $again++) {
+        $lines = Invoke-SceneOnce $(if ($again -gt 0) { "$name, again $again" } else { $name }) $arguments $program $scene
+        if (-not ($lines -like 'sleep lateness out of bounds*')) {
+            return
+        }
+
+        $script:outRuns++
+    }
+}
+
+# One run of the scene; a run that fails or passes its time limit is written and counted, and the next runs
+# (.cursor/rules/bench.mdc). Returns the lines the run printed.
+function Invoke-SceneOnce([string] $name, [string[]] $arguments, [string] $program, [string] $scene) {
     $began = Get-Date
     Write-Out "=== $name started $($began.ToString('HH:mm:ss')): $scene $($arguments -join ' ')"
     $stdout = "$Out.run.txt"
@@ -189,6 +203,8 @@ function Invoke-Scene([string] $name, [string[]] $arguments, [string] $program =
     if ("$code" -ne '0') {
         $script:failed++
     }
+
+    return $lines
 }
 
 # 1e7 points, discs of 6 DIPs at an opacity of 0.6, 600 frames after the warm-up.
@@ -923,7 +939,7 @@ finally {
         Remove-Item -LiteralPath $publish -Recurse -Force
     }
 
-    Write-Out "## runs that failed: $failed; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
+    Write-Out "## runs that failed: $failed; runs marked out by their sleep lateness: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
     Write-Out "DONE $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 }
 

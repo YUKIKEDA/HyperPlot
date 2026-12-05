@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Runtime.InteropServices;
+using HyperPlot.Benchmarks.Shared;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering.D3D11;
 
@@ -12,7 +12,7 @@ namespace HyperPlot.E2E;
 /// frame every 16.7 ms or more. Each frame's CPU time (the view's change and <see cref="PlotEngine.RenderFrame"/>), its
 /// GPU time, and its allocations.
 /// </summary>
-internal static partial class AnnotationsScene
+internal static class AnnotationsScene
 {
     private const int Warmup = 30;
     private const int Count = 1024;
@@ -70,7 +70,7 @@ internal static partial class AnnotationsScene
         var period = TimeSpan.FromMilliseconds(1000.0 / 60);
 
         // A wait of a few milliseconds needs the timer's finer step (.cursor/rules/bench.mdc).
-        _ = TimeBeginPeriod(1);
+        TickTimer.Begin();
         for (var f = 0; f < total; f++)
         {
             var bytes = GC.GetAllocatedBytesForCurrentThread();
@@ -89,11 +89,13 @@ internal static partial class AnnotationsScene
             var left = period - Stopwatch.GetElapsedTime(start);
             if (left > TimeSpan.Zero)
             {
-                Thread.Sleep(left);
+                TickTimer.Sleep(left);
             }
+
+            TickTimer.Record(start);
         }
 
-        _ = TimeEndPeriod(1);
+        TickTimer.End();
         var kept = cpu.Skip(Warmup).ToArray();
         var gpuKept = gpu.ToArray();
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"annotations={Count} shapes={shapes} frames={frames} (after {Warmup})"));
@@ -117,14 +119,9 @@ internal static partial class AnnotationsScene
                 $"allocated after warm-up: {allocated.Skip(Warmup).Sum()} bytes over {frames} frames; in the last 300 frames: {allocated.TakeLast(300).Sum()} bytes"
             )
         );
+        _ = TickTimer.Report();
         return 0;
     }
-
-    [LibraryImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
-    private static partial uint TimeBeginPeriod(uint period);
-
-    [LibraryImport("winmm.dll", EntryPoint = "timeEndPeriod")]
-    private static partial uint TimeEndPeriod(uint period);
 
     private static double Percentile(double[] values, double share)
     {

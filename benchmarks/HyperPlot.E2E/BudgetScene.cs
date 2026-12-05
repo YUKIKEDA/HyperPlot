@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using HyperPlot.Benchmarks.Shared;
 using HyperPlot.DataPath;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering;
@@ -35,7 +36,7 @@ internal static class BudgetScene
     {
         const string Usage =
             "budget full <dir> <count> | budget fill <dir> <count> [frame file] | budget two | budget figure <raw|dense> <dir> [frame file] [count of dense, 1e8 by default] [plots, 4 by default] | budget engines <count> <move|still> [frame file]";
-        _ = PointsScene.TimeBeginPeriod(1);
+        TickTimer.Begin();
         try
         {
             return args.Length switch
@@ -68,7 +69,8 @@ internal static class BudgetScene
         }
         finally
         {
-            _ = PointsScene.TimeEndPeriod(1);
+            _ = TickTimer.Report();
+            TickTimer.End();
         }
     }
 
@@ -870,9 +872,10 @@ internal static class BudgetScene
         var left = Period - Stopwatch.GetElapsedTime(start);
         if (left > TimeSpan.Zero)
         {
-            Thread.Sleep(left);
+            TickTimer.Sleep(left);
         }
 
+        TickTimer.Record(start);
         return cpu;
     }
 
@@ -917,9 +920,10 @@ internal static class BudgetScene
         var left = Period - Stopwatch.GetElapsedTime(start);
         if (left > TimeSpan.Zero)
         {
-            Thread.Sleep(left);
+            TickTimer.Sleep(left);
         }
 
+        TickTimer.Record(start);
         return (cpu, bytes);
     }
 }

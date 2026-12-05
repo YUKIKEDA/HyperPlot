@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
+using HyperPlot.Benchmarks.Shared;
 using HyperPlot.DataPath;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering.D3D11;
@@ -116,7 +117,7 @@ internal static class HitTestScene
             : [(PointDraw.Auto, 2, Places), (PointDraw.Auto, 16, Places)];
 
         using var backend = D3D11Backend.Create();
-        _ = PointsScene.TimeBeginPeriod(1);
+        TickTimer.Begin();
         try
         {
             _ = DensityScene.Warm(backend);
@@ -234,7 +235,8 @@ internal static class HitTestScene
         }
         finally
         {
-            _ = PointsScene.TimeEndPeriod(1);
+            _ = TickTimer.Report();
+            TickTimer.End();
         }
     }
 
@@ -303,7 +305,7 @@ internal static class HitTestScene
                 .Build();
 
         using var backend = D3D11Backend.Create();
-        _ = PointsScene.TimeBeginPeriod(1);
+        TickTimer.Begin();
         try
         {
             _ = DensityScene.Warm(backend);
@@ -373,7 +375,8 @@ internal static class HitTestScene
         }
         finally
         {
-            _ = PointsScene.TimeEndPeriod(1);
+            _ = TickTimer.Report();
+            TickTimer.End();
         }
 
         // Sets the view (and a new node of the same columns, which keeps the index) and draws until the frame is final.

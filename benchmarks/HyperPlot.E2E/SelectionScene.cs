@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
+using HyperPlot.Benchmarks.Shared;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering.D3D11;
 
@@ -61,7 +62,7 @@ internal static class SelectionScene
 
         using var backend = D3D11Backend.Create();
         using var engine = new PlotEngine(backend, 1920, 1080);
-        _ = PointsScene.TimeBeginPeriod(1);
+        TickTimer.Begin();
         try
         {
             var run = new Runner(engine, backend);
@@ -151,7 +152,8 @@ internal static class SelectionScene
         }
         finally
         {
-            _ = PointsScene.TimeEndPeriod(1);
+            _ = TickTimer.Report();
+            TickTimer.End();
         }
     }
 
@@ -249,8 +251,10 @@ internal static class SelectionScene
             var left = Period - Stopwatch.GetElapsedTime(start);
             if (left > TimeSpan.Zero)
             {
-                Thread.Sleep(left);
+                TickTimer.Sleep(left);
             }
+
+            TickTimer.Record(start);
         }
     }
 }

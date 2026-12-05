@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using HyperPlot.Benchmarks.Shared;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering;
 using HyperPlot.Rendering.D3D11;
@@ -64,7 +65,7 @@ internal static class ViewsScene
             (plots[k], autoPlots[k]) = (Make(drawing), Make(PointDraw.Auto));
         }
 
-        _ = PointsScene.TimeBeginPeriod(1);
+        TickTimer.Begin();
         using var device = D3D11Backend.Create();
         var backend = new PointsScene.CountingBackend(device);
         var pool = new PlotWorkerPool(Math.Max(1, Environment.ProcessorCount - 1));
@@ -175,8 +176,10 @@ internal static class ViewsScene
                 var left = Period - Stopwatch.GetElapsedTime(start);
                 if (left > TimeSpan.Zero)
                 {
-                    Thread.Sleep(left);
+                    TickTimer.Sleep(left);
                 }
+
+                TickTimer.Record(start);
             }
 
             var seconds = Stopwatch.GetElapsedTime(began).TotalSeconds;
@@ -350,7 +353,8 @@ internal static class ViewsScene
         }
         finally
         {
-            _ = PointsScene.TimeEndPeriod(1);
+            _ = TickTimer.Report();
+            TickTimer.End();
             foreach (var engine in engines)
             {
                 engine.Dispose();

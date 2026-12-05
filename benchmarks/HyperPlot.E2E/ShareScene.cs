@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
+using HyperPlot.Benchmarks.Shared;
 using HyperPlot.DataPath;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering;
@@ -42,7 +43,7 @@ internal static class ShareScene
         }
 
         var count = (long)double.Parse(args[2], CultureInfo.InvariantCulture);
-        _ = PointsScene.TimeBeginPeriod(1);
+        TickTimer.Begin();
         try
         {
             return args[0] switch
@@ -75,7 +76,8 @@ internal static class ShareScene
         }
         finally
         {
-            _ = PointsScene.TimeEndPeriod(1);
+            _ = TickTimer.Report();
+            TickTimer.End();
         }
     }
 
@@ -759,7 +761,12 @@ internal static class ShareScene
         var left = Period - Stopwatch.GetElapsedTime(start);
         if (pace && left > TimeSpan.Zero)
         {
-            Thread.Sleep(left);
+            TickTimer.Sleep(left);
+        }
+
+        if (pace)
+        {
+            TickTimer.Record(start);
         }
 
         return (cpu, bytes);

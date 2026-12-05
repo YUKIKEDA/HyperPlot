@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
+using HyperPlot.Benchmarks.Shared;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering;
 using HyperPlot.Rendering.D3D11;
@@ -342,7 +343,7 @@ internal static partial class PointsScene
         var period = TimeSpan.FromMilliseconds(1000.0 / 60);
 
         // A wait of a few milliseconds needs the timer's finer step: by default a sleep ends on a 15.6 ms tick (.cursor/rules/bench.mdc).
-        _ = TimeBeginPeriod(1);
+        TickTimer.Begin();
         var (runs, drawn, highlighted) = (new int[total], new long[total], new int[total]);
 
         // Each frame's allocations by stage (the view's change, the drawing, the rest of the frame), its GPU time put on the
@@ -401,12 +402,13 @@ internal static partial class PointsScene
             var left = period - Stopwatch.GetElapsedTime(start);
             if (left > TimeSpan.Zero)
             {
-                Thread.Sleep(left);
+                TickTimer.Sleep(left);
             }
+
+            TickTimer.Record(start);
         }
 
         var seconds = Stopwatch.GetElapsedTime(began).TotalSeconds;
-        _ = TimeEndPeriod(1);
 
         // The cores the other processes used over the frames: the machine's busy time less this process's (.cursor/rules/bench.mdc).
         var others = ((MachineBusy() - busyFrom) - (Environment.CpuUsage.TotalTime - ownFrom)).TotalSeconds / seconds;
@@ -416,6 +418,8 @@ internal static partial class PointsScene
         {
             Edge(engine, first, views, (dense, upper, bin, predicted, atFour), level ? 0 : (edgeTo - edgeFrom) / 150, spot && !level, csv);
         }
+
+        TickTimer.End();
 
         // Hit tests at seeded pixels of the whole view, each timed alone.
         engine.Views.SetView(panel, new PanelView2D(ViewRange.FromValues(0, 100), ViewRange.FromValues(0, 100)));
@@ -546,6 +550,7 @@ internal static partial class PointsScene
             PrintLargestBin(engine, Make(PointDraw.Auto), panel, views.AsSpan(Warmup), diameter);
         }
 
+        _ = TickTimer.Report();
         return 0;
     }
 
@@ -743,8 +748,10 @@ internal static partial class PointsScene
             var left = TimeSpan.FromMilliseconds(1000.0 / 60) - Stopwatch.GetElapsedTime(start);
             if (left > TimeSpan.Zero)
             {
-                Thread.Sleep(left);
+                TickTimer.Sleep(left);
             }
+
+            TickTimer.Record(start);
         }
 
         if (csv is not null)
@@ -878,12 +885,6 @@ internal static partial class PointsScene
         var layer = plan.Layers[0];
         return (layer is SplitPlan split ? split.Parts.FirstOrDefault() : layer) as IndexedPointPlan;
     }
-
-    [System.Runtime.InteropServices.LibraryImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
-    internal static partial uint TimeBeginPeriod(uint period);
-
-    [System.Runtime.InteropServices.LibraryImport("winmm.dll", EntryPoint = "timeEndPeriod")]
-    internal static partial uint TimeEndPeriod(uint period);
 
     [System.Runtime.InteropServices.LibraryImport("kernel32.dll", EntryPoint = "GetSystemTimes")]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]

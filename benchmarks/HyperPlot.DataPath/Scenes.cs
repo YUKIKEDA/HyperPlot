@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using HyperPlot.Benchmarks.Shared;
 
 namespace HyperPlot.DataPath;
 
@@ -48,8 +49,9 @@ internal static class Scenes
         var pool = PlotWorkerPool.Shared;
         Prepare(options);
 
-        // Windows wakes a sleeping thread on its timer tick, 15.6 ms by default; 1 ms keeps the frames 16.7 ms apart.
-        _ = NativeMethods.TimeBeginPeriod(1);
+        // Windows wakes a sleeping thread on its timer tick, 15.6 ms by default; 1 ms keeps the frames 16.7 ms apart, and the
+        // watch checks that it did (Issue #702).
+        TickTimer.Begin();
         for (var run = 1; run <= 2; run++)
         {
             using var column = Column.MapFile<float>(options.File);
@@ -69,6 +71,7 @@ internal static class Scenes
             using var pyramid = pool.BuildPyramid(column);
             while (true)
             {
+                var tick = Stopwatch.GetTimestamp();
                 var frameStart = clock.Elapsed;
                 var result = M4.Extract(x, pyramid, default, boundaries, points);
                 var extract = (clock.Elapsed - frameStart).TotalMilliseconds;
@@ -93,14 +96,17 @@ internal static class Scenes
                 var next = FramePeriod * frames;
                 while (clock.Elapsed < next)
                 {
-                    Thread.Sleep(1);
+                    TickTimer.Sleep(TimeSpan.FromMilliseconds(1));
                 }
+
+                TickTimer.Record(tick);
             }
 
             pyramid.Completion.Wait();
+            _ = TickTimer.Report(string.Create(CultureInfo.InvariantCulture, $"run {run}"));
         }
 
-        _ = NativeMethods.TimeEndPeriod(1);
+        TickTimer.End();
     }
 
     /// <summary>

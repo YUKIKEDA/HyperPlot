@@ -24,7 +24,8 @@ $publishes = @{ base = (Join-Path $dev 'r3c2-pub-base'); head = (Join-Path $dev 
 $machineLog = "$Out.machine.log"
 $clockLog = "$Out.clocks.csv"
 $failed = 0
-$ran = [System.Collections.Generic.List[object]]::new()
+$outRuns = 0
+$ran =[System.Collections.Generic.List[object]]::new()
 
 function Write-Out([string] $text) {
     $text | Out-File -FilePath $Out -Append -Encoding utf8
@@ -63,8 +64,22 @@ function Write-Clocks([string] $name, [string[]] $lines) {
     }
 }
 
-# One run of the scene; a run that fails or passes its time limit is written and counted, and the next runs.
+# One run of the scene. A run whose sleeps woke too late (benchmarks/Shared/TickTimer.cs, Issue #702) does not
+# count: it is counted and run again, two times at most. The base's build has no such check.
 function Invoke-Scene([string] $name, [string] $program, [string[]] $arguments) {
+    for ($again = 0; $again -le 2; $again++) {
+        $lines = Invoke-SceneOnce $(if ($again -gt 0) { "$name, again $again" } else { $name }) $program $arguments
+        if (-not ($lines -like 'sleep lateness out of bounds*')) {
+            return
+        }
+
+        $script:outRuns++
+    }
+}
+
+# One run of the scene; a run that fails or passes its time limit is written and counted, and the next runs. Returns the
+# lines the run printed.
+function Invoke-SceneOnce([string] $name, [string] $program, [string[]] $arguments) {
     $began = Get-Date
     Write-Out "=== $name started $($began.ToString('HH:mm:ss')): points $($arguments -join ' ')"
     $stdout = "$Out.run.txt"
@@ -87,6 +102,8 @@ function Invoke-Scene([string] $name, [string] $program, [string[]] $arguments) 
     if ("$code" -ne '0') {
         $script:failed++
     }
+
+    return $lines
 }
 
 function Publish([string] $tree, [string] $folder) {
@@ -175,7 +192,7 @@ finally {
     }
 
     $left = @($publishes.Values) + @($baseTree) | Where-Object { Test-Path $_ }
-    Write-Out "## runs that failed: $failed; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $($left -join ', ')"
+    Write-Out "## runs that failed: $failed; runs marked out by their sleep lateness: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $($left -join ', ')"
     Write-Out "DONE $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 }
 

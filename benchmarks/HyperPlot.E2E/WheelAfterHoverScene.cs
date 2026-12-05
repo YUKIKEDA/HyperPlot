@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
-using System.Runtime.InteropServices;
+using HyperPlot.Benchmarks.Shared;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering;
 using HyperPlot.Rendering.D3D11;
@@ -15,7 +15,7 @@ namespace HyperPlot.E2E;
 /// the plot kept) and then turns the wheel once (in and out in turn), a frame every 16.7 ms or more. The CPU time and the
 /// allocations of the wheel's frame (the wheel event and <see cref="PlotEngine.RenderFrame"/>) and of the hover's frames.
 /// </summary>
-internal static partial class WheelAfterHoverScene
+internal static class WheelAfterHoverScene
 {
     private const int Warmup = 10;
 
@@ -90,7 +90,7 @@ internal static partial class WheelAfterHoverScene
         var period = TimeSpan.FromMilliseconds(1000.0 / 60);
 
         // A wait of a few milliseconds needs the timer's finer step (.cursor/rules/bench.mdc).
-        _ = TimeBeginPeriod(1);
+        TickTimer.Begin();
         for (var c = 0; c < total; c++)
         {
             for (var h = 0; h < hovers; h++)
@@ -111,6 +111,7 @@ internal static partial class WheelAfterHoverScene
                 }
 
                 Wait(period - elapsed);
+                TickTimer.Record(start);
             }
 
             var wheelStartBytes = GC.GetAllocatedBytesForCurrentThread();
@@ -121,9 +122,10 @@ internal static partial class WheelAfterHoverScene
             wheelCpu[c] = wheelElapsed.TotalMilliseconds;
             wheelBytes[c] = GC.GetAllocatedBytesForCurrentThread() - wheelStartBytes;
             Wait(period - wheelElapsed);
+            TickTimer.Record(wheelStart);
         }
 
-        _ = TimeEndPeriod(1);
+        TickTimer.End();
         var wheel = wheelCpu.Skip(Warmup).ToArray();
         var hover = hoverCpu.ToArray();
         Console.WriteLine(
@@ -154,6 +156,7 @@ internal static partial class WheelAfterHoverScene
                 $"allocated after warm-up: wheel {wheelBytes.Skip(Warmup).Sum()} bytes over {cycles} frames; hover {hoverBytes} bytes over {hover.Length} frames"
             )
         );
+        _ = TickTimer.Report();
         return 0;
     }
 
@@ -165,15 +168,9 @@ internal static partial class WheelAfterHoverScene
     {
         if (left > TimeSpan.Zero)
         {
-            Thread.Sleep(left);
+            TickTimer.Sleep(left);
         }
     }
-
-    [LibraryImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
-    private static partial uint TimeBeginPeriod(uint period);
-
-    [LibraryImport("winmm.dll", EntryPoint = "timeEndPeriod")]
-    private static partial uint TimeEndPeriod(uint period);
 
     private static double Percentile(double[] values, double share)
     {

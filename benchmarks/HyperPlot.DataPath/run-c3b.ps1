@@ -14,6 +14,24 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$outRuns = 0
+
+# A run of the scene that queries a frame every 16.7 ms during the build. A run whose sleeps woke too late
+# (benchmarks/Shared/TickTimer.cs, Issue #702) does not count: it is counted and run again, two times at most.
+function Invoke-Paced([scriptblock] $run) {
+    for ($again = 0; $again -le 2; $again++) {
+        $marked = $false
+        & $run | ForEach-Object {
+            $marked = $marked -or "$_" -like 'sleep lateness out of bounds*'
+            $_
+        }
+        if (-not $marked) {
+            return
+        }
+
+        $script:outRuns++
+    }
+}
 
 function Invoke-Round([int] $round) {
     Write-Output "round=$round"
@@ -22,10 +40,10 @@ function Invoke-Round([int] $round) {
         $workerOrder = if ($round % 2) { @('8', 'default') } else { @('default', '8') }
         foreach ($workers in $workerOrder) {
             if ($workers -eq '8') {
-                & $Exe spatial --file $File --distribution $distribution --cold --workers 8
+                Invoke-Paced { & $Exe spatial --file $File --distribution $distribution --cold --workers 8 }
             }
             else {
-                & $Exe spatial --file $File --distribution $distribution --cold
+                Invoke-Paced { & $Exe spatial --file $File --distribution $distribution --cold }
             }
         }
     }
@@ -39,7 +57,7 @@ try {
         & $Exe hash-points --file $File
         $order = if ($distribution -eq 'uniform') { $DensitySplit } else { [array]::Reverse($DensitySplit); $DensitySplit }
         foreach ($split in $order) {
-            & $Exe spatial --file $File --distribution $distribution --workers 8 --density-split $split
+            Invoke-Paced { & $Exe spatial --file $File --distribution $distribution --workers 8 --density-split $split }
         }
     }
 
@@ -53,4 +71,6 @@ finally {
             Remove-Item $path
         }
     }
+
+    Write-Output "runs marked out by their sleep lateness: $outRuns"
 }
