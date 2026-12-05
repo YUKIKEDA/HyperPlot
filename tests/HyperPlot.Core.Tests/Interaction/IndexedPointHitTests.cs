@@ -194,6 +194,139 @@ public sealed class IndexedPointHitTests
         Assert.True(passed > 0);
     }
 
+    /// <summary>
+    /// A thinned Points layer of parts of uneven rows draws, and answers with, each part's points by the part's own block
+    /// (design §6.3 "間引いている `Points` の層", §5.5.2 "ブロック", row R3b3): the points the hit test takes as drawn are
+    /// those the pages of the step hold, at every position of every part, with blocks of 32,768 for the part of 9 tenths
+    /// of the rows and 1,024 for those of 2 %.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 655,359 seeded points over [0, 100]², colored by a category whose names take runs of 589,824 rows (9 pages) and
+    ///   five of 13,107 (0.9 and 0.02 of the rows), drawn as Points of 1 DIP at the whole view, 640 × 360, on a null
+    ///   backend whose budget is the case's share of the layer's 12 bytes a point: 0.75 (step 1, 1/2) or 0.02 (step 6,
+    ///   1/64); every page sent at the step, and what each upload staged kept by slot.
+    ///
+    /// Steps:
+    /// - For every page of every part, request it with the part's block (32,768 or 1,024) at the step, and build what it
+    ///   must hold from the copy by the pages' walk: of each block of n points, its points k × 104,729 modulo n for k under
+    ///   n × 2^−step, marking their positions.
+    /// - Ask the part for the points its hit test takes as drawn, at each position of its copy.
+    /// - At 60 cursors over the panel, hit test in XY with a radius of 8 pixels.
+    ///
+    /// Expected:
+    /// - Every part drew at the step. Every request finds its page on the GPU at the step, and the page holds exactly the
+    ///   points built.
+    /// - The drawn points agree with the marked positions at every position of every part.
+    /// - Some cursors find a point; each found row is a marked point's.
+    /// </remarks>
+    /// <param name="step">The step the layer draws.</param>
+    /// <param name="share">The budget as a share of the bytes of all the layer's pages.</param>
+    [Theory]
+    [InlineData(1, 0.75)]
+    [InlineData(6, 0.02)]
+    public void ThinnedPoints_UnevenParts_DrawAndAnswerByEachPartsBlock(int step, double share)
+    {
+        int[] rows = [589_824, 13_107, 13_107, 13_107, 13_107, 13_107];
+        int[] blocks = [32_768, 1_024, 1_024, 1_024, 1_024, 1_024];
+        var count = rows.Sum();
+        var random = new Random(625);
+        var xs = Enumerable.Range(0, count).Select(_ => random.NextDouble() * 100).ToArray();
+        var ys = Enumerable.Range(0, count).Select(_ => random.NextDouble() * 100).ToArray();
+        var names = rows.SelectMany((n, part) => Enumerable.Repeat((string?)$"k{part}", n)).ToArray();
+        using var x = Column.Wrap(xs);
+        using var y = Column.Wrap(ys);
+        var table = DataTable.Create().Add("x", x).Add("y", y).Add("c", Column.Categorical(names)).Build();
+        var budget = (long)(count * (long)HyperPlot.Rendering.PointPages.PointBytes * share);
+        var backend = new NullBackend { Images = new HyperPlot.Rendering.ResidencyCache(budget) };
+        var sent = new Dictionary<int, ResidentPoint[]>();
+        backend.Sending = cache =>
+        {
+            foreach (var upload in cache.Points.Uploads)
+            {
+                sent[upload.Slot] = cache.Points.Staged(upload).ToArray();
+            }
+        };
+        using var engine = Drawn(
+            backend,
+            Plot.Create(table)
+                .Point(table.Col<double>("x"), table.Col<double>("y"), p => p.Draw(PointDraw.Points).Size(1).ColorBy(table.Cat("c")))
+                .ScaleColor(Scale.Ordinal()),
+            (0, 100, 0, 100)
+        );
+        var parts = ((SplitPlan)engine.Plan!.Layers[0]).Parts.Cast<IndexedPointPlan>().ToArray();
+        Assert.Equal(rows.Length, parts.Length);
+        var pages = backend.Images.Points;
+        var drawnRow = new bool[count];
+        for (var p = 0; p < parts.Length; p++)
+        {
+            Assert.Equal((step, false), (parts[p].DrawnStep, parts[p].DrewDensity));
+            var snapshot = parts[p].SpatialIndex!.Acquire();
+            try
+            {
+                Assert.Equal(rows[p], snapshot.PointCount);
+                var marked = new bool[snapshot.PointCount];
+                var copyRows = new long[snapshot.PointCount];
+                snapshot.ReadRows(0, copyRows);
+                for (var page = 0; (long)page * HyperPlot.Rendering.PointPages.PagePoints < snapshot.PointCount; page++)
+                {
+                    var pageStart = page * HyperPlot.Rendering.PointPages.PagePoints;
+                    var copy = new ResidentPoint[HyperPlot.Rendering.PointPages.PointsOf(snapshot, page)];
+                    snapshot.ReadBlock(pageStart, copy);
+                    var expected = new List<ResidentPoint>();
+                    for (var start = 0; start < copy.Length; start += blocks[p])
+                    {
+                        var length = Math.Min(blocks[p], copy.Length - start);
+                        var from = 0;
+                        for (var k = 0; k < length >> step; k++)
+                        {
+                            expected.Add(copy[start + from]);
+                            marked[pageStart + start + from] = true;
+                            from = (int)((from + (long)HyperPlot.Rendering.PointPages.Stride) % length);
+                        }
+                    }
+
+                    var slot = pages.Request(snapshot, page, blocks[p], step);
+                    Assert.True(slot >= 0, $"Page {page} of part {p} is not on the GPU with a block of {blocks[p]}.");
+                    Assert.Equal(step, pages.StepOf(slot));
+                    Assert.Equal(expected, sent[slot]);
+                }
+
+                var drawn = parts[p].DrawnPoints;
+                for (var position = 0; position < marked.Length; position++)
+                {
+                    if (marked[position] != drawn.Draws(position))
+                    {
+                        Assert.Fail($"Part {p}, position {position}: the hit test takes it as drawn: {drawn.Draws(position)}.");
+                    }
+
+                    drawnRow[copyRows[position]] = marked[position];
+                }
+            }
+            finally
+            {
+                snapshot.Release();
+            }
+        }
+
+        // A hit for each part at most: more room than the parts.
+        var hits = new SeriesHit[8];
+        var found = 0;
+        for (var k = 0; k < 60; k++)
+        {
+            var cursor = Pixel(engine, 100 * ((k % 10) + 0.5) / 10, 100 * ((k / 10) + 0.5) / 6);
+            var answered = engine.HitTest(cursor, 8, HitMode.XY, hits);
+            Assert.InRange(answered, 0, rows.Length);
+            foreach (var hit in hits[..answered])
+            {
+                Assert.True(drawnRow[hit.Row], $"At {cursor}: row {hit.Row} is not drawn.");
+                found++;
+            }
+        }
+
+        Assert.True(found > 0);
+    }
+
     /// <summary>The kinds of bins a density draws (design §5.5.2 "水準の選び方").</summary>
     public enum BinKind
     {

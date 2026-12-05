@@ -8,9 +8,9 @@ namespace HyperPlot.Rendering;
 /// points of a spatial snapshot's copy, or the rest of it, 12 bytes a point. Core decides which pages stay, by the byte
 /// budget it shares with the tiles and one least-recently-used order over the tiles and the pages (design §5.5.2 "1 つの
 /// LRU"), and the frame sends the pages the workers have read; the
-/// backend makes a buffer for each and draws from it. A page is cut into blocks of a size its layer's parts set (row R3b2,
-/// design §5.5.2 "ブロック"), and holds each block's points in steps of <see cref="Stride"/> through the copy's order, so a
-/// page is drawn by whole blocks.
+/// backend makes a buffer for each and draws from it. A page is cut into blocks of a size its part's share of the panel's
+/// rows sets (rows R3b2 and R3b3, design §5.5.2 "ブロック"), and holds each block's points in steps of
+/// <see cref="Stride"/> through the copy's order, so a page is drawn by whole blocks.
 /// </summary>
 /// <remarks>
 /// The frame's thread never reads a copy (design §5.5.2 "ページの読み出し", row R3b2): a page not on the GPU takes a read
@@ -26,10 +26,10 @@ internal sealed class PointPages
     /// <summary>The bytes of a point on the GPU.</summary>
     internal const int PointBytes = 12;
 
-    /// <summary>The most points of a block: half a page, the block of a layer of one part.</summary>
+    /// <summary>The most points of a block: half a page, the block of a layer of one part in its panel.</summary>
     internal const int MaxBlockPoints = 32_768;
 
-    /// <summary>The fewest points of a block that is not a page's last: the block of a layer of 64 parts or more.</summary>
+    /// <summary>The fewest points of a block that is not a page's last: the block of a part of 1/64 of its panel's rows or less.</summary>
     internal const int MinBlockPoints = 512;
 
     /// <summary>
@@ -271,14 +271,23 @@ internal sealed class PointPages
     internal Action<SpatialSnapshot, int>? TestRead { get; set; }
 
     /// <summary>
-    /// Returns the points of a block of a layer's pages (design §5.5.2 "ブロック"): 32,768 over the parts, rounded up to a
-    /// power of two, from 512 to 32,768. A block's size divides a page's, so no block crosses a page.
+    /// Returns the points of a block of a part's pages (design §5.5.2 "ブロック"): 32,768 times the part's share of the
+    /// panel's rows, rounded up to a power of two, from 512 to 32,768. It is the first of 512, 1,024, … whose product with
+    /// the panel's rows is at least 32,768 times the part's rows, so a share of exactly 1/2^k is not rounded up; a part of
+    /// no row, and every part of a panel of no row, has 512. A block's size divides a page's, so no block crosses a page.
     /// </summary>
-    /// <param name="parts">The parts of the layer that lie over one another in a panel, 1 or more.</param>
-    internal static int BlockPoints(int parts)
+    /// <param name="rows">
+    /// The part's rows: the rows gathered into it, those whose x or y is not finite too, as its share of the resident cells
+    /// counts them.
+    /// </param>
+    /// <param name="panelRows">
+    /// The rows of the layer's parts on the index path that lie over one another in the part's panel, the part's own
+    /// included: a facet's other panels are not counted. Below 2^48, so that both products fit a <see cref="long"/>.
+    /// </param>
+    internal static int BlockPoints(long rows, long panelRows)
     {
         var block = MinBlockPoints;
-        while (block < MaxBlockPoints && (long)block * parts < MaxBlockPoints)
+        while (block < MaxBlockPoints && block * panelRows < MaxBlockPoints * rows)
         {
             block *= 2;
         }
