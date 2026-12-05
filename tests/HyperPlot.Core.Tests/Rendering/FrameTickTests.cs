@@ -435,6 +435,45 @@ public sealed class FrameTickTests : IDisposable
     }
 
     /// <summary>
+    /// An engine with no mark that is already in the tick, drawn from inside another engine's frame by a user's
+    /// <see cref="IScale"/>, throws before it enters the tick (design §8.4 "再入"): the open frame's tick, its choice, and its
+    /// upload count stay as they were. Before the check came first, the entry started a new tick under the open frame.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - On one null backend: engine B of a line, drawn first in the tick with no mark; 1,234 bytes counted as staged in
+    ///   the tick. Engine A of a line whose y scale is a user's identity scale that, at its first call once the specs are
+    ///   set, reads the tick, draws B with no mark, keeps what it throws, and reads the tick again.
+    ///
+    /// Steps:
+    /// - Draw A with no mark: it joins B's tick.
+    ///
+    /// Expected:
+    /// - B's frame threw <see cref="InvalidOperationException"/> and recorded nothing. Inside A's frame, the tick's number,
+    ///   its upload count of 1,234, and the cache's frame are the same after the throw as before it. A recorded once, and
+    ///   no plan's frame is open.
+    /// </remarks>
+    [Fact]
+    public void Reentry_NoMarkEngineAlreadyInTheTick_ThrowsBeforeItEnters()
+    {
+        var backend = new NullBackend();
+        using var b = Engine(backend, Line());
+        var scale = new Reentering(b, backend);
+        using var a = Engine(backend, Line() with { ScaleY = Scale.Transform(scale).WithDomain(-2, 2) });
+        b.RenderFrame();
+        backend.Images.Count(1234);
+        var recordings = b.Plan!.Recordings;
+        scale.Armed = true;
+        a.RenderFrame();
+
+        Assert.IsType<InvalidOperationException>(scale.Caught);
+        Assert.Equal(recordings, b.Plan.Recordings);
+        Assert.Equal(scale.Before, scale.After);
+        Assert.Equal(1234, scale.Before.Bytes);
+        Assert.Equal((1, false), (a.Plan!.Recordings, backend.Tick.PlanFrameOpen));
+    }
+
+    /// <summary>
     /// A new time scale makes both engines of the backend record again at their next frames, not copy the plots they kept
     /// for the frames of the mouse alone; the same value again does not; setting it asks neither for a frame (design §8.4
     /// "倍率").
@@ -653,10 +692,10 @@ public sealed class FrameTickTests : IDisposable
     }
 
     /// <summary>
-    /// A user's identity scale that draws an engine at its first call once armed (the spec checks before it is), and keeps
-    /// what the frame throws.
+    /// A user's identity scale that draws an engine at its first call once armed (the spec checks before it is), keeps what
+    /// the frame throws, and, with a backend, reads its tick before and after the call.
     /// </summary>
-    private sealed class Reentering(PlotEngine? inner) : IScale
+    private sealed class Reentering(PlotEngine? inner, NullBackend? backend = null) : IScale
     {
         private bool _drawn;
 
@@ -664,11 +703,18 @@ public sealed class FrameTickTests : IDisposable
 
         public Exception? Caught { get; private set; }
 
+        /// <summary>Gets the tick's number, its upload count, and the cache's frame before the inner call.</summary>
+        public (long Number, long Bytes, long Frame) Before { get; private set; }
+
+        /// <summary>Gets the same after the inner call.</summary>
+        public (long Number, long Bytes, long Frame) After { get; private set; }
+
         public void Forward(ReadOnlySpan<double> values, Span<double> destination)
         {
             if (Armed && !_drawn && inner is not null)
             {
                 _drawn = true;
+                Before = Read();
                 try
                 {
                     inner.RenderFrame();
@@ -677,11 +723,16 @@ public sealed class FrameTickTests : IDisposable
                 {
                     Caught = e;
                 }
+
+                After = Read();
             }
 
             values.CopyTo(destination);
         }
 
         public void Inverse(ReadOnlySpan<double> values, Span<double> destination) => values.CopyTo(destination);
+
+        private (long Number, long Bytes, long Frame) Read() =>
+            backend is null ? default : (backend.Tick.Number, backend.Tick.BytesThisTick, backend.Images.Frame);
     }
 }

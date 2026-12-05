@@ -109,8 +109,18 @@ public sealed class FrameTick
     /// </summary>
     /// <param name="tick">The user's last tick, 0 before its first; set to the tick it is in.</param>
     /// <param name="stamp">The host's mark of its display tick, compared for equality only; null for none.</param>
-    internal void Enter(ref long tick, TimeSpan? stamp)
+    /// <param name="plan">The user's plan, null before it has one: a user whose plan's frame is open may enter again.</param>
+    /// <exception cref="InvalidOperationException">
+    /// Another plan's frame is open (design §8.4 "再入"): the user's Render would be inside that plan's, on the same thread.
+    /// The check comes before the entry, so that the open plan's tick, its choice, and its upload count stay as they are.
+    /// </exception>
+    internal void Enter(ref long tick, TimeSpan? stamp, ResidencyCache.SharingPlan? plan = null)
     {
+        if (_open is not null && !ReferenceEquals(_open, plan))
+        {
+            throw Reentered();
+        }
+
         if (stamp is { } mark ? !_stamped || mark != _stamp : tick == _number)
         {
             Start(stamp);

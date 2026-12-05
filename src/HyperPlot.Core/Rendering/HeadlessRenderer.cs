@@ -116,7 +116,9 @@ public sealed class HeadlessRenderer : IDisposable
     /// time scale's domain reaches outside the years 1 to 9999, a <see cref="TickFormatter"/> or
     /// <see cref="TimeTickFormatter"/> returns false or a length outside 0 to 64, or a default label does not fit 64
     /// characters (design §4.6). Shaping a text failed, or the texts' glyphs need more than 8 atlas pages (design §5.6). An
-    /// exception that a user's <see cref="IScale"/>, tick format, or <see cref="IGeom"/> throws comes out as it is.
+    /// exception that a user's <see cref="IScale"/>, tick format, or <see cref="IGeom"/> throws comes out as it is. The call
+    /// comes from inside the Render of another plan of the same backend, on the same thread, such as from a user's
+    /// <see cref="IScale"/> (design §8.4 "再入"): nothing of that plan's frame or tick changes.
     /// </exception>
     /// <exception cref="GpuDeviceLostException">The device was lost; the next frame makes it again, and the image is gone.</exception>
     /// <exception cref="ObjectDisposedException">The renderer, its backend, or its pool was disposed.</exception>
@@ -127,7 +129,7 @@ public sealed class HeadlessRenderer : IDisposable
 
         // A headless render is a user of the backend's tick with no mark (design §8.4 "tick の始め方"): it joins the tick
         // the engines draw in, or starts a new one when it drew in that tick already. It never skips.
-        _backend.Tick.Enter(ref _tick, null);
+        _backend.Tick.Enter(ref _tick, null, Sharing);
         Render(plot, [], null);
     }
 
@@ -210,6 +212,12 @@ public sealed class HeadlessRenderer : IDisposable
     /// (<see cref="Render(PlotSpec)"/>, <see cref="Render(FigureSpec)"/>) enters with no mark.
     /// </summary>
     internal FrameTick Tick => _backend.Tick;
+
+    /// <summary>
+    /// Gets the cache's item of the plan the renderer draws, the plot's alone or the figure's; null before it has one. The
+    /// tick lets it enter again while its frame is open (design §8.4 "再入").
+    /// </summary>
+    internal ResidencyCache.SharingPlan? Sharing => _plan?.Sharing ?? _figure?.Sharing;
 
     /// <summary>Gets the backend, whose unfinished frames the tick's choice counts (design §8.4 "飛ばすもの").</summary>
     internal IGpuBackend Backend => _backend;
@@ -358,7 +366,7 @@ public sealed class HeadlessRenderer : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         // A user of the tick with no mark, as for a plot.
-        _backend.Tick.Enter(ref _tick, null);
+        _backend.Tick.Enter(ref _tick, null, Sharing);
         Render(figure, null, null);
     }
 

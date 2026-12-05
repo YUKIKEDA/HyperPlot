@@ -351,7 +351,7 @@ public sealed partial class PlotEngine : IDisposable
     /// backend it draws in the tick, and compared for equality only; null, the default, for none: an application's own
     /// loop, an input script, or a test.
     /// </param>
-    /// <exception cref="InvalidOperationException">The call comes from another thread, or the plot fails as <see cref="HeadlessRenderer.Render(PlotSpec)"/> says for a cause other than a layer's work, or a <see cref="TooltipFormatter"/> wrote a length outside 0 to its span's.</exception>
+    /// <exception cref="InvalidOperationException">The call comes from another thread, or from inside the frame of another engine or renderer of the same backend (design §8.4 "再入"), which it leaves as it is, or the plot fails as <see cref="HeadlessRenderer.Render(PlotSpec)"/> says for a cause other than a layer's work, or a <see cref="TooltipFormatter"/> wrote a length outside 0 to its span's.</exception>
     /// <exception cref="ArgumentException">The plot does not check.</exception>
     /// <exception cref="GpuDeviceLostException">The device was lost.</exception>
     /// <exception cref="ObjectDisposedException">The engine was disposed.</exception>
@@ -370,7 +370,7 @@ public sealed partial class PlotEngine : IDisposable
         // #705, 2026-12-05): until it draws, it has no layout, and Describe, HitTest, and the view operations would throw
         // after a RenderFrame that a host or an application takes as the first frame.
         var ticks = _renderer.Tick;
-        ticks.Enter(ref _tick, tick);
+        ticks.Enter(ref _tick, tick, _renderer.Sharing);
         if (tick is not null && ticks.Choose(_renderer.Backend) && _drawn)
         {
             // Two unfinished frames or more (design §7.1 "tick を飛ばす"): nothing is recorded, sent, or moved, and the frame
