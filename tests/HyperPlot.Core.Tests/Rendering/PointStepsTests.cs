@@ -65,7 +65,7 @@ public sealed class PointStepsTests
     /// <remarks>
     /// Preconditions:
     /// - The built index of 66,536 uniform points: page 0 of 65,536 points and page 1 of 1,000 (blocks of 512 and 488 for
-    ///   the block of 512 points).
+    ///   the block of 512 points; one short block for 1,024, a part's of 2 % of its panel's rows, row R3b3).
     ///
     /// Steps:
     /// - For each page, stage it at step 0 in one cache and at the step of the case in another, and read the staged points.
@@ -79,6 +79,7 @@ public sealed class PointStepsTests
     [InlineData(PointPages.MaxBlockPoints, 4)]
     [InlineData(PointPages.MinBlockPoints, 9)]
     [InlineData(PointPages.MinBlockPoints, 3)]
+    [InlineData(1_024, 6)]
     public void Page_OfAStep_HoldsTheFirstPointsOfEachBlock(int block, int step)
     {
         var (xs, ys) = SpatialData.Uniform(PointPages.PagePoints + 1_000, seed: 674);
@@ -105,6 +106,38 @@ public sealed class PointStepsTests
 
         // A block of 512 points at 1/512 keeps one point; the 488 of page 1's last block keep none.
         Assert.Equal((1, 0), (PointPages.Kept(512, 9, 1), PointPages.Kept(488, 9, 1)));
+    }
+
+    /// <summary>
+    /// A whole block keeps exactly the step's share of its points at every step, whatever the part's block (design §5.5.2
+    /// "段", row R3b3): the blocks and the steps are powers of two, so the floor takes nothing off, and parts of different
+    /// blocks in one layer draw the same share of each whole block.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - None.
+    ///
+    /// Steps:
+    /// - For blocks of 512, 1,024, and 32,768 points and each step from 0 (1) to 9 (1/512), ask for the points a whole
+    ///   block keeps, and for those a whole page of such blocks holds.
+    ///
+    /// Expected:
+    /// - The block keeps its points × 2^−step, at least 1; the page holds 65,536 × 2^−step.
+    /// </remarks>
+    /// <param name="block">The points of a block.</param>
+    [Theory]
+    [InlineData(PointPages.MinBlockPoints)]
+    [InlineData(1_024)]
+    [InlineData(PointPages.MaxBlockPoints)]
+    public void Kept_OfAWholeBlock_IsExactlyTheStepsShare(int block)
+    {
+        for (var step = 0; step <= PointPages.Halvings; step++)
+        {
+            var share = 1.0 / (1 << step);
+            Assert.Equal((int)(block * share), PointPages.Kept(block, step, 1));
+            Assert.Equal((int)(PointPages.PagePoints * share), PointPages.KeptOfPage(PointPages.PagePoints, block, step, 1));
+            Assert.True(PointPages.Kept(block, step, 1) >= 1);
+        }
     }
 
     /// <summary>
@@ -583,9 +616,9 @@ public sealed class PointStepsTests
     /// - A copy of 66,536 points: page 0 and a page of 1,000, whose last block is shorter than the others.
     ///
     /// Steps:
-    /// - For blocks of 32,768 and 512 points at steps 1, 3, and 9, mark the positions a page of the step holds by the
-    ///   pages' own walk (the block's point k on the GPU is its point k × 104,729 modulo n of the copy), and ask
-    ///   <see cref="DrawnPoints"/> for each position.
+    /// - For blocks of 32,768, 1,024 (a part's of 2 % of its panel's rows, row R3b3), and 512 points at steps 1, 3, 6,
+    ///   and 9, mark the positions a page of the step holds by the pages' own walk (the block's point k on the GPU is its
+    ///   point k × 104,729 modulo n of the copy), and ask <see cref="DrawnPoints"/> for each position.
     ///
     /// Expected:
     /// - The two agree at every position; the first drawn position from each block's start is the one the walk marks first.
@@ -595,6 +628,7 @@ public sealed class PointStepsTests
     [InlineData(PointPages.MaxBlockPoints, 3)]
     [InlineData(PointPages.MinBlockPoints, 9)]
     [InlineData(PointPages.MinBlockPoints, 3)]
+    [InlineData(1_024, 6)]
     public void DrawnPoints_AreThoseThePagesOfTheStepHold(int block, int step)
     {
         const int Count = PointPages.PagePoints + 1_000;

@@ -307,12 +307,13 @@ public sealed class ResidentMarkerTests
     /// - The two pictures are the same, byte for byte, and hold pixels that differ from the first pixel's color.
     /// - The blocks in view hold fewer points than their pages: the two renders drew different runs.
     /// </remarks>
-    /// <param name="parts">The parts of the layer.</param>
+    /// <param name="parts">The parts of the layer, of the same rows.</param>
+    /// <param name="block">The points of a block of each part: 32,768 times its share of the panel's rows, 1 or 1/8.</param>
     /// <param name="count">The points of the layer.</param>
     [Theory]
-    [InlineData(1, 400_000)]
-    [InlineData(8, 800_000)]
-    public void BlocksInView_DrawTheSamePixelsAsWholePages(int parts, int count)
+    [InlineData(1, 32_768, 400_000)]
+    [InlineData(8, 4_096, 800_000)]
+    public void BlocksInView_DrawTheSamePixelsAsWholePages(int parts, int block, int count)
     {
         const int Width = 320;
         const int Height = 240;
@@ -351,7 +352,6 @@ public sealed class ResidentMarkerTests
             var layer = renderer.Plan!.Layers[0];
             var plans = layer is SplitPlan split ? split.Parts.Cast<IndexedPointPlan>().ToArray() : [(IndexedPointPlan)layer];
             Assert.Equal(parts, plans.Length);
-            var block = PointPages.BlockPoints(parts);
             foreach (var plan in plans)
             {
                 var snapshot = plan.SpatialIndex!.Acquire();

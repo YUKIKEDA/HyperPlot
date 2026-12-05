@@ -772,8 +772,8 @@ internal sealed class PointBudget
 
 /// <summary>
 /// What the parts of one point layer on the index path share in a panel (design §5.5.2 "ブロック", "濃さの上端 m"): their
-/// number, which sets the points of a block of their pages, and the top of the density's scale, the largest normalized bin
-/// of every part's drawn pieces. Another panel's parts are not among them.
+/// rows, of which each part's share sets the points of a block of its pages, and the top of the density's scale, the
+/// largest normalized bin of every part's drawn pieces. Another panel's parts are not among them.
 /// </summary>
 /// <remarks>One thread at a time: the frame's. After the parts' list has grown, a frame allocates nothing.</remarks>
 internal sealed class DensityPanel
@@ -785,13 +785,18 @@ internal sealed class DensityPanel
     public double Top { get; private set; }
 
     /// <summary>
-    /// Gets the number of the layer's parts in the panel, a part of no point too (design §5.5.2 "ブロック"): the parts that
-    /// lie over one another, which set the points of a block of their pages.
+    /// Gets the rows of the layer's parts in the panel, those of a part of no finite point too (design §5.5.2 "部分の行"):
+    /// the rows of the parts that lie over one another, R of each part's share. The parts are all added when the plan is
+    /// made, before any recording, and a column's length never changes, so it stays the same for the plan's life.
     /// </summary>
-    public int PartCount => _parts.Count;
+    public long Rows { get; private set; }
 
-    /// <summary>Adds a part of the layer in the panel.</summary>
-    public void Add(IndexedPointPlan part) => _parts.Add(part);
+    /// <summary>Adds a part of the layer in the panel, of the given number of rows.</summary>
+    public void Add(IndexedPointPlan part, long rows)
+    {
+        _parts.Add(part);
+        Rows += rows;
+    }
 
     /// <summary>
     /// Sets each part's drawing for the frame, once a frame, and takes the top: the largest of the parts' that draw a

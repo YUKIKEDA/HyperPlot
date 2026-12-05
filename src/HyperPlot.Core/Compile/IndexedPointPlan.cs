@@ -135,6 +135,9 @@ internal sealed class IndexedPointPlan : LayerPlan
     private readonly SpatialIndexing _indexing;
     private readonly int _layer;
 
+    // The part's rows (design §5.5.2 "部分の行"): its share of the panel's rows sets its block, and its share of the layer's rows its cells.
+    private readonly long _rowCount;
+
     // The switch the layer's parts share, in every panel, and what they share in this panel (design §5.5.2 "`Auto` の切り替え").
     private readonly DensitySwitch _switch;
     private readonly DensityPanel _panel;
@@ -203,11 +206,12 @@ internal sealed class IndexedPointPlan : LayerPlan
         SetColumns(spec.X.Column, spec.Y.Column);
         (_pool, _xTransform, _yTransform, _indexing) = (build.Pool, build.XTransform, build.YTransform, build.Indexing);
         _layer = build.Layer;
-        _indexing.Enter(build.Layer, RowCount(spec, rows));
+        _rowCount = RowCount(spec, rows);
+        _indexing.Enter(build.Layer, _rowCount);
         _switch = _indexing.SwitchOf(build.Layer);
         _switch.Add(this);
         _panel = _indexing.PanelOf(build, build.Layer);
-        _panel.Add(this);
+        _panel.Add(this, _rowCount);
     }
 
     /// <summary>Gets a value indicating whether the last recording drew a density (row R3b1). Tests only.</summary>
@@ -280,6 +284,19 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// <summary>Gets the step the last recording drew raw points at: 0 for every point. Tests only.</summary>
     internal int DrawnStep => _drawnStep;
 
+    /// <summary>
+    /// Gets the points the last recording's hit test takes as drawn in the part's full snapshot (design §6.3 "間引いている
+    /// `Points` の層"): those of its blocks at its step. Tests only.
+    /// </summary>
+    internal DrawnPoints DrawnPoints => _snapshot is { } snapshot ? DrawnOf(snapshot) : default;
+
+    /// <summary>
+    /// Gets the points of a block of the part's pages (design §5.5.2 "ブロック"): by its share of the panel's rows, the same
+    /// for the recording's runs, the pages' keys, the points a page holds, and the hit test's drawn points. Measurements
+    /// read it to show the block each part draws with.
+    /// </summary>
+    internal int Block => PointPages.BlockPoints(_rowCount, _panel.Rows);
+
     // The steps a halving of the cache the part last recorded with.
     private int StepsPerHalving => _cache?.StepsPerHalving ?? 1;
 
@@ -318,7 +335,7 @@ internal sealed class IndexedPointPlan : LayerPlan
                 Rows = Rows,
                 XTransform = _xTransform,
                 YTransform = _yTransform,
-                CellLimit = _indexing.CellShare(_layer, RowCount(point, Rows)),
+                CellLimit = _indexing.CellShare(_layer, _rowCount),
             };
             _index = ((ISpatialColumn)point.X.Column).BuildSpatialIndex(_pool, point.Y.Column, input);
             _indexing.Building = _index;
@@ -433,10 +450,10 @@ internal sealed class IndexedPointPlan : LayerPlan
         );
         var pages = context.Images.Points;
 
-        // The blocks of the part's pages, by the layer's parts in the panel (design §5.5.2 "ブロック"): the view does not
+        // The blocks of the part's pages, by its share of the panel's rows (design §5.5.2 "ブロック"): the view does not
         // change them. The run being made is blocks of one page that follow one another, recorded when the next range does
         // not touch it (design §5.5.2 "見えるブロックだけを描く").
-        var block = PointPages.BlockPoints(_panel.PartCount);
+        var block = Block;
         var whole = pages.DrawsWholePages;
 
         // The cells whose points the view draws, found by the scan before the recording, in the copy's order.
@@ -483,6 +500,9 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// <summary>Returns the step the layer draws at this frame (design §5.5.2 "`Points` と予算"): its switch's for a <see cref="PointDraw.Points"/> layer, every point otherwise.</summary>
     private int StepOf(PointLayerSpec point) => point.Draw == PointDraw.Points ? Math.Max(0, _switch.Step) : 0;
 
+    /// <summary>Returns the points of a snapshot the part draws at the last recording's step, in the blocks of its pages (design §6.3).</summary>
+    private DrawnPoints DrawnOf(SpatialSnapshot snapshot) => new(snapshot.PointCount, Block, _drawnStep, StepsPerHalving);
+
     /// <summary>
     /// Answers a hit test with what the part draws (design §6.3 "散布の索引の道", row R3c, Issue #471): its raw points by the
     /// search over its index, measured where the vertex shader draws them and only those drawn inside the panel (Issue
@@ -523,7 +543,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         var y = new AxisMap(scan.Y, transform, ofX: false, snapshot.YRange.Origin);
         var screen = new DrawnScreen(x, y);
         var scratch = scan.Scratch ??= new SpatialNearestScratch();
-        var drawn = new DrawnPoints(snapshot.PointCount, PointPages.BlockPoints(_panel.PartCount), _drawnStep, perHalving);
+        var drawn = DrawnOf(snapshot);
         var found = snapshot.Nearest(ref screen, scan.PanelBox, scan.Along, scan.Across, scan.Radius, _markerRadius, scan.Mode, scratch, drawn);
         if (!found.Found)
         {
