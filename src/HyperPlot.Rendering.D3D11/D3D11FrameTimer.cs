@@ -36,6 +36,15 @@ internal sealed unsafe class D3D11FrameTimer
 
     internal D3D11FrameTimer(D3D11Backend backend) => _backend = backend;
 
+    // Spike #641: the sets read, those dropped without a time, the last dropped frame and why (1 disjoint, 2 end before start),
+    // and the frames that sent nothing or found the ring full.
+    internal long SpikeRead;
+    internal long SpikeDropped;
+    internal long SpikeDroppedFrame = -1;
+    internal int SpikeDropReason;
+    internal long SpikeUnsent;
+    internal long SpikeFull;
+
     /// <summary>Gets the time of the newest frame whose time is known.</summary>
     internal GpuFrameTime? Last { get; private set; }
 
@@ -118,6 +127,7 @@ internal sealed unsafe class D3D11FrameTimer
         _frame = -1;
         if (_pending == Sets)
         {
+            SpikeFull++;
             return;
         }
 
@@ -141,6 +151,7 @@ internal sealed unsafe class D3D11FrameTimer
         _frame = -1;
         if (!_sent)
         {
+            SpikeUnsent++;
             return;
         }
 
@@ -234,6 +245,15 @@ internal sealed unsafe class D3D11FrameTimer
 
             _oldest = (_oldest + 1) % Sets;
             _pending--;
+            SpikeRead++;
+            if (info.Disjoint || end < start)
+            {
+                // Spike #641: a set read and dropped without a time.
+                SpikeDropped++;
+                SpikeDroppedFrame = set.Frame;
+                SpikeDropReason = info.Disjoint ? 1 : 2;
+            }
+
             if (!info.Disjoint && !TestDisjoint && info.Frequency > 0 && end >= start)
             {
                 // The ticks of the GPU clock over its frequency in Hz (design §5.3).

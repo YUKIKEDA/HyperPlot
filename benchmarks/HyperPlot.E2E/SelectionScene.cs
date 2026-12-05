@@ -93,6 +93,12 @@ internal static class SelectionScene
                 return 1;
             }
 
+            if (Environment.GetEnvironmentVariable("HP641_EXIT") == "1")
+            {
+                Console.Error.WriteLine("spike641 calibrated");
+                return 0;
+            }
+
             // Made before the frames, so that a frame's allocations are the engine's own. Each holds every point.
             Selection2D[] rectangles =
             [
@@ -193,20 +199,38 @@ internal static class SelectionScene
         public bool Calibrate()
         {
             var offsets = new long[3];
+            var timer = backend.Timer;
+            var timed = new List<string>();
+            timer.TestTimed = t => timed.Add(string.Create(CultureInfo.InvariantCulture, $"{t.Frame}@r{_rendered}/b{backend.FramesBegun}:{t.Duration.TotalMilliseconds:F2}ms"));
+            void State(string at) =>
+                Console.Error.WriteLine(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"spike641 {at} rendered={_rendered} begun={backend.FramesBegun} last={backend.LastFrameTime?.Frame} pending={timer.Pending} read={timer.SpikeRead} dropped={timer.SpikeDropped} droppedFrame={timer.SpikeDroppedFrame} reason={timer.SpikeDropReason} unsent={timer.SpikeUnsent} full={timer.SpikeFull} provisional={engine.IsProvisional} fraction={engine.PointFraction} timed=[{string.Join(' ', timed)}]"
+                    )
+                );
+            State("before");
+            timed.Clear();
             for (var k = 0; k < offsets.Length; k++)
             {
                 Render();
                 var number = _rendered - 1;
+                State($"pair{k}-first number={number}");
+                timed.Clear();
                 Thread.Sleep(100);
                 Render();
                 if (backend.LastFrameTime is not { } time)
                 {
+                    State($"pair{k}-none");
                     return false;
                 }
 
                 offsets[k] = time.Frame - number;
+                State($"pair{k}-second offset={offsets[k]}");
+                timed.Clear();
             }
 
+            timer.TestTimed = null;
             _offset = offsets[0];
             return offsets[1] == offsets[0] && offsets[2] == offsets[0];
         }
