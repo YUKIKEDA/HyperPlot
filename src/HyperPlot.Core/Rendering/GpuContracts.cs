@@ -42,8 +42,11 @@ public interface IGpuBackend : IDisposable
 
     /// <summary>
     /// Opens a frame and returns its scope, whose <see cref="FrameScope.Dispose"/> closes it (design §5.2): use
-    /// <c>using var frame = backend.BeginFrame();</c>. Frames nest; the outermost one gets a number and its GPU time. After a
-    /// device loss, makes the device and every render target again, cleared to transparent; what they held is gone.
+    /// <c>using var frame = backend.BeginFrame();</c>. Frames nest; the outermost one gets a number, and its GPU time from its
+    /// first call that sends commands (<see cref="CreateRenderTarget"/>, <see cref="Draw"/>, <see cref="Copy"/>,
+    /// <see cref="IRenderTarget.Clear"/>, <see cref="IRenderTarget.ReadPixels"/>, a host's copy): one that calls none sends
+    /// nothing when it closes, has no time, and is not in <see cref="FramesInFlight"/>. After a device loss, makes the device
+    /// and every render target again, cleared to transparent; what they held is gone.
     /// </summary>
     /// <returns>The scope of the frame.</returns>
     /// <exception cref="InvalidOperationException">After a device loss, the device or a render target could not be made again; the backend stays lost, and the next frame tries again.</exception>
@@ -106,6 +109,17 @@ public interface IGpuBackend : IDisposable
     /// none.
     /// </summary>
     GpuFrameTime? LastFrameTime { get; }
+
+    /// <summary>
+    /// Gets the number of closed outermost frames the GPU is not known to have finished (design §5.2 "終わっていないフレーム"),
+    /// read without waiting for the GPU: a <see cref="Interaction.PlotEngine"/> skips a tick while it is 2 or more (design
+    /// §7.1 "tick を飛ばす"). An outermost frame that called nothing that sends commands is not counted. A read that sees
+    /// the device lost throws, as any call that sees it does, so that an engine that skips its ticks opens no frame and still
+    /// learns of the loss. 0 while the device is lost and after <see cref="IDisposable.Dispose"/>; allocates nothing. The
+    /// default is 0, for a backend that does not count: its engines never skip a tick.
+    /// </summary>
+    /// <exception cref="GpuDeviceLostException">The read saw the device lost; the next frame makes it again.</exception>
+    int FramesInFlight => 0;
 
     /// <summary>
     /// Gets the backend's text: the cache of shaped texts and the glyph atlas that <see cref="Draw"/> and measuring share

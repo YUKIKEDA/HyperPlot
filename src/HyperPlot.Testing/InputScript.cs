@@ -46,7 +46,10 @@ public readonly struct ScriptPoint
 /// </summary>
 /// <remarks>
 /// Each step moves the time by <see cref="Step"/> (or by a <see cref="Wait(TimeSpan)"/>'s length) through the caller's
-/// delegate, stamps its events with the engine's time, passes them, and draws a frame when the engine asks for one.
+/// delegate, stamps its events with the engine's time, passes them, and draws a frame when the engine asks for one. A step is
+/// the host's tick (design §7.1 "tick を飛ばす"): a frame the engine skips stays asked for and is drawn at the next step, so
+/// the last step's frame can still be skipped when <see cref="Run"/> returns (<see cref="PlotEngine.LastFrameSkipped"/>),
+/// for the caller to draw at its own next tick. This is a known limit; row R3b4 decides how a script treats ticks.
 /// </remarks>
 public sealed class InputScript
 {
@@ -303,7 +306,11 @@ public sealed class InputScript
 /// </summary>
 public static class InputReplay
 {
-    /// <summary>Plays a recording over an engine.</summary>
+    /// <summary>
+    /// Plays a recording over an engine. Each event is the host's tick (design §7.1 "tick を飛ばす"): a frame the engine skips
+    /// is drawn at the next event's, so the last event's frame can still be skipped when the method returns
+    /// (<see cref="PlotEngine.LastFrameSkipped"/>): a known limit, which row R3b4 decides.
+    /// </summary>
     /// <param name="engine">The engine, with its plot set and drawn.</param>
     /// <param name="reader">The recording.</param>
     /// <param name="advance">Moves the engine's time forward: the caller's fake time's <c>Advance</c>.</param>

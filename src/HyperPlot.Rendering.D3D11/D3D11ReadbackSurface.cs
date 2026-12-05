@@ -40,7 +40,7 @@ public sealed unsafe class D3D11ReadbackSurface : IDisposable, IDeviceResource
         ArgumentOutOfRangeException.ThrowIfLessThan(height, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(height, RenderTargetDescription.MaxSide);
         (_backend, Width, Height) = (backend, width, height);
-        using var frame = backend.BeginFrame();
+        using var frame = backend.BeginSending();
         try
         {
             MakeResources();
@@ -94,7 +94,7 @@ public sealed unsafe class D3D11ReadbackSurface : IDisposable, IDeviceResource
         }
 
         target.ThrowIfDisposed();
-        using var frame = _backend.BeginFrame();
+        using var frame = _backend.BeginSending();
         ref var slot = ref _slots[_slots[0].Copy <= _slots[1].Copy ? 0 : 1];
         _backend.Context->CopyResource((ID3D11Resource*)slot.Texture, (ID3D11Resource*)target.Texture);
         _backend.Context->Flush();

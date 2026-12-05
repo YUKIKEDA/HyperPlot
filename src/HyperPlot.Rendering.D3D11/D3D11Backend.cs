@@ -193,7 +193,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
             throw new NotSupportedException("A depth texture comes with the 3D rows after v1 (design §13.1).");
         }
 
-        using var frame = BeginFrame();
+        using var frame = BeginSending();
         var target = new D3D11RenderTarget(this, description);
         _resources.Add(target);
         return target;
@@ -203,7 +203,8 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     public FrameScope BeginFrame()
     {
         ObjectDisposedException.ThrowIf(_state == State.Disposed, this);
-        if (_state == State.Lost)
+        var remade = _state == State.Lost;
+        if (remade)
         {
             MakeAgain();
         }
@@ -217,11 +218,52 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         _open[_depth++] = token;
         if (_depth == 1)
         {
-            // The outermost frame: it gets a number and, if a query set is free, its GPU time (design §5.2).
-            _timer.Begin(_frames++);
+            // The outermost frame: it gets a number, and its GPU time and its count start at its first call that sends
+            // commands (design §5.2 "何も送らないフレーム").
+            _timer.Open(_frames++);
+        }
+
+        if (remade)
+        {
+            // Making the targets again cleared them: the frame sends those clears.
+            _timer.Send();
         }
 
         return new FrameScope(this, token);
+    }
+
+    /// <summary>
+    /// Gets the closed outermost frames the GPU is not known to have finished (design §5.2 "終わっていないフレーム", §5.3
+    /// "GPU の先行"): each read reads the query sets that are ready, oldest first, without waiting for the GPU. A frame that
+    /// sent nothing is not counted, nor one that found every set pending or saw a device loss. A read that leaves frames
+    /// counted asks the device whether it is still there, as closing a frame does: an engine that skips its tick opens no
+    /// frame. 0 while the device is lost and after <see cref="Dispose"/>: both release the queries and the sets with them.
+    /// Allocates nothing.
+    /// </summary>
+    /// <exception cref="GpuDeviceLostException">The read saw the device lost; the next frame makes it again.</exception>
+    public int FramesInFlight
+    {
+        get
+        {
+            var count = _timer.Count();
+            if (count > 0 && ReadRemovedReason() is var reason && reason != S.S_OK)
+            {
+                Lose(reason, reason, "The device was lost while the unfinished frames were counted.");
+            }
+
+            return count;
+        }
+    }
+
+    /// <summary>
+    /// Opens a frame for a call that sends commands (design §5.2 "何も送らないフレーム"): as <see cref="BeginFrame"/>, and the
+    /// outermost frame's query set starts at the first such call. Every call of this assembly that sends opens its frame so.
+    /// </summary>
+    internal FrameScope BeginSending()
+    {
+        var frame = BeginFrame();
+        _timer.Send();
+        return frame;
     }
 
     /// <inheritdoc />
@@ -235,7 +277,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         }
 
         own.ThrowIfDisposed();
-        using var frame = BeginFrame();
+        using var frame = BeginSending();
 
         // Shaping and the atlas come first, so that a text that fails draws nothing of the list (design §5.6).
         var width = own.Description.Width;
@@ -351,7 +393,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
 
         from.ThrowIfDisposed();
         to.ThrowIfDisposed();
-        using var frame = BeginFrame();
+        using var frame = BeginSending();
         _context->CopyResource((ID3D11Resource*)to.Texture, (ID3D11Resource*)from.Texture);
     }
 

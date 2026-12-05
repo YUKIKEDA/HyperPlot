@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -191,15 +192,26 @@ public sealed class AccessibilityTests(WpfThread wpf)
 
         public Window Window { get; }
 
-        /// <summary>Draws the frame the engine asked for now, as WPF's tick does, pumping while a copy is pending.</summary>
+        /// <summary>
+        /// Draws the frame the engine asked for now, as WPF's tick does, pumping while a copy is pending, and ticks on while
+        /// the engine skips its ticks (design §7.1 "tick を飛ばす": the backend the views share may have two unfinished
+        /// frames). The wait for a skipped tick is bounded in time, not in ticks, since how long WARP takes is the machine's:
+        /// it fails after 60 s, and so does a view that has drawn no frame when it ends. WPF's own tick may have drawn the
+        /// frame in the pump before, which leaves nothing to draw.
+        /// </summary>
         public void Draw()
         {
             var drawn = View.FramesDrawn;
-            for (var i = 0; i < 100 && View.FramesDrawn == drawn; i++)
+            var clock = Stopwatch.StartNew();
+            for (var i = 0; View.FramesDrawn == drawn && (i < 100 || View.Engine.LastFrameSkipped); i++)
             {
+                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), "The engine skipped the view's ticks for 60 s.");
                 View.Render();
                 WpfThread.Pump();
             }
+
+            Assert.False(View.Engine.LastFrameSkipped, "The engine skipped the view's last tick.");
+            Assert.True(View.FramesDrawn > 0, "The view has drawn no frame.");
         }
 
         public void SetView(double low, double high) =>

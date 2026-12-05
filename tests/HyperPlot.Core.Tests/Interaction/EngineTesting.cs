@@ -26,10 +26,28 @@ internal sealed class ManualTime : TimeProvider
 internal sealed class NullBackend : IGpuBackend
 {
     private long _frame;
+    private int _depth;
+    private int _framesInFlight;
 
     public bool IsWarp => true;
 
     public GpuFrameTime? LastFrameTime => null;
+
+    /// <summary>
+    /// Gets or sets the closed outermost frames the GPU has not finished (design §5.2 "終わっていないフレーム"): 0 unless a test
+    /// sets it, so that the engines draw every tick; <see cref="CountsFrames"/> adds the frames that close.
+    /// </summary>
+    public int FramesInFlight
+    {
+        get => LosesOnCount ? LoseOnCount() : _framesInFlight;
+        set => _framesInFlight = value;
+    }
+
+    /// <summary>Gets or sets a value indicating whether the next read of <see cref="FramesInFlight"/> sees the device lost: it throws, and the count is 0 after.</summary>
+    public bool LosesOnCount { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether each outermost frame that closes adds one to <see cref="FramesInFlight"/>, as on a GPU that finishes none.</summary>
+    public bool CountsFrames { get; set; }
 
     public TextEngine Text { get; } = new(new FakeTextBackend { RecordShapes = false });
 
@@ -55,6 +73,7 @@ internal sealed class NullBackend : IGpuBackend
     public FrameScope BeginFrame()
     {
         Frames++;
+        _depth++;
         DrawsInFrame = 0;
         CopiesInFrame = 0;
         return new(this, ++_frame);
@@ -86,9 +105,22 @@ internal sealed class NullBackend : IGpuBackend
 
     public void Copy(IRenderTarget source, IRenderTarget destination) => CopiesInFrame++;
 
-    public void EndFrame(long token) { }
+    public void EndFrame(long token)
+    {
+        if (_depth > 0 && --_depth == 0 && CountsFrames)
+        {
+            _framesInFlight++;
+        }
+    }
 
     public void Dispose() { }
+
+    /// <summary>Throws as a backend that sees the loss while it counts: it releases its frames, and the next read is 0.</summary>
+    private int LoseOnCount()
+    {
+        (LosesOnCount, _framesInFlight) = (false, 0);
+        throw new GpuDeviceLostException("The device was lost while the unfinished frames were counted.");
+    }
 
     private sealed class Target(RenderTargetDescription description) : IRenderTarget
     {

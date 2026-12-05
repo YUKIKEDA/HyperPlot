@@ -13,7 +13,8 @@ A NativeAOT-compatible plotting library in C# / .NET 10, built to draw billions 
 | Order and status of work | `docs/roadmap.md` |
 | Upstream code to read before a layer | `docs/references.md` |
 | Projects, folders, coding conventions | `docs/conventions.md` |
-| Build, format, and test gate | `./build.ps1` |
+| Local check before a push (format, build, related tests) | `.cursor/rules/engineering.mdc`, "Gate" |
+| Whole suite, both configurations, both OSes (CI) | `./build.ps1` in `.github/workflows/ci.yml` |
 
 The current row lives only in `docs/roadmap.md`. `.dev/` is local scratch; nothing there is a decision.
 
@@ -42,7 +43,7 @@ Read the rules that match the work before changing anything. `alwaysApply` rules
 | `language` | Code and rules in English; the requirements, the design, Issues, and PR bodies may be Japanese |
 | `design-docs` | Where the design lives; design PR before code; judge the current optimum |
 | `powershell-shell` | Shell syntax on this setup |
-| `engineering` | Layout, net10.0, warnings as errors, CSharpier, analyzers, banned APIs, the gate |
+| `engineering` | Layout, net10.0, warnings as errors, CSharpier, analyzers, banned APIs, the gate (the local check and CI) |
 | `dependencies` | A dependency must keep performance control, NativeAOT, and no extra file to ship |
 | `perf` | Zero allocation on the frame path; upload bounded by pixels, not data; dispatch; fast and slow paths; memory layout |
 | `bench` | How time and allocations are measured; what a claim needs |
