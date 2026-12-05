@@ -4,6 +4,9 @@ using System.Runtime.CompilerServices;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering;
 using HyperPlot.Rendering.D3D11;
+using TerraFX.Interop.DirectX;
+using TerraFX.Interop.Windows;
+using static TerraFX.Interop.Windows.Windows;
 
 namespace HyperPlot.E2E;
 
@@ -11,17 +14,18 @@ namespace HyperPlot.E2E;
 /// The scene of the GPU's lead (design §9 "GPU の先行", Issue #677's spike, row R3b2's Issue #686): one or two engines of
 /// 1,920 × 1,080 on one D3D11 backend, one Points layer each (discs of 6 DIPs, opacity 0.6, seed k + 1), drawn in turn each
 /// tick, a tick every 16.7 ms or more, the whole view moved by about a hundredth of the side each tick. For the view set at
-/// tick f, the latency runs to the time the GPU was seen to finish the first frame of the engine that drew it: the time the
-/// frame timer read the frame's query set, which the scene polls about once a millisecond between the ticks. The host
-/// "shared" draws each engine's frame and its copy to a <see cref="D3D11SharedSurface"/> in one outermost frame and takes
-/// the newest finished copy, as <c>HyperPlotView.Render</c> does. Each tick passes the engines one mark, as a host with a
-/// display tick does (design §8.4 "tick の始め方"), so that they may skip it.
+/// tick f, the latency runs to the time the GPU was seen to finish the first frame of the engine that drew it: the time a
+/// thread of the scene's own woke on a fence that the scene signals after each frame it draws closes (<see cref="DoneWatch"/>).
+/// The host "shared" draws each engine's frame and its copy to a <see cref="D3D11SharedSurface"/> in one outermost frame and
+/// takes the newest finished copy, as <c>HyperPlotView.Render</c> does. Each tick passes the engines one mark, as a host with
+/// a display tick does (design §8.4 "tick の始め方"), so that they may skip it.
 /// </summary>
 /// <remarks>
-/// The scene reads the timer through the timer's test hook of every time read and two accessors of private members
-/// (the timer's poll, the backend's count of outermost frames), so that the build before row R3b2's change, which has no
-/// <see cref="IGpuBackend.FramesInFlight"/>, runs the same scene: a copy of this file in a worktree of that build changes
-/// <see cref="Skipped"/> to false and drops the marks the frames pass, and nothing else.
+/// The scene reads no query of the frame timer: the unfinished frames are counted only by the product's path, once a tick
+/// (design §8.4), and the frames' GPU times come through the timer's test hook of every time read, when that path or a
+/// frame's close reads them. Polling the timer about once a millisecond between the ticks, as the scene did before Issue
+/// #704, made the driver wait 1 to 2.5 ms in the first <c>GetData</c> of the product's own reads. The backend's count of
+/// outermost frames is read through an accessor of its private field.
 /// </remarks>
 internal static class LeadScene
 {
@@ -65,6 +69,7 @@ internal static class LeadScene
         var pool = new PlotWorkerPool(Math.Max(1, Environment.ProcessorCount - 1));
         var engines = new List<PlotEngine>(engineCount);
         D3D11SharedSurface[]? surfaces = null;
+        DoneWatch? watch = null;
         try
         {
             _ = DensityScene.Warm(backend);
@@ -110,20 +115,21 @@ internal static class LeadScene
 
             // Let the GPU drain, so that each build starts from an idle queue.
             Thread.Sleep(2000);
-            Poll(backend.Timer);
             var doneAt = new long[Capacity];
             var gpuMs = new double[Capacity];
+            Array.Fill(gpuMs, double.NaN);
             backend.Timer.TestTimed = time =>
             {
                 if (time.Frame < Capacity)
                 {
-                    (doneAt[time.Frame], gpuMs[time.Frame]) = (Stopwatch.GetTimestamp(), time.Duration.TotalMilliseconds);
+                    gpuMs[time.Frame] = time.Duration.TotalMilliseconds;
                 }
             };
+            watch = new DoneWatch(backend, Frames(backend), doneAt);
             var closedAt = new long[Capacity];
             var drewFrame = new long[total, engineCount];
             var setAt = new long[total, engineCount];
-            var (tickCpu, bytes) = (new double[total], new long[total]);
+            var (tickCpu, signalMs, bytes) = (new double[total], new double[total], new long[total]);
             var skippedCall = new List<double>(measured * engineCount);
             var skipped = new int[engineCount];
             var firstFrame = long.MaxValue;
@@ -138,6 +144,7 @@ internal static class LeadScene
                 }
 
                 var start = Stopwatch.GetTimestamp();
+                var signalTicks = 0L;
                 var allocated = GC.GetAllocatedBytesForCurrentThread();
                 var tick = TimeSpan.FromTicks(++marks);
                 for (var k = 0; k < engineCount; k++)
@@ -182,15 +189,20 @@ internal static class LeadScene
                     {
                         closedAt[number] = Stopwatch.GetTimestamp();
                     }
+
+                    // The scene's own signal is timed apart, so that the tick's CPU time is the product's.
+                    var signalled = Stopwatch.GetTimestamp();
+                    watch.Signal(number);
+                    signalTicks += Stopwatch.GetTimestamp() - signalled;
                 }
 
                 bytes[f] = GC.GetAllocatedBytesForCurrentThread() - allocated;
-                tickCpu[f] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                tickCpu[f] = Stopwatch.GetElapsedTime(start).TotalMilliseconds - (signalTicks * 1000.0 / Stopwatch.Frequency);
+                signalMs[f] = signalTicks * 1000.0 / Stopwatch.Frequency;
 
-                // Sleep out the tick, polling the frame timer about once a millisecond.
+                // Sleep out the tick, in steps of a millisecond at most.
                 while (Period - Stopwatch.GetElapsedTime(start) is var left && left > TimeSpan.Zero)
                 {
-                    Poll(backend.Timer);
                     Thread.Sleep(left > TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : left);
                 }
             }
@@ -200,14 +212,16 @@ internal static class LeadScene
             var (others, ownCores) = MachineLoad.CoresSince(load);
             var lastFrame = Frames(backend) - 1;
 
-            // Wait for the GPU to finish every frame, so that the last views get their time too.
+            // Wait for the GPU to finish every frame, so that the last views get their time too, then read the timer once
+            // for the GPU times of the frames that no tick's read took.
             var drained = Stopwatch.StartNew();
             while (drained.Elapsed < TimeSpan.FromSeconds(10) && Enumerable.Range(0, engineCount).Any(k => Pending(k)))
             {
-                Poll(backend.Timer);
                 Thread.Sleep(1);
             }
 
+            watch.Dispose();
+            _ = backend.FramesInFlight;
             backend.Timer.TestTimed = null;
 
             bool Pending(int k)
@@ -216,7 +230,7 @@ internal static class LeadScene
                 {
                     if (drewFrame[f, k] >= 0)
                     {
-                        return drewFrame[f, k] < Capacity && doneAt[drewFrame[f, k]] == 0;
+                        return drewFrame[f, k] < Capacity && Volatile.Read(ref doneAt[drewFrame[f, k]]) == 0;
                     }
                 }
 
@@ -264,7 +278,7 @@ internal static class LeadScene
             var gpuTimes = new List<double>();
             for (var v = firstFrame; v <= Math.Min(lastFrame, Capacity - 1); v++)
             {
-                if (closedAt[v] != 0 && doneAt[v] != 0)
+                if (closedAt[v] != 0 && !double.IsNaN(gpuMs[v]))
                 {
                     gpuTimes.Add(gpuMs[v]);
                 }
@@ -292,6 +306,7 @@ internal static class LeadScene
                 )
             );
             Console.WriteLine($"cpu_tick_ms: {Stats([.. tickCpu[Warmup..]])}");
+            Console.WriteLine($"cpu_scene_signal_ms (not in cpu_tick_ms): {Stats([.. signalMs[Warmup..]])}");
             Console.WriteLine($"cpu_skipped_call_ms: {Stats(skippedCall)}");
             Console.WriteLine($"allocated after warm-up: {bytes.AsSpan(Warmup).ToArray().Sum()} bytes over {measured} ticks");
             return 0;
@@ -299,6 +314,7 @@ internal static class LeadScene
         finally
         {
             _ = PointsScene.TimeEndPeriod(1);
+            watch?.Dispose();
             backend.Timer.TestTimed = null;
             foreach (var engine in engines)
             {
@@ -320,10 +336,6 @@ internal static class LeadScene
 
     /// <summary>Returns whether the engine's last frame skipped its tick: never in the build before row R3b2's change.</summary>
     private static bool Skipped(PlotEngine engine) => engine.LastFrameSkipped;
-
-    /// <summary>Reads every query set that is ready, without waiting (the frame timer's own poll).</summary>
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Poll")]
-    private static extern void Poll(D3D11FrameTimer timer);
 
     /// <summary>The backend's count of outermost frames opened: the number the next one takes.</summary>
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_frames")]
@@ -371,4 +383,141 @@ internal static class LeadScene
 
     private static string Clock(DateTime time) =>
         string.Create(CultureInfo.InvariantCulture, $"{time.Hour:D2}:{time.Minute:D2}:{time.Second:D2}.{time.Millisecond:D3}");
+
+    /// <summary>
+    /// Notes when the GPU finishes the scene's frames without reading a query (Issue #704): after a frame closes, the scene
+    /// signals a fence with the frame's number plus one on the immediate context, and a thread of its own waits on the
+    /// fence's event and writes the time it woke for each frame the fence has passed.
+    /// </summary>
+    private sealed unsafe class DoneWatch : IDisposable
+    {
+        private readonly long[] _doneAt;
+        private readonly ID3D11DeviceContext4* _context;
+        private readonly ID3D11Fence* _fence;
+        private readonly HANDLE _event;
+        private readonly Thread _thread;
+        private volatile bool _stop;
+        private Exception? _failure;
+        private bool _disposed;
+
+        /// <summary>Initializes a new instance of the <see cref="DoneWatch"/> class.</summary>
+        /// <param name="backend">The backend whose frames are watched.</param>
+        /// <param name="from">The number of the next outermost frame: the watch notes this frame and the later ones.</param>
+        /// <param name="doneAt">The time each frame was seen done, by its number; frames past its end are not noted.</param>
+        /// <exception cref="InvalidOperationException">The device has no fences.</exception>
+        internal DoneWatch(D3D11Backend backend, long from, long[] doneAt)
+        {
+            _doneAt = doneAt;
+            ID3D11Device5* device = null;
+            ID3D11Fence* fence = null;
+            ID3D11DeviceContext4* context = null;
+            try
+            {
+                var deviceId = IID.IID_ID3D11Device5;
+                Check(((IUnknown*)backend.Device)->QueryInterface(&deviceId, (void**)&device), "QueryInterface ID3D11Device5");
+                var fenceId = IID.IID_ID3D11Fence;
+                Check(device->CreateFence((ulong)from, D3D11_FENCE_FLAG.D3D11_FENCE_FLAG_NONE, &fenceId, (void**)&fence), "CreateFence");
+                var contextId = IID.IID_ID3D11DeviceContext4;
+                Check(((IUnknown*)backend.Context)->QueryInterface(&contextId, (void**)&context), "QueryInterface ID3D11DeviceContext4");
+            }
+            catch
+            {
+                Release(fence);
+                Release(context);
+                throw;
+            }
+            finally
+            {
+                Release(device);
+            }
+
+            _fence = fence;
+            _context = context;
+            _event = CreateEventW(null, BOOL.FALSE, BOOL.FALSE, null);
+            _thread = new Thread(() => Watch((ulong)from))
+            {
+                IsBackground = true,
+                Priority = ThreadPriority.Highest,
+                Name = "lead: GPU done",
+            };
+            _thread.Start();
+        }
+
+        /// <summary>Signals the fence after the frame that just closed; call on the thread that draws.</summary>
+        /// <param name="frame">The number of the outermost frame that closed.</param>
+        internal void Signal(long frame)
+        {
+            Check(_context->Signal(_fence, (ulong)frame + 1), "Signal");
+
+            // The frame's own close flushed its commands; whether Signal sends itself is not documented, so the scene sends
+            // it at once rather than with the next frame's commands.
+            _context->Flush();
+        }
+
+        /// <summary>Stops the thread and releases the fence; throws what the thread met.</summary>
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _stop = true;
+            _ = SetEvent(_event);
+            _thread.Join();
+            _ = CloseHandle(_event);
+            Release(_fence);
+            Release(_context);
+            if (_failure is not null)
+            {
+                throw new InvalidOperationException("The thread that watches the fence stopped.", _failure);
+            }
+        }
+
+        private void Watch(ulong seen)
+        {
+            try
+            {
+                while (!_stop)
+                {
+                    // The event comes once the fence passes the value after the last seen, whichever frames came between.
+                    Check(_fence->SetEventOnCompletion(seen + 1, _event), "SetEventOnCompletion");
+                    _ = WaitForSingleObject(_event, INFINITE);
+                    var at = Stopwatch.GetTimestamp();
+                    var value = _fence->GetCompletedValue();
+
+                    // A value v passed means that the frames before v are done; frames that signaled nothing get a time
+                    // that no view reads.
+                    for (var frame = seen; frame < value && frame < (ulong)_doneAt.Length; frame++)
+                    {
+                        Volatile.Write(ref _doneAt[frame], at);
+                    }
+
+                    seen = Math.Max(seen, value);
+                }
+            }
+            catch (InvalidOperationException e)
+            {
+                _failure = e;
+            }
+        }
+
+        private static void Check(HRESULT result, string call)
+        {
+            if (result.FAILED)
+            {
+                throw new InvalidOperationException($"{call} failed with 0x{result.Value:X8}.") { HResult = result.Value };
+            }
+        }
+
+        private static void Release<T>(T* item)
+            where T : unmanaged, IUnknown.Interface
+        {
+            if (item != null)
+            {
+                _ = item->Release();
+            }
+        }
+    }
 }
