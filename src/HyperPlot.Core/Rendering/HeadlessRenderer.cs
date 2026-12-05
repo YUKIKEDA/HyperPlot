@@ -449,11 +449,12 @@ public sealed class HeadlessRenderer : IDisposable
 
     /// <summary>
     /// Returns the most rounds a render of a plot that waits draws (design §5.5.2 "ヘッドレス", Issue #688's decision of
-    /// 2026-11-29): <see cref="MaxRounds"/> when a test set it; else 8 × ⌈the cache's budget ÷ the bytes the reads hold at
-    /// once⌉ + the plot's point layers drawn with <see cref="PointDraw.Auto"/> + 2: 282 and the Auto layers at
-    /// <see cref="ResidencyCache.DefaultBudget"/>. A round sends what the round before read, and the reads' room is free
-    /// again only once it is sent, so the reads' bytes take two rounds; the cap is above the rounds that fill the budget,
-    /// send it all again at another step, and let each Auto layer back one a round, with as many again to spare.
+    /// 2026-11-29, and Issue #742's decision 5): <see cref="MaxRounds"/> when a test set it; else 4 × ⌈the cache's budget ÷
+    /// the bytes the reads hold at once⌉ + the plot's point layers drawn with <see cref="PointDraw.Auto"/> + 2: 142 and the
+    /// Auto layers at <see cref="ResidencyCache.DefaultBudget"/>. A round sends what the round before read and asks again
+    /// for the reads it refused once its send freed their room, so a round sends the reads' bytes (40 pages in 5 rounds,
+    /// and 1e8 points in view in 21, Issue #694); the cap is above the rounds that fill the budget, send it all again at
+    /// another step, and let each Auto layer back one a round, with as many again to spare.
     /// </summary>
     internal int RoundCap(PlotSpec plot) => MaxRounds ?? Cap(_backend.Images.Budget, AutoLayers(plot));
 
@@ -461,7 +462,7 @@ public sealed class HeadlessRenderer : IDisposable
     internal int RoundCap(FigureSpec figure) => MaxRounds ?? Cap(_backend.Images.Budget, AutoLayers(figure));
 
     private static int Cap(long budget, int autoLayers) =>
-        (int)Math.Min(int.MaxValue, (8 * ((budget / PointPages.ReadBytes) + (budget % PointPages.ReadBytes > 0 ? 1 : 0))) + autoLayers + 2L);
+        (int)Math.Min(int.MaxValue, (4 * ((budget / PointPages.ReadBytes) + (budget % PointPages.ReadBytes > 0 ? 1 : 0))) + autoLayers + 2L);
 
     // The point layers of a plot drawn with Auto, which the cap counts.
     private static int AutoLayers(PlotSpec plot)
