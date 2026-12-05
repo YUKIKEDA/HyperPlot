@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using HyperPlot.Benchmarks.Shared;
 
 namespace HyperPlot.DataPath;
 
@@ -42,8 +43,9 @@ internal static class SpatialScenes
             PointFiles.Write(options.File, options.Points, options.Seed, options.Distribution);
         }
 
-        // Windows wakes a sleeping thread on its timer tick, 15.6 ms by default; 1 ms keeps the frames 16.7 ms apart.
-        _ = NativeMethods.TimeBeginPeriod(1);
+        // Windows wakes a sleeping thread on its timer tick, 15.6 ms by default; 1 ms keeps the frames 16.7 ms apart, and the
+        // watch checks that it did (Issue #702).
+        TickTimer.Begin();
         try
         {
             for (var run = 1; run <= 2; run++)
@@ -72,6 +74,8 @@ internal static class SpatialScenes
                     {
                         Report(options, run, "frames", [.. common, .. line]);
                     }
+
+                    _ = TickTimer.Report(string.Create(CultureInfo.InvariantCulture, $"run {run}"));
 
                     var snapshot = index.Acquire();
                     try
@@ -108,7 +112,7 @@ internal static class SpatialScenes
         }
         finally
         {
-            _ = NativeMethods.TimeEndPeriod(1);
+            TickTimer.End();
         }
     }
 
@@ -268,6 +272,12 @@ internal static class SpatialScenes
             while (clock.Elapsed < next && !index.Completion.IsCompleted)
             {
                 Thread.Sleep(1);
+            }
+
+            // The wait that the build's end cut short is no whole tick.
+            if (!index.Completion.IsCompleted)
+            {
+                TickTimer.Record(began);
             }
         }
     }

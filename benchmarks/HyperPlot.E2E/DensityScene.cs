@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using HyperPlot.Benchmarks.Shared;
 using HyperPlot.DataPath;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering;
@@ -139,7 +140,7 @@ internal static class DensityScene
         using var backend = D3D11Backend.Create();
 
         // A wait of a few milliseconds needs the timer's finer step: by default a sleep ends on a 15.6 ms tick (.cursor/rules/bench.mdc).
-        _ = PointsScene.TimeBeginPeriod(1);
+        TickTimer.Begin();
         try
         {
             _ = Warm(backend);
@@ -172,7 +173,8 @@ internal static class DensityScene
         }
         finally
         {
-            _ = PointsScene.TimeEndPeriod(1);
+            _ = TickTimer.Report();
+            TickTimer.End();
         }
     }
 
@@ -395,6 +397,8 @@ internal static class DensityScene
             {
                 Thread.Sleep(left);
             }
+
+            TickTimer.Record(start);
         }
 
         var seconds = Stopwatch.GetElapsedTime(began).TotalSeconds;
@@ -774,5 +778,7 @@ internal static class DensityScene
         {
             Thread.Sleep(left);
         }
+
+        TickTimer.Record(start);
     }
 }

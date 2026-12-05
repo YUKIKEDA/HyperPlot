@@ -10,4 +10,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\HyperPlot.Core\HyperPlot.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The timer of the scenes that query a frame every 16.7 ms, and the watch of their intervals (Issue #702). -->
+    <Compile Include="..\Shared\TickTimer.cs" Link="TickTimer.cs" />
+  </ItemGroup>
 </Project>

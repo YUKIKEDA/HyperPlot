@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using HyperPlot.Benchmarks.Shared;
 using HyperPlot.DataPath;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering;
@@ -48,7 +49,7 @@ internal static class ReadScene
         var directory = args[1];
         var count = (long)double.Parse(args[2], CultureInfo.InvariantCulture);
         _ = Directory.CreateDirectory(directory);
-        _ = PointsScene.TimeBeginPeriod(1);
+        TickTimer.Begin();
         try
         {
             return mode switch
@@ -65,7 +66,8 @@ internal static class ReadScene
         }
         finally
         {
-            _ = PointsScene.TimeEndPeriod(1);
+            _ = TickTimer.Report();
+            TickTimer.End();
         }
     }
 
@@ -252,6 +254,7 @@ internal static class ReadScene
             Thread.Sleep(left);
         }
 
+        TickTimer.Record(start);
         return row;
     }
 

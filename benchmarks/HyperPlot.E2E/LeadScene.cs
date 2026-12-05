@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using HyperPlot.Benchmarks.Shared;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering;
 using HyperPlot.Rendering.D3D11;
@@ -64,7 +65,7 @@ internal static class LeadScene
                 .Build();
         }
 
-        _ = PointsScene.TimeBeginPeriod(1);
+        TickTimer.Begin();
         using var backend = D3D11Backend.Create();
         var pool = new PlotWorkerPool(Math.Max(1, Environment.ProcessorCount - 1));
         var engines = new List<PlotEngine>(engineCount);
@@ -205,6 +206,8 @@ internal static class LeadScene
                 {
                     Thread.Sleep(left > TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : left);
                 }
+
+                TickTimer.Record(start);
             }
 
             var seconds = Stopwatch.GetElapsedTime(began).TotalSeconds;
@@ -309,11 +312,12 @@ internal static class LeadScene
             Console.WriteLine($"cpu_scene_signal_ms (not in cpu_tick_ms): {Stats([.. signalMs[Warmup..]])}");
             Console.WriteLine($"cpu_skipped_call_ms: {Stats(skippedCall)}");
             Console.WriteLine($"allocated after warm-up: {bytes.AsSpan(Warmup).ToArray().Sum()} bytes over {measured} ticks");
+            _ = TickTimer.Report();
             return 0;
         }
         finally
         {
-            _ = PointsScene.TimeEndPeriod(1);
+            TickTimer.End();
             watch?.Dispose();
             backend.Timer.TestTimed = null;
             foreach (var engine in engines)
@@ -334,7 +338,7 @@ internal static class LeadScene
         }
     }
 
-    /// <summary>Returns whether the engine's last frame skipped its tick: never in the build before row R3b2's change.</summary>
+    /// <summary>Returns whether the engine's last frame skipped the tick it was passed (<see cref="PlotEngine.LastFrameSkipped"/>).</summary>
     private static bool Skipped(PlotEngine engine) => engine.LastFrameSkipped;
 
     /// <summary>The backend's count of outermost frames opened: the number the next one takes.</summary>

@@ -35,22 +35,37 @@ $machineLog = "$Out.machine.log"
 $clockLog = "$Out.clocks.csv"
 $exe = Join-Path $publish 'HyperPlot.E2E.exe'
 $stopped = $false
+$outRuns = 0
 
 function Write-Out([string] $text) {
     $text | Out-File -FilePath $Out -Append -Encoding utf8
 }
 
 # One step: the scene with a time limit. A step that fails, or that is stopped at its limit (no result), stops the steps after it.
+# A run whose tick interval was out of bounds (benchmarks/Shared/TickTimer.cs, Issue #702) does not count: it is counted
+# and run again, two times at most.
 function Invoke-Step([string] $name, [int] $minutes, [string[]] $arguments) {
     if ($Only.Count -gt 0 -and $name -notin $Only) {
         return
     }
 
-    if ($script:stopped) {
-        Write-Out "=== $name not run: an earlier step stopped the run"
-        return
-    }
+    for ($again = 0; $again -le 2; $again++) {
+        if ($script:stopped) {
+            Write-Out "=== $name not run: an earlier step stopped the run"
+            return
+        }
 
+        $lines = Invoke-StepOnce $(if ($again -gt 0) { "$name, again $again" } else { $name }) $minutes $arguments
+        if (-not ($lines -like 'tick interval out of bounds*')) {
+            return
+        }
+
+        $script:outRuns++
+    }
+}
+
+# One run of a step; returns the lines the scene printed.
+function Invoke-StepOnce([string] $name, [int] $minutes, [string[]] $arguments) {
     $began = Get-Date
     Write-Out "=== $name started $($began.ToString('HH:mm:ss')): $($arguments -join ' ')"
     $stdout = "$Out.step.out"
@@ -66,12 +81,15 @@ function Invoke-Step([string] $name, [int] $minutes, [string[]] $arguments) {
         $process.WaitForExit()
     }
 
-    Get-Content -LiteralPath $stdout, $stderr | Out-File -FilePath $Out -Append -Encoding utf8
+    $lines = @(Get-Content -LiteralPath $stdout, $stderr)
+    $lines | Out-File -FilePath $Out -Append -Encoding utf8
     Remove-Item -LiteralPath $stdout, $stderr -Force
     Write-Out "=== $name ended $((Get-Date).ToString('HH:mm:ss')) after $([math]::Round(((Get-Date) - $began).TotalSeconds, 1)) s, exit $code"
     if ("$code" -ne '0') {
         $script:stopped = $true
     }
+
+    return $lines
 }
 
 # The run takes the machine through the shared queue, as one run: it starts this script again inside the queue.
@@ -143,6 +161,6 @@ finally {
         }
     }
 
-    Write-Out "## stopped early: $stopped; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
+    Write-Out "## stopped early: $stopped; runs marked out by their tick interval: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
     Write-Out "DONE $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 }

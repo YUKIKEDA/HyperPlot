@@ -5,7 +5,7 @@
     <RootNamespace>HyperPlot.E2E</RootNamespace>
     <!-- Figures are taken from the NativeAOT Release build (.cursor/rules/bench.mdc). -->
     <PublishAot>true</PublishAot>
-    <!-- The points scene raises the timer resolution through a LibraryImport (row R3a). -->
+    <!-- The page cache's and the lead scene's native calls, and the LibraryImport stubs of the shared timer (Issue #702). -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
@@ -16,5 +16,7 @@
     <Compile Include="..\..\samples\Shared\WalkFile.cs" Link="WalkFile.cs" />
     <!-- The density scene (row R3b1) maps the seeded x and y files of the spatial scenes of row C3a. -->
     <Compile Include="..\HyperPlot.DataPath\PointFiles.cs" Link="PointFiles.cs" />
+    <!-- The timer of the scenes that draw a tick every 16.7 ms, and the watch of their intervals (Issue #702). -->
+    <Compile Include="..\Shared\TickTimer.cs" Link="TickTimer.cs" />
   </ItemGroup>
 </Project>

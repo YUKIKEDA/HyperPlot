@@ -10,6 +10,25 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$outRuns = 0
+
+# A run of a scene that queries a frame every 16.7 ms. A run whose tick interval was out of bounds
+# (benchmarks/Shared/TickTimer.cs, Issue #702) does not count: it is counted and run again, two times at most.
+function Invoke-Paced([scriptblock] $run) {
+    for ($again = 0; $again -le 2; $again++) {
+        $marked = $false
+        & $run | ForEach-Object {
+            $marked = $marked -or "$_" -like 'tick interval out of bounds*'
+            $_
+        }
+        if (-not $marked) {
+            return
+        }
+
+        $script:outRuns++
+    }
+}
+
 try {
     & $Exe generate --file $File
     & $Exe hash --file $File
@@ -24,7 +43,7 @@ try {
 
         $viewOrder = if ($round % 2) { @('full', 'zoom') } else { @('zoom', 'full') }
         foreach ($view in $viewOrder) {
-            if ($view -eq 'zoom') { & $Exe provisional --file $File --cold --zoom } else { & $Exe provisional --file $File --cold }
+            if ($view -eq 'zoom') { Invoke-Paced { & $Exe provisional --file $File --cold --zoom } } else { Invoke-Paced { & $Exe provisional --file $File --cold } }
         }
 
         $frameOrder = if ($round % 2) { @('m4', 'reads') } else { @('reads', 'm4') }
@@ -37,4 +56,6 @@ finally {
     if (Test-Path $File) {
         Remove-Item $File
     }
+
+    Write-Output "runs marked out by their tick interval: $outRuns"
 }

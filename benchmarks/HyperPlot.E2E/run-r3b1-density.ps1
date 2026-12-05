@@ -20,20 +20,39 @@ $machineLog = "$Out.machine.log"
 $clockLog = "$Out.clocks.csv"
 $exe = Join-Path $publish 'HyperPlot.E2E.exe'
 $failed = 0
+$outRuns = 0
 
 function Write-Out([string] $text) {
     $text | Out-File -FilePath $Out -Append -Encoding utf8
 }
 
-# One run of the scene; a run that fails is written and counted, and the next runs (.cursor/rules/bench.mdc).
-function Invoke-Scene([string] $name, [string[]] $arguments) {
-    $began = Get-Date
-    Write-Out "=== $name started $($began.ToString('HH:mm:ss')): density $($arguments -join ' ')"
-    & $exe density @arguments 2>&1 | ForEach-Object { "$_" } | Out-File -FilePath $Out -Append -Encoding utf8
-    $code = $LASTEXITCODE
-    Write-Out "=== $name ended $((Get-Date).ToString('HH:mm:ss')) after $([math]::Round(((Get-Date) - $began).TotalSeconds, 1)) s, exit $code"
-    if ($code -ne 0) {
-        $script:failed++
+# One run of the scene; a run that fails is written and counted, and the next runs (.cursor/rules/bench.mdc). A run whose
+# tick interval was out of bounds (benchmarks/Shared/TickTimer.cs, Issue #702) does not count: it is counted and run
+# again, two times at most, each time after $prepare (the removal of the files that a run on files not in the page cache
+# needs).
+function Invoke-Scene([string] $name, [string[]] $arguments, [scriptblock] $prepare = {}) {
+    for ($again = 0; $again -le 2; $again++) {
+        & $prepare
+        $began = Get-Date
+        $run = if ($again -gt 0) { "$name, again $again" } else { $name }
+        Write-Out "=== $run started $($began.ToString('HH:mm:ss')): density $($arguments -join ' ')"
+        $marked = $false
+        & $exe density @arguments 2>&1 | ForEach-Object {
+            $line = "$_"
+            $marked = $marked -or $line -like 'tick interval out of bounds*'
+            $line
+        } | Out-File -FilePath $Out -Append -Encoding utf8
+        $code = $LASTEXITCODE
+        Write-Out "=== $run ended $((Get-Date).ToString('HH:mm:ss')) after $([math]::Round(((Get-Date) - $began).TotalSeconds, 1)) s, exit $code"
+        if ($code -ne 0) {
+            $script:failed++
+        }
+
+        if (-not $marked) {
+            return
+        }
+
+        $script:outRuns++
     }
 }
 
@@ -77,8 +96,7 @@ try {
     # its first display is P-15's warm figure).
     for ($round = 1; $round -le 3; $round++) {
         foreach ($distribution in Get-Order $round) {
-            Remove-Points $distribution
-            Invoke-Scene "1e9 $distribution first, round $round" @($data9, '1e9', $distribution, 'first', '600')
+            Invoke-Scene "1e9 $distribution first, round $round" @($data9, '1e9', $distribution, 'first', '600') { Remove-Points $distribution }
             Invoke-Scene "1e9 $distribution zoom density, round $round" @($data9, '1e9', $distribution, 'zoom', '600', 'density')
         }
     }
@@ -119,6 +137,6 @@ finally {
         }
     }
 
-    Write-Out "## runs that failed: $failed; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data9, $data8, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
+    Write-Out "## runs that failed: $failed; runs marked out by their tick interval: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data9, $data8, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
     Write-Out "DONE $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 }
