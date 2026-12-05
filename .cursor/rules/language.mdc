@@ -30,6 +30,8 @@ Japanese documents use plain form (常体), keep identifiers and code in English
 
 The skill's `scripts/lint.py` runs on this machine. Run it from the skill's folder as `uv run scripts/lint.py --genre tech <file>` with `PYTHONUTF8=1` set: `uv` installs `sudachipy` from the script's own header, and without UTF-8 the cp932 console stops the output with `UnicodeEncodeError`. "`sudachipy` is not installed" is not a reason to skip the lint. PRs #714 and #729 first left it unchecked for that reason, and #729's review asked for it.
 
+The lint does not read list items: a sentence that gets 2 findings as a paragraph gets 0, with 0 sentences counted, as `- ` or `  - ` (checked 2026-12-05). The design, the records, and PR bodies are mostly list items, so lint a copy with the item marks removed and a blank line after each item: `sed -E 's/^[[:space:]]*-[[:space:]]+//' <file> | grep -v '^|' | awk 'NF{print; print ""}' > <copy>`. Read the sentence count in the JSON (`stats.total_sentences`): a count far below the text's sentences means the lint did not read them. PR #729 reported 0 findings on part 8 of the R3b2 record, whose list items the lint had not read; read again with them (138 sentences), it gave one finding, low lexical diversity from the record's repeated terms.
+
 ```text
 # BAD — /// <summary>列のチャンクを返す。</summary>
 # GOOD — /// <summary>Returns the chunk of the column that holds the row.</summary>
