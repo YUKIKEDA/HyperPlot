@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering;
 using HyperPlot.Testing;
@@ -303,6 +304,86 @@ public sealed class TickSkipTests : IDisposable
         b.RenderFrame();
 
         Assert.Equal(((false, false), true, true, false, 3L), (first, second, third, b.LastFrameSkipped, backend.Images.Tick));
+    }
+
+    /// <summary>
+    /// An engine that has drawn no frame draws its first frame whatever the count, and joins the tick (design §7.1 "tick を
+    /// 飛ばす", the owner's decision on PR #705, 2026-12-05): the summary, the hit test, and the views work after it.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine of a line of 1,000 points on a null backend whose count is 2, never drawn, whose frames wait for the
+    ///   indexes; the backend's drawing tick is 0.
+    ///
+    /// Steps:
+    /// - Draw; read the skip flag, the recordings, and the drawing tick; ask for the summary, a hit test at the middle of the
+    ///   panel, and the panel's view. Draw again at the same count.
+    ///
+    /// Expected:
+    /// - The first frame draws (the flag false, one recording) and moves the drawing tick to 1. The summary starts with "Plot:
+    ///   line layer.", the hit test answers one series, and the view's x is 0 to 999 (the line's x). The second frame skips
+    ///   and moves the tick to 2: only the first frame is kept from skipping.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_FirstFrameAtCountTwo_DrawsAndJoinsTheTick()
+    {
+        var backend = new NullBackend { FramesInFlight = 2 };
+        using var engine = Engine(backend, Line());
+        engine.WaitsForIndexes = true;
+        engine.RenderFrame();
+        var first = (engine.LastFrameSkipped, engine.Plan!.Recordings, backend.Images.Tick);
+        var summary = engine.Describe();
+        var hits = new SeriesHit[4];
+        var (left, top, width, height) = engine.PanelRectangle(Panel);
+        var found = engine.HitTest(new Vector2(left + (width / 2f), top + (height / 2f)), 2, HitMode.X, hits);
+        var view = (PanelView2D)engine.CurrentView(Panel);
+        engine.RenderFrame();
+
+        Assert.Equal((false, 1, 1L), first);
+        Assert.StartsWith("Plot: line layer.", summary, StringComparison.Ordinal);
+        Assert.Equal(1, found);
+        Assert.Equal((0.0, 999.0), (view.X.LowValue, view.X.HighValue));
+        Assert.Equal((true, 2L), (engine.LastFrameSkipped, backend.Images.Tick));
+    }
+
+    /// <summary>
+    /// A new engine that comes into a tick whose choice is to skip draws its first frame and joins that tick without moving
+    /// it; its next frame moves the tick on and skips (design §7.1 "tick を飛ばす", the owner's decision on PR #705,
+    /// 2026-12-05).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Engine A of a line on a null backend, drawn at a count of 0 (tick 1), then drawn at a count of 2 (tick 2, skipped).
+    ///   Engine B of a line on the same backend, never drawn. The count stays 2.
+    ///
+    /// Steps:
+    /// - Draw B; read its skip flag, its recordings, and the drawing tick; ask for its summary. Draw B again.
+    ///
+    /// Expected:
+    /// - A's second frame skipped. B's first frame draws (the flag false, one recording), and the tick stays 2: B joined A's
+    ///   tick. B's second frame moves the tick to 3, reads the count, and skips. An engine kept out of the tick would join
+    ///   tick 2 at its second frame and leave the tick at 2.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_NewEngineInASkippedTick_DrawsItsFirstFrame()
+    {
+        var backend = new NullBackend();
+        using var a = Engine(backend, Line());
+        using var b = Engine(backend, Line());
+        a.RenderFrame();
+        backend.FramesInFlight = 2;
+        a.RenderFrame();
+        var skippedA = a.LastFrameSkipped;
+
+        b.RenderFrame();
+        var first = (b.LastFrameSkipped, b.Plan!.Recordings, backend.Images.Tick);
+        var summary = b.Describe();
+        b.RenderFrame();
+
+        Assert.True(skippedA, "A's frame at a count of 2 did not skip.");
+        Assert.Equal((false, 1, 2L), first);
+        Assert.StartsWith("Plot: line layer.", summary, StringComparison.Ordinal);
+        Assert.Equal((true, 3L), (b.LastFrameSkipped, backend.Images.Tick));
     }
 
     /// <summary>

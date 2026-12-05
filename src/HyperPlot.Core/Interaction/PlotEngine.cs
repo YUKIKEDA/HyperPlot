@@ -151,7 +151,8 @@ public sealed partial class PlotEngine : IDisposable
     /// <summary>
     /// Gets a value indicating whether the last <see cref="RenderFrame"/> skipped its tick (design §7.1 "tick を飛ばす"):
     /// the backend had two closed outermost frames or more the GPU had not finished (<see cref="IGpuBackend.FramesInFlight"/>),
-    /// or another engine of the same backend chose so for the same tick. Such a frame records, draws, and sends nothing, moves
+    /// or another engine of the same backend chose so for the same tick, and the engine had drawn a frame before (its first
+    /// frame never skips). Such a frame records, draws, and sends nothing, moves
     /// no animation, leaves the target, <see cref="IsProvisional"/>, the hover, and the kept plot as they were, and asks for
     /// the frame again. False after a frame that drew, and after one with no spec. A host that wraps the engine's frame in an
     /// outermost frame of its own reads it, and does not show the target when it is true.
@@ -354,7 +355,9 @@ public sealed partial class PlotEngine : IDisposable
     /// A frame that only the hover or a tool's overlay changes copies the plot it kept from the last frame and draws those
     /// over it (design §5.4, row I2b); a frame drawn again hits again at the hover's pixel. While the GPU has two outermost
     /// frames or more to finish, it skips the tick instead, draws nothing, and asks for the frame again (design §7.1 "tick を
-    /// 飛ばす", <see cref="LastFrameSkipped"/>): a host calls it again at its next display tick, not at once.
+    /// 飛ばす", <see cref="LastFrameSkipped"/>): a host calls it again at its next display tick, not at once. An engine that
+    /// has drawn no frame yet never skips: its first <see cref="RenderFrame"/> with a spec draws, so that <see cref="Describe"/>,
+    /// <see cref="HitTest"/>, and the view operations work after it.
     /// </summary>
     /// <exception cref="InvalidOperationException">The call comes from another thread, or the plot fails as <see cref="HeadlessRenderer.Render(PlotSpec)"/> says for a cause other than a layer's work, or a <see cref="TooltipFormatter"/> wrote a length outside 0 to its span's.</exception>
     /// <exception cref="ArgumentException">The plot does not check.</exception>
@@ -370,7 +373,10 @@ public sealed partial class PlotEngine : IDisposable
             return;
         }
 
-        if (_renderer.JoinTick(ref _tick))
+        // The engine joins the tick whatever it does with the choice. One that has drawn no frame draws whatever the count
+        // (the owner's decision on PR #705, 2026-12-05): until it draws, it has no layout, and Describe, HitTest, and the
+        // view operations would throw after a RenderFrame that a host or an application takes as the first frame.
+        if (_renderer.JoinTick(ref _tick) && _drawn)
         {
             // Two unfinished frames or more (design §7.1 "tick を飛ばす"): nothing is recorded, sent, or moved, and the frame
             // is asked for again, for the host's next tick.

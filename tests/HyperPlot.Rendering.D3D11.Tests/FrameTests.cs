@@ -808,6 +808,62 @@ public sealed class FrameTests
     }
 
     /// <summary>
+    /// On the D3D11 backend's real count, an engine made while the GPU has two unfinished outermost frames or more draws its
+    /// first frame, in the tick the other engine chose to skip, and skips its next one (design §7.1 "tick を飛ばす", the
+    /// owner's decision on PR #705, 2026-12-05).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Engine A of a line, 64 × 48, on a WARP backend, drawn once; then the timer reads every event as not done, and A
+    ///   draws, moving its view each time, until a frame skips (at most 10 frames). Engine B of the same line, 64 × 48, on
+    ///   the same backend, made after that.
+    ///
+    /// Steps:
+    /// - Read the count. Draw B; read its skip flag and the count; ask for its summary and a hit test at the middle of
+    ///   its panel. Draw B again; read its skip flag.
+    ///
+    /// Expected:
+    /// - A frame of A skipped, and the count is 2 or more before B draws. B's first frame draws (the flag false) and is
+    ///   counted: the count grows by one. The summary starts with "Plot: line layer.", and the hit test answers one series.
+    ///   B's second frame skips.
+    /// </remarks>
+    [Fact]
+    public void FramesInFlight_NewEngineWhileTwoUnfinished_DrawsItsFirstFrame()
+    {
+        using var pool = new PlotWorkerPool(2);
+        using var backend = D3D11Backend.CreateForTest(useWarp: true, createDevice: null, new TextEngine(new FakeTextBackend()));
+        using var y = LineY();
+        using var a = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
+        a.SetPlot(LinePlot(y));
+        EngineFrames.Draw(a);
+        backend.Timer.TestHold = _ => true;
+        try
+        {
+            var skippedA = SkipATick(a);
+            using var b = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
+            b.SetPlot(LinePlot(y));
+            var before = backend.FramesInFlight;
+            b.RenderFrame();
+            var first = (b.LastFrameSkipped, backend.FramesInFlight - before);
+            var summary = b.Describe();
+            var (left, top, width, height) = b.PanelRectangle(new PanelId(0, 0));
+            var found = b.HitTest(new Vector2(left + (width / 2f), top + (height / 2f)), 2, HitMode.X, new SeriesHit[4]);
+            b.RenderFrame();
+
+            Assert.True(skippedA, "No frame of A skipped with every event held.");
+            Assert.True(before >= 2, $"The count was {before} before B drew.");
+            Assert.Equal((false, 1), first);
+            Assert.StartsWith("Plot: line layer.", summary, StringComparison.Ordinal);
+            Assert.Equal(1, found);
+            Assert.True(b.LastFrameSkipped, "B's second frame did not skip.");
+        }
+        finally
+        {
+            backend.Timer.TestHold = null;
+        }
+    }
+
+    /// <summary>
     /// Skipped ticks allocate nothing on the D3D11 backend, where the count's read reads the oldest query set and asks the
     /// device each tick, for two engines that move the tick and join it in turn (design §7.1 "飛ばした tick", invariant 3).
     /// </summary>
