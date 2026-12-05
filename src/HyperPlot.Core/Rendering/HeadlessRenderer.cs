@@ -169,8 +169,15 @@ public sealed class HeadlessRenderer : IDisposable
             _target.Clear(plot.Theme.Background);
             _backend.Draw(_target, list);
 
-            // A render that waits sends what the workers read, ten pages' worth of bytes at most a round, until the view's
-            // pages are on the GPU (design §5.5.2 "ヘッドレス"): the calling thread reads no copy.
+            // A render that waits sends what the workers read, ten pages' worth of bytes a round, until the view's pages
+            // are on the GPU (design §5.5.2 "ヘッドレス"): the calling thread reads no copy. After each round's draw, whose
+            // send freed the room of the reads it sent, it asks again for the reads the round found no room for ("断られた
+            // 読みの求め直し"); the engine's frames, which do not wait, do not.
+            if (Waits)
+            {
+                _backend.Images.Points.AskRefused();
+            }
+
             var (rounds, capped, cap) = (1, false, Waits ? RoundCap(plot) : 1);
             while (Waits && _backend.Images.Points.AwaitReads())
             {
@@ -194,6 +201,7 @@ public sealed class HeadlessRenderer : IDisposable
 
                 _target.Clear(plot.Theme.Background);
                 _backend.Draw(_target, list);
+                _backend.Images.Points.AskRefused();
             }
 
             (Rounds, Capped) = (rounds, capped);
@@ -398,8 +406,13 @@ public sealed class HeadlessRenderer : IDisposable
             using var frame = _backend.BeginFrame();
             DrawFigure(figure);
 
-            // As for a plot (design §5.5.2 "ヘッドレス"): the plots share the cache's reads, and the cap counts the Auto
-            // layers of all of them.
+            // As for a plot (design §5.5.2 "ヘッドレス"): the plots share the cache's reads, the asks again after each
+            // round's draw take the reads every plot found no room for, and the cap counts the Auto layers of all of them.
+            if (Waits)
+            {
+                _backend.Images.Points.AskRefused();
+            }
+
             var (rounds, capped, cap) = (1, false, Waits ? RoundCap(figure) : 1);
             while (Waits && _backend.Images.Points.AwaitReads())
             {
@@ -420,6 +433,7 @@ public sealed class HeadlessRenderer : IDisposable
                 }
 
                 DrawFigure(figure);
+                _backend.Images.Points.AskRefused();
             }
 
             (Rounds, Capped) = (rounds, capped);
@@ -449,11 +463,12 @@ public sealed class HeadlessRenderer : IDisposable
 
     /// <summary>
     /// Returns the most rounds a render of a plot that waits draws (design §5.5.2 "ヘッドレス", Issue #688's decision of
-    /// 2026-11-29): <see cref="MaxRounds"/> when a test set it; else 8 × ⌈the cache's budget ÷ the bytes the reads hold at
-    /// once⌉ + the plot's point layers drawn with <see cref="PointDraw.Auto"/> + 2: 282 and the Auto layers at
-    /// <see cref="ResidencyCache.DefaultBudget"/>. A round sends what the round before read, and the reads' room is free
-    /// again only once it is sent, so the reads' bytes take two rounds; the cap is above the rounds that fill the budget,
-    /// send it all again at another step, and let each Auto layer back one a round, with as many again to spare.
+    /// 2026-11-29, and Issue #742's decision 5): <see cref="MaxRounds"/> when a test set it; else 4 × ⌈the cache's budget ÷
+    /// the bytes the reads hold at once⌉ + the plot's point layers drawn with <see cref="PointDraw.Auto"/> + 2: 142 and the
+    /// Auto layers at <see cref="ResidencyCache.DefaultBudget"/>. A round sends what the round before read and asks again
+    /// for the reads it refused once its send freed their room, so a round sends the reads' bytes (40 pages in 5 rounds,
+    /// and 1e8 points in view in 21, Issue #694); the cap is above the rounds that fill the budget, send it all again at
+    /// another step, and let each Auto layer back one a round, with as many again to spare.
     /// </summary>
     internal int RoundCap(PlotSpec plot) => MaxRounds ?? Cap(_backend.Images.Budget, AutoLayers(plot));
 
@@ -461,7 +476,7 @@ public sealed class HeadlessRenderer : IDisposable
     internal int RoundCap(FigureSpec figure) => MaxRounds ?? Cap(_backend.Images.Budget, AutoLayers(figure));
 
     private static int Cap(long budget, int autoLayers) =>
-        (int)Math.Min(int.MaxValue, (8 * ((budget / PointPages.ReadBytes) + (budget % PointPages.ReadBytes > 0 ? 1 : 0))) + autoLayers + 2L);
+        (int)Math.Min(int.MaxValue, (4 * ((budget / PointPages.ReadBytes) + (budget % PointPages.ReadBytes > 0 ? 1 : 0))) + autoLayers + 2L);
 
     // The point layers of a plot drawn with Auto, which the cap counts.
     private static int AutoLayers(PlotSpec plot)

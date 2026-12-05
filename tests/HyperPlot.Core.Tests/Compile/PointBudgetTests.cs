@@ -888,9 +888,9 @@ public sealed class PointBudgetTests : IDisposable
     /// <remarks>
     /// Preconditions:
     /// - A budget of 24 pages. A Points layer of 32 pages: the share is 0.75, so its pages hold half their points, 16 pages'
-    ///   worth, more than the reads hold at once (10 pages' worth). A round sends what the round before read, and the reads'
-    ///   room is free again only once it is sent, so a render that waits asks for 20 pages, sends them, asks for 12, and
-    ///   sends them: 4 rounds.
+    ///   worth, more than the reads hold at once (10 pages' worth). A round sends what the round before read, and asks again
+    ///   after its send for the reads it found no room for (design §5.5.2 "断られた読みの求め直し"), so a render that waits
+    ///   asks for 20 pages, sends them and asks for 12, and sends them: 3 rounds.
     /// - A renderer with no cap set, and one whose cap a test sets to 2 rounds, each on a backend of its own.
     ///
     /// Steps:
@@ -898,9 +898,9 @@ public sealed class PointBudgetTests : IDisposable
     ///   longer set.
     ///
     /// Expected:
-    /// - With no cap set: 4 rounds, not at the cap, a share of 0.5, the 32 pages sent, and every run on a page on the GPU.
+    /// - With no cap set: 3 rounds, not at the cap, a share of 0.5, the 32 pages sent, and every run on a page on the GPU.
     /// - At the cap of 2: 2 rounds, at the cap; the share of 0.5 as the render that did not stop; the 20 pages of the first
-    ///   round's reads sent, and the last list's runs of the 12 others on no page.
+    ///   round's reads sent, and the last list's runs of the 12 others, which the second round asked for again, on no page.
     /// - The next render: not at the cap; it sends the 12 pages left (32 in all, none twice), and every run is on a page on
     ///   the GPU.
     /// </remarks>
@@ -913,7 +913,7 @@ public sealed class PointBudgetTests : IDisposable
         using (var uncapped = new HeadlessRenderer(whole, 640, 360, _pool))
         {
             Waited(() => uncapped.Render(spec));
-            Assert.Equal((4, false, 0.5, 32), (uncapped.Rounds, uncapped.Capped, uncapped.PointFraction, whole.PagesSent));
+            Assert.Equal((3, false, 0.5, 32), (uncapped.Rounds, uncapped.Capped, uncapped.PointFraction, whole.PagesSent));
             Assert.All(whole.LastList!.ResidentRuns.ToArray(), run =>
                 Assert.True(run.Slot >= 0, "every run of the render with no cap set is on a page on the GPU")
             );
@@ -941,7 +941,7 @@ public sealed class PointBudgetTests : IDisposable
     /// <remarks>
     /// Preconditions:
     /// - A budget of 24 pages. A figure of two plots side by side on 1,280 × 360, each a Points layer of 16 pages (32 in
-    ///   all): the share is 0.75, so the pages hold half their points, and a render that waits draws 4 rounds.
+    ///   all): the share is 0.75, so the pages hold half their points, and a render that waits draws 3 rounds.
     /// - A renderer whose cap a test sets to 2 rounds.
     ///
     /// Steps:
@@ -971,14 +971,14 @@ public sealed class PointBudgetTests : IDisposable
     }
 
     /// <summary>
-    /// The cap the budget and the Auto layers set (design §5.5.2 "ヘッドレス"), 8 × ⌈budget ÷ 7,864,320 B⌉ + the Auto
+    /// The cap the budget and the Auto layers set (design §5.5.2 "ヘッドレス"), 4 × ⌈budget ÷ 7,864,320 B⌉ + the Auto
     /// layers + 2, is above the rounds of a render that fills the whole budget, which ends without it.
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - A budget of 40 pages (31,457,280 B, 4 times the reads' bytes). A Points layer of 40 pages: the share is 1, so the
-    ///   render sends the whole budget, 10 pages every second round (a round sends what the round before read, and the
-    ///   reads' room is free again only once it is sent).
+    ///   render sends the whole budget, 10 pages a round (a round sends what the round before read, and asks again after
+    ///   its send for the reads it found no room for, design §5.5.2 "断られた読みの求め直し").
     /// - The same budget with a plot of three Auto layers and a Points layer, and a figure of that plot and one of a Points
     ///   layer and an Auto layer. The default budget with one Auto layer.
     ///
@@ -986,10 +986,10 @@ public sealed class PointBudgetTests : IDisposable
     /// - Read the caps. Render the Points layer on another thread, for 60 s at most.
     ///
     /// Expected:
-    /// - The caps: 34 for the Points layer (8 × 4 + 2); 37 for the plot of three Auto layers; 38 for the figure, its two
-    ///   plots' four Auto layers; 283 at the default budget (8 × ⌈268,435,456 ÷ 7,864,320⌉ = 8 × 35, + 1 + 2).
-    /// - The render draws 8 rounds (four that ask for 10 pages each, and four that send them), under the cap, and ends not
-    ///   at it: the 40 pages sent, and every run on a page on the GPU.
+    /// - The caps: 18 for the Points layer (4 × 4 + 2); 21 for the plot of three Auto layers; 22 for the figure, its two
+    ///   plots' four Auto layers; 143 at the default budget (4 × ⌈268,435,456 ÷ 7,864,320⌉ = 4 × 35, + 1 + 2).
+    /// - The render draws 5 rounds (one that asks for 10 pages, and four that send 10 each and ask again for the next),
+    ///   under the cap, and ends not at it: the 40 pages sent, and every run on a page on the GPU.
     /// </remarks>
     [Fact]
     public void WaitingRender_FillingTheBudget_StaysUnderTheCap()
@@ -999,16 +999,16 @@ public sealed class PointBudgetTests : IDisposable
         using var renderer = new HeadlessRenderer(backend, 640, 360, _pool);
         var spec = Spec(table, Points(0));
         var three = Spec(table, Auto(1), Points(3), Auto(2), Auto(3));
-        Assert.Equal(34, renderer.RoundCap(spec));
-        Assert.Equal(37, renderer.RoundCap(three));
-        Assert.Equal(38, renderer.RoundCap(Figure.HConcat(three, Spec(table, Points(1), Auto(2)))));
+        Assert.Equal(18, renderer.RoundCap(spec));
+        Assert.Equal(21, renderer.RoundCap(three));
+        Assert.Equal(22, renderer.RoundCap(Figure.HConcat(three, Spec(table, Points(1), Auto(2)))));
         using (var standard = new HeadlessRenderer(new NullBackend(), 640, 360, _pool))
         {
-            Assert.Equal(283, standard.RoundCap(Spec(table, Auto(1))));
+            Assert.Equal(143, standard.RoundCap(Spec(table, Auto(1))));
         }
 
         Waited(() => renderer.Render(spec));
-        Assert.Equal((8, false, 1.0, 40), (renderer.Rounds, renderer.Capped, renderer.PointFraction, backend.PagesSent));
+        Assert.Equal((5, false, 1.0, 40), (renderer.Rounds, renderer.Capped, renderer.PointFraction, backend.PagesSent));
         Assert.All(backend.LastList!.ResidentRuns.ToArray(), run => Assert.True(run.Slot >= 0, "every run is on a page on the GPU"));
     }
 

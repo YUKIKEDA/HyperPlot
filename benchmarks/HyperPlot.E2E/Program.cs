@@ -38,6 +38,8 @@ using HyperPlot.Samples;
 //     (ViewsScene).
 //   <dir>/HyperPlot.E2E.exe lead <engine|shared> <ticks> <uniform[@count]|cluster:sigma[@count]> [<layer>]: the scene of the
 //     GPU's lead of row R3b2 (Issue #677, #686) instead, with no data file (LeadScene).
+//   <dir>/HyperPlot.E2E.exe rounds <folder for the data files> <count>: the scene of the rounds of a headless render that
+//     waits of row R3b4 (Issue #694) instead, over the density scene's uniform files (RoundsScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
 {
@@ -72,6 +74,13 @@ if (args.Length > 0 && args[0] == "lead")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.LeadScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "rounds")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.RoundsScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "budget")

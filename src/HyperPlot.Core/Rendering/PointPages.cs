@@ -42,7 +42,9 @@ internal sealed class PointPages
 
     /// <summary>
     /// The bytes the reads' destinations hold at once (design §5.5.2 "同時に読む数とステージング"): <see cref="ReadPages"/>
-    /// whole pages, 7,864,320, the most a round of a render that waits sends.
+    /// whole pages, 7,864,320, the most a round of a render that waits sends. A round sends what the round before read and
+    /// then asks again for the reads its recording found no room for (<see cref="AskRefused"/>), so a round sends this many
+    /// bytes.
     /// </summary>
     internal const long ReadBytes = (long)ReadPages * PagePoints * PointBytes;
 
@@ -106,6 +108,13 @@ internal sealed class PointPages
 
     // The headless render waits on it for the reads in flight; a worker pulses it when one ends and someone waits.
     private readonly object _readGate = new();
+
+    // The requests of the current stage that found no room for their read (Ask), in the order they were refused, which a
+    // render that waits asks for again after its round's send (AskRefused, design §5.5.2 "断られた読みの求め直し"): made
+    // with the staging, as many as the reads; the requests past them are not kept.
+    private Refusal[] _refused = [];
+    private int _refusedCount;
+    private bool _askingAgain;
 
     // The reads, the index of each read held from its key, the destinations, and the reads staged to send, made with the
     // staging at the first request (design §5.5.2 "読みの記録"). The workers read the array.
@@ -256,6 +265,34 @@ internal sealed class PointPages
     /// or for the room of a shorter page put again (design §5.5.2 "要らなくなった読み"). Measurements only (Issue #697).
     /// </summary>
     internal int LetGoUnsent { get; private set; }
+
+    /// <summary>
+    /// Gets the number of requests of the current stage kept to be asked for again (<see cref="AskRefused"/>): those that
+    /// found no room for their read, the first <see cref="RefusalLimit"/> of them. Tests only.
+    /// </summary>
+    internal int RefusedThisStage => _refusedCount;
+
+    /// <summary>
+    /// Gets the number of reads that the asks again of a render that waits took so far (<see cref="AskRefused"/>, design
+    /// §5.5.2 "断られた読みの求め直し"). Tests and measurements only.
+    /// </summary>
+    internal int AskedAgain { get; private set; }
+
+    /// <summary>
+    /// Gets or sets the most requests of a stage kept to be asked for again, 0 to <see cref="Reads"/> (design §5.5.2
+    /// "断られた読みの求め直し", Issue #742's decision 13): <see cref="Reads"/> unless a test sets it lower, since a stage
+    /// refuses more than 5,120 requests only for more than 5,120 pages not on the GPU, 3.4e8 points in view. Tests only.
+    /// </summary>
+    internal int RefusalLimit
+    {
+        get;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, Reads);
+            field = value;
+        }
+    } = Reads;
 
     /// <summary>
     /// Gets or sets a value indicating whether a recording draws every block of each page it draws a block of, in view or
@@ -572,6 +609,7 @@ internal sealed class PointPages
         var last = _owner.Stage - 1;
         (MissedThisFrame, ScheduledThisFrame, SearchesThisFrame, WaitingThisFrame) = (0, 0, 0, 0);
         Array.Fill(_roomless, int.MaxValue);
+        ForgetRefused();
         foreach (var read in Live)
         {
             var state = Volatile.Read(ref read.State);
@@ -670,9 +708,10 @@ internal sealed class PointPages
 
     /// <summary>
     /// Waits until no read is asked for or being read, and returns whether a render that waits draws again to send more
-    /// (design §5.5.2 "ヘッドレス"): reads were in flight, a page read is there that this frame did not refuse, or this frame
-    /// sent pages and missed others or left others waiting to be put again at their step (design §5.5.2 "送り直し"). A frame
-    /// that sent none, refused every page read, and has none in flight gets no more, as when the budget holds no more pages.
+    /// (design §5.5.2 "ヘッドレス"): reads were in flight, the round's recording's and its asks again
+    /// (<see cref="AskRefused"/>) alike; a page read is there that this frame did not refuse; or this frame sent pages and
+    /// missed others or left others waiting to be put again at their step (design §5.5.2 "送り直し"). A frame that sent none,
+    /// refused every page read, and has none in flight gets no more, as when the budget holds no more pages.
     /// </summary>
     internal bool AwaitReads()
     {
@@ -695,6 +734,52 @@ internal sealed class PointPages
         }
 
         return waited || Ready() || (ScheduledThisFrame > 0 && (MissedThisFrame > 0 || WaitingThisFrame > 0));
+    }
+
+    /// <summary>
+    /// Asks again for the reads that the current stage's requests found no room for (design §5.5.2 "断られた読みの求め直し",
+    /// Issue #742's decisions 1 and 13), in the order they were refused: a render that waits calls it after its round's
+    /// draw, whose send freed the room of the pages it sent, so that the round asks for the next reads and sends
+    /// <see cref="ReadBytes"/> a round. Records nothing. A request is asked for again at the step it asked for, unless its
+    /// page is on the GPU now or a read holds it, or the frame is known full for a page not on the GPU; one refused again
+    /// is not kept. The requests the stage did not keep (past <see cref="RefusalLimit"/>) stay missed, and the next
+    /// round's recording asks for them. The engine's frames do not call it. Allocates nothing.
+    /// </summary>
+    internal void AskRefused()
+    {
+        var stage = _owner.Stage;
+        _askingAgain = true;
+        try
+        {
+            for (var i = 0; i < _refusedCount; i++)
+            {
+                var (key, step, kind) = _refused[i];
+                if (FindRead(key) >= 0)
+                {
+                    continue;
+                }
+
+                if (kind == ReadKind.New)
+                {
+                    var bytes = (long)KeptOfPage(PointsOf(key.Snapshot, key.Page), key.Block, step, _owner.StepsPerHalving) * PointBytes;
+                    if (!_slots.ContainsKey(key) && !_owner.IsFull(bytes))
+                    {
+                        Ask(key, stage, step, kind);
+                    }
+                }
+                else if (_slots.TryGetValue(key, out var slot) && Rebuilds(slot))
+                {
+                    // A page on the GPU to put again at the step its last request asked for, as Rebuild asks.
+                    var wanted = _wanted[slot];
+                    Ask(key, stage, wanted, wanted > _steps[slot] ? ReadKind.Shrink : ReadKind.Grow);
+                }
+            }
+        }
+        finally
+        {
+            _askingAgain = false;
+            ForgetRefused();
+        }
     }
 
     /// <summary>
@@ -866,7 +951,8 @@ internal sealed class PointPages
     }
 
     // Takes a read for a page, if its destination finds room, for a worker of the snapshot's index's pool: the request
-    // goes to the next frame otherwise (design §5.5.2 "同時に読む数とステージング"). Without room (design §5.5.2 "送り直し"),
+    // goes to the next stage otherwise (design §5.5.2 "同時に読む数とステージング"), and is kept for a render that waits to
+    // ask for again after its round's draw (AskRefused, "断られた読みの求め直し"). Without room (design §5.5.2 "送り直し"),
     // a read that yields is let go of, one at a time, until the room is free: a page not on the GPU takes the room of reads
     // asked for to put a page again at more points that no worker has taken (a block with nothing is a hole, and a short
     // one only a fainter picture); a page put again at fewer points, which frees the room the pages not on the GPU wait
@@ -891,6 +977,7 @@ internal sealed class PointPages
         var units = BuddyBlocks.UnitsOf(count, ReadUnit);
         if (units >= _roomless[(int)kind])
         {
+            Refuse(key, step, kind);
             return;
         }
 
@@ -898,6 +985,7 @@ internal sealed class PointPages
         if (unit < 0)
         {
             _roomless[(int)kind] = units;
+            Refuse(key, step, kind);
             return;
         }
 
@@ -910,10 +998,12 @@ internal sealed class PointPages
                 _destinations!.Give(unit, units);
             }
 
+            Refuse(key, step, kind);
             return;
         }
 
         var free = _reads[r];
+        AskedAgain += _askingAgain ? 1 : 0;
         _readOf!.Add(key, r);
         (free.Held, free.Unit, free.Units) = (true, unit, units);
         (free.Key, free.Pool, free.Points, free.Wanted) = (key, pool, points, stage);
@@ -935,8 +1025,9 @@ internal sealed class PointPages
         pool.Wake();
     }
 
-    // The staging, the reads with the index of their keys, the destinations, and the list of reads staged, made at the
-    // first request (design §5.5.2 "読みの記録"): nothing of them is made again.
+    // The staging, the reads with the index of their keys, the destinations, the list of reads staged, and the list of the
+    // requests refused, made at the first request (design §5.5.2 "読みの記録", "断られた読みの求め直し"): nothing of them
+    // is made again.
     private void Make()
     {
         var reads = new ReadSlot[Reads];
@@ -946,6 +1037,7 @@ internal sealed class PointPages
         }
 
         (_readOf, _scheduled) = (new Dictionary<Key, int>(Reads), new List<int>(Reads));
+        _refused = new Refusal[Reads];
         _destinations = new BuddyBlocks(ReadPages, PagePoints / ReadUnit);
         _staging = new ResidentPoint[StagingPoints];
         Volatile.Write(ref _reads, reads);
@@ -995,6 +1087,23 @@ internal sealed class PointPages
         }
 
         return unit;
+    }
+
+    // Keeps a request that found no room for its read, for a render that waits to ask for again after its round's draw
+    // (AskRefused): the first RefusalLimit of a stage, and none while it asks again.
+    private void Refuse(in Key key, int step, ReadKind kind)
+    {
+        if (!_askingAgain && _refusedCount < RefusalLimit)
+        {
+            _refused[_refusedCount++] = new Refusal(key, step, kind);
+        }
+    }
+
+    // Empties the list of the requests refused, its snapshots too, so that it holds none past its stage.
+    private void ForgetRefused()
+    {
+        Array.Clear(_refused, 0, _refusedCount);
+        _refusedCount = 0;
     }
 
     // A read not held, from where the last search ended; −1 when every read is held. A read a pool's disposal freed is let
@@ -1295,6 +1404,9 @@ internal sealed class PointPages
     internal readonly record struct PointUpload(int Slot, int Offset, int Count);
 
     private readonly record struct Key(SpatialSnapshot Snapshot, int Page, int Block);
+
+    // A request refused for want of room (Ask): its page, the step it asked for, and what its read was for.
+    private readonly record struct Refusal(Key Key, int Step, ReadKind Kind);
 
     // What a read is for (design §5.5.2 "送り直し"): a page not on the GPU, a page put again at more points, or at fewer.
     private enum ReadKind
