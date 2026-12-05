@@ -203,12 +203,20 @@ internal sealed partial class PlotPlan : IDisposable
         set => _context.Plot = value;
     }
 
+    /// <summary>
+    /// Gets the plan's part in the residency cache: the plan whose frame a render opens (design §8.4 "計画のフレーム"). A plot
+    /// alone only; a figure's plot has none.
+    /// </summary>
+    internal ResidencyCache.SharingPlan Sharing =>
+        _sharing ?? throw new InvalidOperationException("A figure's plot has no part of its own in the cache.");
+
     /// <summary>Gets the budget of the point layers the plan's recordings choose by (design §5.5.2 "予算"). Tests only.</summary>
     internal PointBudget Budget => _context.Budget;
 
     /// <summary>
     /// Gets or sets the machine's scale of the predicted GPU time the <see cref="PointDraw.Auto"/> layers compare (design
-    /// §5.5.2 "ほかの機械"), checked by the caller. Another value makes the next Render record again, even with nothing else
+    /// §5.5.2 "ほかの機械"), checked by the caller: a plot alone takes its backend tick's (<see cref="FrameTick.GpuTimeScale"/>)
+    /// at the start of each Render, and a figure's plot its figure's. Another value makes the next Render record again, even with nothing else
     /// changed, and each layer judges the drawing it remembers by the new times and band.
     /// </summary>
     internal double GpuTimeScale
@@ -332,6 +340,16 @@ internal sealed partial class PlotPlan : IDisposable
     /// </exception>
     internal RenderList Render(PlotSpec spec)
     {
+        // The plan's frame opens before the compile and the scan, so that a Render of another plan of the backend inside
+        // this one (a user's IScale) is found (design §8.4 "計画のフレーム" "再入"); a round of a render that waits is a stage
+        // of the frame its renderer opened. The cache's frame and the machine's time scale are the tick's. A figure's plot
+        // is in its figure's frame, and takes the figure's scale.
+        using var frame = _inFigure ? default : _context.Images.Tick.Open(_sharing!);
+        if (!_inFigure)
+        {
+            Join();
+        }
+
         Compile(spec);
         ExtractTicks = 0;
         if (Prepare())
@@ -1059,13 +1077,6 @@ internal sealed partial class PlotPlan : IDisposable
         if (!Waits)
         {
             IsProvisional = Provisional();
-        }
-
-        // A plot alone joins its cache's frame once a Render, whether it records or draws its last list (design §5.5.2 "tick
-        // の数え方"); a figure's plot is in its figure's.
-        if (!_inFigure)
-        {
-            Join();
         }
 
         // A kept list is recorded again when an item it draws was let go of since (a plot alone, whose cache other plans may
@@ -2856,18 +2867,23 @@ internal sealed partial class PlotPlan : IDisposable
     }
 
     /// <summary>
-    /// Joins the residency cache's frame once a Render of a plot alone (design §5.5.2 "tick の数え方"): the cache moves on
-    /// when the plan is in its current frame already, and the cache's budget begins the plan's choice. A cache of the plan's
-    /// own counts what the last frame staged as sent, since no backend sends it.
+    /// Starts the plan's frame in the residency cache once a Render of a plot alone, before the compile and the scan (design
+    /// §8.4 "計画のフレーム", §5.5.2 "tick の数え方"), whether it records or draws its last list: the first plan's frame of a
+    /// tick moves the cache on, and the cache's budget begins the plan's choice. The plan takes the tick's time scale (design
+    /// §8.4 "倍率"). A cache of the plan's own counts what the last frame staged as sent, since no backend sends it, and
+    /// starts a tick of its own each Render, since no other user shares it.
     /// </summary>
     private void Join()
     {
+        var images = _context.Images;
         if (_ownImages)
         {
-            _context.Images.Sent();
+            images.Sent();
+            images.Tick.Begin();
         }
 
-        _context.Images.BeginFrame(_sharing!);
+        images.BeginFrame(_sharing!);
+        GpuTimeScale = images.Tick.GpuTimeScale;
     }
 
     /// <summary>
@@ -2987,7 +3003,7 @@ internal sealed partial class PlotPlan : IDisposable
     /// </summary>
     private void Carry(PlotSpec spec, bool flipped)
     {
-        var frame = _context.Images.Frame;
+        var frame = _context.Images.Stage;
         if (_scannedFrame == frame)
         {
             return;
@@ -3008,7 +3024,7 @@ internal sealed partial class PlotPlan : IDisposable
     /// </summary>
     private void Scan(PlotSpec spec, bool flipped)
     {
-        var frame = _context.Images.Frame;
+        var frame = _context.Images.Stage;
         if (_scannedFrame == frame)
         {
             return;

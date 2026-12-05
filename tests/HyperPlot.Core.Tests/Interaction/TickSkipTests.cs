@@ -7,8 +7,9 @@ using HyperPlot.Testing;
 namespace HyperPlot.Tests;
 
 /// <summary>
-/// The engines skip a tick while the GPU has two outermost frames or more to finish (design §7.1 "tick を飛ばす", §5.2
-/// "終わっていないフレーム", §7.5, §10 row R3b2 "GPU の先行"), on a null backend whose count a test sets.
+/// The engines that pass a host's mark of its tick skip the tick while the GPU has two outermost frames or more to finish
+/// (design §7.1 "tick を飛ばす", §8.4 "飛ばすもの", §5.2 "終わっていないフレーム", §7.5, §10 row R3b4), on a null backend
+/// whose count a test sets; the engines that pass none never skip.
 /// </summary>
 /// <remarks>
 /// The loops that draw until a state comes end at <see cref="Deadline"/>, 60 s: a watchdog far above the time they take.
@@ -30,6 +31,7 @@ public sealed class TickSkipTests : IDisposable
 
     private readonly PlotWorkerPool _pool = new(3);
     private readonly List<IDisposable> _columns = [];
+    private long _marks;
 
     public void Dispose()
     {
@@ -50,8 +52,8 @@ public sealed class TickSkipTests : IDisposable
     ///   requests and provisional notices are counted.
     ///
     /// Steps:
-    /// - With the count at 1, move the view and draw. With the count at 2, move the view and draw. With the count at 3, draw
-    ///   again.
+    /// - With the count at 1, move the view and draw with a new mark. With the count at 2, move the view and draw with a new
+    ///   mark. With the count at 3, draw again with a new mark.
     ///
     /// Expected:
     /// - At 1: one more recording, one more backend frame, the skip flag false, and no frame asked for after it. At 2 and at
@@ -67,13 +69,13 @@ public sealed class TickSkipTests : IDisposable
         var (requests, notices) = (0, 0);
         engine.FrameRequested += () => requests++;
         engine.ProvisionalChanged += () => notices++;
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
 
         backend.FramesInFlight = 1;
         var (recordings, frames) = (engine.Plan!.Recordings, backend.Frames);
         engine.Views.SetView(Panel, Views[1]);
         requests = 0;
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
         Assert.Equal((recordings + 1, false, 0), (engine.Plan.Recordings, engine.LastFrameSkipped, requests));
         Assert.True(backend.Frames > frames, "The drawn tick opened no backend frame.");
 
@@ -84,10 +86,42 @@ public sealed class TickSkipTests : IDisposable
             var draws = backend.DrawsInFrame;
             engine.Views.SetView(Panel, Views[count % 2]);
             requests = 0;
-            engine.RenderFrame();
+            engine.RenderFrame(Mark());
             Assert.Equal((recordings, frames, draws), (engine.Plan.Recordings, backend.Frames, backend.DrawsInFrame));
             Assert.Equal((true, false, 0, 1), (engine.LastFrameSkipped, engine.IsProvisional, notices, requests));
         }
+    }
+
+    /// <summary>
+    /// A frame with no mark never skips and reads no count (design §8.4 "飛ばすもの"): an application's loop, an input script,
+    /// or a test draws each time it calls, and a GPU behind waits in the frame's close.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine of a line of 1,000 points on a null backend at a count of 2, whose frames wait for the indexes.
+    ///
+    /// Steps:
+    /// - Draw with no mark; move the view and draw with no mark, three times.
+    ///
+    /// Expected:
+    /// - Each frame records (four recordings), the skip flag stays false, and the count was never read.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_NoMark_DrawsAtTwoAndReadsNoCount()
+    {
+        var backend = new NullBackend { FramesInFlight = 2 };
+        using var engine = Engine(backend, Line());
+        engine.WaitsForIndexes = true;
+        var skipped = false;
+        engine.RenderFrame();
+        for (var frame = 0; frame < 3; frame++)
+        {
+            engine.Views.SetView(Panel, Views[(frame + 1) % 2]);
+            engine.RenderFrame();
+            skipped |= engine.LastFrameSkipped;
+        }
+
+        Assert.Equal((4, false, 0), (engine.Plan!.Recordings, skipped, backend.CountReads));
     }
 
     /// <summary>
@@ -99,7 +133,7 @@ public sealed class TickSkipTests : IDisposable
     ///   (its index is not built).
     ///
     /// Steps:
-    /// - Draw the first frame; set the count to 2; draw.
+    /// - Draw the first frame with a mark; set the count to 2; draw with a new mark.
     ///
     /// Expected:
     /// - Provisional after both frames; the notice came once, from the first; the second skipped.
@@ -111,11 +145,11 @@ public sealed class TickSkipTests : IDisposable
         using var engine = Engine(backend, Points(Table(3)));
         var notices = 0;
         engine.ProvisionalChanged += () => notices++;
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
         Assert.True(engine.IsProvisional, "The first frame of a layer whose index is not built is provisional.");
 
         backend.FramesInFlight = 2;
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
         Assert.Equal((true, true, 1), (engine.LastFrameSkipped, engine.IsProvisional, notices));
     }
 
@@ -128,8 +162,8 @@ public sealed class TickSkipTests : IDisposable
     ///   reference. The frames of both wait for the indexes.
     ///
     /// Steps:
-    /// - With the count at 2: set a spec with another line, draw; move the view, draw. Set the count to 1 and draw. The
-    ///   reference sets the same spec, draws, sets the same view, and draws.
+    /// - With the count at 2: set a spec with another line, draw; move the view, draw. Set the count to 1 and draw. Each
+    ///   frame passes a new mark. The reference sets the same spec, draws, sets the same view, and draws, with no mark.
     ///
     /// Expected:
     /// - The two frames at 2 skip; the frame at 1 draws, and its segments and texts are the reference's.
@@ -140,18 +174,18 @@ public sealed class TickSkipTests : IDisposable
         var backend = new NullBackend();
         using var engine = Engine(backend, Line());
         engine.WaitsForIndexes = true;
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
         var other = Line(phase: 1);
 
         backend.FramesInFlight = 2;
         engine.SetPlot(other);
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
         var first = engine.LastFrameSkipped;
         engine.Views.SetView(Panel, Views[1]);
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
         var second = engine.LastFrameSkipped;
         backend.FramesInFlight = 1;
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
 
         using var reference = Engine(new NullBackend(), other);
         reference.WaitsForIndexes = true;
@@ -173,8 +207,8 @@ public sealed class TickSkipTests : IDisposable
     ///   panel at the same instant starts a zoom's animation.
     ///
     /// Steps:
-    /// - Turn the wheel on both. Move the first's time by 30 ms and draw it at a count of 2. Move it by 30 ms more and draw it
-    ///   at a count of 1. Move the second's time by 60 ms and draw it.
+    /// - Turn the wheel on both. Move the first's time by 30 ms and draw it at a count of 2 with a mark. Move it by 30 ms
+    ///   more and draw it at a count of 1 with a new mark. Move the second's time by 60 ms and draw it.
     ///
     /// Expected:
     /// - The first's view after the skipped tick is the view right after the turn; after its next tick, the first's view is
@@ -191,42 +225,46 @@ public sealed class TickSkipTests : IDisposable
         var turned = a.View();
 
         a.Backend.FramesInFlight = 2;
-        a.Frame(TimeSpan.FromMilliseconds(30));
+        a.Frame(TimeSpan.FromMilliseconds(30), Mark());
         Assert.True(a.Engine.LastFrameSkipped, "The tick at 2 was not skipped.");
         Assert.Equal(turned, a.View());
 
         a.Backend.FramesInFlight = 1;
-        a.Frame(TimeSpan.FromMilliseconds(30));
+        a.Frame(TimeSpan.FromMilliseconds(30), Mark());
         b.Frame(TimeSpan.FromMilliseconds(60));
         Assert.False(a.Engine.LastFrameSkipped, "The tick at 1 was skipped.");
         Assert.Equal(b.View(), a.View());
         Assert.NotEqual(before, a.View());
     }
 
-    /// <summary>An engine with no spec does not join the drawing tick: the other engines' choice stays (design §7.1 "tick の見分け方").</summary>
+    /// <summary>
+    /// An engine with no spec does not enter the tick: the other engines' tick and its choice stay (design §8.4 "使い手").
+    /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - Engines A and B of a line, and C with no spec, on one null backend.
     ///
     /// Steps:
-    /// - Draw A at a count of 0. Set the count to 2; draw C twice, then B.
+    /// - Draw A with mark S1 at a count of 0. Set the count to 2; draw C twice with mark S2, then B with S1.
     ///
     /// Expected:
-    /// - B draws: it joins A's tick, 1, which C neither joined nor moved on. C's skip flag is false.
+    /// - B draws: it joins A's tick, 1, which C's other mark would have ended. C's skip flag is false, and the count was
+    ///   read once, by A.
     /// </remarks>
     [Fact]
-    public void RenderFrame_EngineWithNoSpec_DoesNotJoinTheTick()
+    public void RenderFrame_EngineWithNoSpec_DoesNotEnterTheTick()
     {
         var backend = new NullBackend();
         using var a = Engine(backend, Line());
         using var b = Engine(backend, Line());
         using var c = new PlotEngine(backend, 640, 360, 1, _pool);
-        a.RenderFrame();
+        var (s1, s2) = (Mark(), Mark());
+        a.RenderFrame(s1);
         backend.FramesInFlight = 2;
-        c.RenderFrame();
-        c.RenderFrame();
-        b.RenderFrame();
-        Assert.Equal((false, false, 1L), (b.LastFrameSkipped, c.LastFrameSkipped, backend.Images.Tick));
+        c.RenderFrame(s2);
+        c.RenderFrame(s2);
+        b.RenderFrame(s1);
+        Assert.Equal((false, false, 1L, 1), (b.LastFrameSkipped, c.LastFrameSkipped, backend.Tick.Number, backend.CountReads));
     }
 
     /// <summary>
@@ -237,13 +275,14 @@ public sealed class TickSkipTests : IDisposable
     /// <remarks>
     /// Preconditions:
     /// - Engines A and B of a line on one null backend whose closed outermost frames each add one to the count; the order A
-    ///   then B, or B then A.
+    ///   then B, or B then A. Each tick passes one mark to both, a new one each tick.
     ///
     /// Steps:
     /// - Tick 1 at a count of 1: draw both. Tick 2 (the count is 3 by then): draw both. Set the count to 1; tick 3: draw both.
     ///
     /// Expected:
     /// - Tick 1: neither skips, though the first engine's frame brought the count to 2. Tick 2: both skip. Tick 3: neither.
+    ///   The count is read once a tick.
     /// </remarks>
     [Theory]
     [InlineData(false)]
@@ -254,7 +293,7 @@ public sealed class TickSkipTests : IDisposable
         using var a = Engine(backend, Line());
         using var b = Engine(backend, Line());
         var (first, second) = reversed ? (b, a) : (a, b);
-        var skips = new List<(bool, bool)>();
+        var skips = new List<(bool, bool, int)>();
         for (var tick = 0; tick < 3; tick++)
         {
             if (tick == 2)
@@ -262,48 +301,56 @@ public sealed class TickSkipTests : IDisposable
                 backend.FramesInFlight = 1;
             }
 
-            first.RenderFrame();
+            var mark = Mark();
+            backend.CountReads = 0;
+            first.RenderFrame(mark);
             var skipped = first.LastFrameSkipped;
-            second.RenderFrame();
-            skips.Add((skipped, second.LastFrameSkipped));
+            second.RenderFrame(mark);
+            skips.Add((skipped, second.LastFrameSkipped, backend.CountReads));
         }
 
-        Assert.Equal(new[] { (false, false), (true, true), (false, false) }, skips);
+        Assert.Equal(new[] { (false, false, 1), (true, true, 1), (false, false, 1) }, skips);
     }
 
     /// <summary>
-    /// An engine that did not draw in a tick and comes first in the next joins the choice of the tick before (design §7.1
-    /// "tick のずれ").
+    /// An engine late to the ticks does not take the choice of a tick before (design §8.4 "飛ばすもの", PR #705's review,
+    /// question 1): a new mark starts a new tick, whose first engine reads the count again.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - Engines A and B of a line on one null backend.
+    /// - Engines A and B of a line on one null backend, both drawn with mark S0 at a count of 0.
     ///
     /// Steps:
-    /// - Tick 1 at a count of 0: A, B. Tick 2 at 2: B alone. Tick 3 at 0: A, B.
+    /// - At a count of 2: A and B with S1; B alone with S2. At a count of 1: A, then B, with S3.
     ///
     /// Expected:
-    /// - Tick 1: both draw. Tick 2: B skips. Tick 3: A skips (it joins B's choice of tick 2, made at 2), and B draws (it moves
-    ///   the tick on and chooses at 0). The backend's drawing tick is 3.
+    /// - S1: both skip. S2: B skips. S3: A reads the count again and draws, and B draws. The ticks are 4, and the count was
+    ///   read once a tick.
     /// </remarks>
     [Fact]
-    public void RenderFrame_EngineBackFromAQuietTick_JoinsTheTickBefore()
+    public void RenderFrame_LateEngine_ReadsTheCountOfItsTick()
     {
         var backend = new NullBackend();
         using var a = Engine(backend, Line());
         using var b = Engine(backend, Line());
-        a.RenderFrame();
-        b.RenderFrame();
-        var first = (a.LastFrameSkipped, b.LastFrameSkipped);
+        var s0 = Mark();
+        a.RenderFrame(s0);
+        b.RenderFrame(s0);
         backend.FramesInFlight = 2;
-        b.RenderFrame();
+        var s1 = Mark();
+        a.RenderFrame(s1);
+        b.RenderFrame(s1);
+        var first = (a.LastFrameSkipped, b.LastFrameSkipped);
+        b.RenderFrame(Mark());
         var second = b.LastFrameSkipped;
-        backend.FramesInFlight = 0;
-        a.RenderFrame();
+        backend.FramesInFlight = 1;
+        var s3 = Mark();
+        a.RenderFrame(s3);
         var third = a.LastFrameSkipped;
-        b.RenderFrame();
+        b.RenderFrame(s3);
 
-        Assert.Equal(((false, false), true, true, false, 3L), (first, second, third, b.LastFrameSkipped, backend.Images.Tick));
+        Assert.Equal(((true, true), true, false, false), (first, second, third, b.LastFrameSkipped));
+        Assert.Equal((4L, 4), (backend.Tick.Number, backend.CountReads));
     }
 
     /// <summary>
@@ -313,11 +360,11 @@ public sealed class TickSkipTests : IDisposable
     /// <remarks>
     /// Preconditions:
     /// - An engine of a line of 1,000 points on a null backend whose count is 2, never drawn, whose frames wait for the
-    ///   indexes; the backend's drawing tick is 0.
+    ///   indexes; the backend's tick is 0.
     ///
     /// Steps:
-    /// - Draw; read the skip flag, the recordings, and the drawing tick; ask for the summary, a hit test at the middle of the
-    ///   panel, and the panel's view. Draw again at the same count.
+    /// - Draw with a mark; read the skip flag, the recordings, and the tick; ask for the summary, a hit test at the middle of
+    ///   the panel, and the panel's view. Draw again at the same count with a new mark.
     ///
     /// Expected:
     /// - The first frame draws (the flag false, one recording) and moves the drawing tick to 1. The summary starts with "Plot:
@@ -330,20 +377,20 @@ public sealed class TickSkipTests : IDisposable
         var backend = new NullBackend { FramesInFlight = 2 };
         using var engine = Engine(backend, Line());
         engine.WaitsForIndexes = true;
-        engine.RenderFrame();
-        var first = (engine.LastFrameSkipped, engine.Plan!.Recordings, backend.Images.Tick);
+        engine.RenderFrame(Mark());
+        var first = (engine.LastFrameSkipped, engine.Plan!.Recordings, backend.Tick.Number);
         var summary = engine.Describe();
         var hits = new SeriesHit[4];
         var (left, top, width, height) = engine.PanelRectangle(Panel);
         var found = engine.HitTest(new Vector2(left + (width / 2f), top + (height / 2f)), 2, HitMode.X, hits);
         var view = (PanelView2D)engine.CurrentView(Panel);
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
 
         Assert.Equal((false, 1, 1L), first);
         Assert.StartsWith("Plot: line layer.", summary, StringComparison.Ordinal);
         Assert.Equal(1, found);
         Assert.Equal((0.0, 999.0), (view.X.LowValue, view.X.HighValue));
-        Assert.Equal((true, 2L), (engine.LastFrameSkipped, backend.Images.Tick));
+        Assert.Equal((true, 2L), (engine.LastFrameSkipped, backend.Tick.Number));
     }
 
     /// <summary>
@@ -353,16 +400,17 @@ public sealed class TickSkipTests : IDisposable
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - Engine A of a line on a null backend, drawn at a count of 0 (tick 1), then drawn at a count of 2 (tick 2, skipped).
-    ///   Engine B of a line on the same backend, never drawn. The count stays 2.
+    /// - Engine A of a line on a null backend, drawn with mark S1 at a count of 0 (tick 1), then with S2 at a count of 2
+    ///   (tick 2, skipped). Engine B of a line on the same backend, never drawn. The count stays 2.
     ///
     /// Steps:
-    /// - Draw B; read its skip flag, its recordings, and the drawing tick; ask for its summary. Draw B again.
+    /// - Draw B with S2; read its skip flag, its recordings, and the tick; ask for its summary. Draw A with S2 again. Draw B
+    ///   with S3.
     ///
     /// Expected:
     /// - A's second frame skipped. B's first frame draws (the flag false, one recording), and the tick stays 2: B joined A's
-    ///   tick. B's second frame moves the tick to 3, reads the count, and skips. An engine kept out of the tick would join
-    ///   tick 2 at its second frame and leave the tick at 2.
+    ///   tick, whose choice stays to skip, and A's frame after it in the tick skips. B's frame with S3 moves the tick to 3,
+    ///   reads the count, and skips.
     /// </remarks>
     [Fact]
     public void RenderFrame_NewEngineInASkippedTick_DrawsItsFirstFrame()
@@ -370,20 +418,24 @@ public sealed class TickSkipTests : IDisposable
         var backend = new NullBackend();
         using var a = Engine(backend, Line());
         using var b = Engine(backend, Line());
-        a.RenderFrame();
+        a.RenderFrame(Mark());
         backend.FramesInFlight = 2;
-        a.RenderFrame();
+        var s2 = Mark();
+        a.RenderFrame(s2);
         var skippedA = a.LastFrameSkipped;
 
-        b.RenderFrame();
-        var first = (b.LastFrameSkipped, b.Plan!.Recordings, backend.Images.Tick);
+        b.RenderFrame(s2);
+        var first = (b.LastFrameSkipped, b.Plan!.Recordings, backend.Tick.Number);
         var summary = b.Describe();
-        b.RenderFrame();
+        a.RenderFrame(s2);
+        var after = (a.LastFrameSkipped, backend.Tick.Skips);
+        b.RenderFrame(Mark());
 
         Assert.True(skippedA, "A's frame at a count of 2 did not skip.");
         Assert.Equal((false, 1, 2L), first);
         Assert.StartsWith("Plot: line layer.", summary, StringComparison.Ordinal);
-        Assert.Equal((true, 3L), (b.LastFrameSkipped, backend.Images.Tick));
+        Assert.Equal((true, true), after);
+        Assert.Equal((true, 3L, 3), (b.LastFrameSkipped, backend.Tick.Number, backend.CountReads));
     }
 
     /// <summary>
@@ -396,7 +448,7 @@ public sealed class TickSkipTests : IDisposable
     ///   starts by taking one from the count (the GPU finishes one frame a tick), down to 0.
     ///
     /// Steps:
-    /// - 600 ticks of A then B.
+    /// - 600 ticks of A then B, each of a new mark.
     ///
     /// Expected:
     /// - A and B each skip 299 ticks, by the fake's rule: ticks 0 and 1 draw (the count is 0 and then 1 when they choose,
@@ -413,9 +465,10 @@ public sealed class TickSkipTests : IDisposable
         for (var tick = 0; tick < 600; tick++)
         {
             backend.FramesInFlight = Math.Max(0, backend.FramesInFlight - 1);
-            a.RenderFrame();
+            var mark = Mark();
+            a.RenderFrame(mark);
             skippedA += a.LastFrameSkipped ? 1 : 0;
-            b.RenderFrame();
+            b.RenderFrame(mark);
             skippedB += b.LastFrameSkipped ? 1 : 0;
         }
 
@@ -423,101 +476,76 @@ public sealed class TickSkipTests : IDisposable
     }
 
     /// <summary>
-    /// A read of the count that sees the device lost throws from the frame, and moves neither the tick nor its choice: the
-    /// next frame reads the count again, and draws (design §5.2 "終わっていないフレーム", §7.1 "tick を飛ばす").
+    /// A read of the count that sees the device lost throws from the frame, and leaves the tick unchosen: the next engine
+    /// with the same mark reads the count again, and draws (design §5.2 "終わっていないフレーム", §8.4 "飛ばす道と喪失").
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - An engine of a line on a null backend, drawn once at a count of 0.
+    /// - An engine of a line on a null backend, drawn once with a mark at a count of 0.
     ///
     /// Steps:
-    /// - Set the count to 2 and draw. Make the next read of the count see the device lost (it throws, and the count is 0
-    ///   after), and draw. Draw again.
+    /// - Set the count to 2 and draw with a new mark S2. Make the next read of the count see the device lost (it throws, and
+    ///   the count is 0 after), and draw with S3. Draw again with S3.
     ///
     /// Expected:
-    /// - The frame at 2 skips. The next throws GpuDeviceLostException, with the skip flag false and the backend's drawing
-    ///   tick as before it. The frame after draws: it does not take the choice made at 2.
+    /// - The frame with S2 skips. The one with S3 throws GpuDeviceLostException, with the skip flag false, the tick 3, and
+    ///   no choice made. The frame after, in the same tick, reads the count again and draws: it does not take a choice made
+    ///   at 2.
     /// </remarks>
     [Fact]
     public void RenderFrame_CountSeesTheDeviceLost_ThrowsAndTheNextFrameDraws()
     {
         var backend = new NullBackend();
         using var engine = Engine(backend, Line());
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
         backend.FramesInFlight = 2;
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
         var skipped = engine.LastFrameSkipped;
-        var tick = backend.Images.Tick;
 
         backend.LosesOnCount = true;
-        _ = Assert.Throws<GpuDeviceLostException>(engine.RenderFrame);
-        var lost = (engine.LastFrameSkipped, backend.Images.Tick);
-        engine.RenderFrame();
+        var s3 = Mark();
+        _ = Assert.Throws<GpuDeviceLostException>(() => engine.RenderFrame(s3));
+        var lost = (engine.LastFrameSkipped, backend.Tick.Number, backend.Tick.Skips, backend.CountReads);
+        engine.RenderFrame(s3);
 
-        Assert.Equal((true, (false, tick), false), (skipped, lost, engine.LastFrameSkipped));
+        Assert.Equal((true, (false, 3L, false, 3), false), (skipped, lost, engine.LastFrameSkipped));
+        Assert.Equal((3L, 4), (backend.Tick.Number, backend.CountReads));
     }
 
     /// <summary>
-    /// An input script's steps are its ticks (design §6.6, §7.1 "tick を飛ばす"): a frame the engine skips is drawn at the
-    /// next step, not called again at once, and the last step's frame can be left skipped when the script returns.
+    /// An input script passes no mark, so its frames never skip (design §8.4 "飛ばすもの", invariant 11, PR #705's review,
+    /// question 2): each step draws at a count of 2, and the script ends.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - An engine of a line on a null backend whose frames wait for the indexes, drawn once; the script's time delegate
-    ///   sets the count at each step, and moves the view at the first; the engine's frame requests are counted.
+    /// - An engine of a line on a null backend at a count of 2, whose frames wait for the indexes, drawn once; the script's
+    ///   time delegate moves the view at each step.
     ///
     /// Steps:
-    /// - A script that waits two steps: the count 2 at the first, 0 at the second. Then one that waits three steps at a
-    ///   count of 2 throughout.
+    /// - A script that waits three steps.
     ///
     /// Expected:
-    /// - The first script: the first step skips and the second draws, with no new request but the skipped frame's: one
-    ///   recording, and the script ends with the skip flag false. The second: no recording; four requests, the view's and one
-    ///   for each step's skipped frame, so one call each; the script ends with the skip flag true.
+    /// - The skip flag is false at each step and at the end; each step records; the count was never read.
     /// </remarks>
     [Fact]
-    public void InputScript_SkippedFrame_DrawnAtTheNextStep()
+    public void InputScript_CountTwo_DrawsEveryStep()
     {
-        var backend = new NullBackend();
+        var backend = new NullBackend { FramesInFlight = 2 };
         using var engine = Engine(backend, Line());
         engine.WaitsForIndexes = true;
         engine.RenderFrame();
-        var requests = 0;
-        engine.FrameRequested += () => requests++;
         var script = new InputScript();
-
-        var (step, skips) = (0, new List<bool>());
+        var (step, skipped) = (0, false);
         var recordings = engine.Plan!.Recordings;
-        script.Wait(script.Step * 2);
+        script.Wait(script.Step * 3);
         script.Run(engine, _ =>
         {
-            if (step++ == 1)
-            {
-                skips.Add(engine.LastFrameSkipped);
-            }
-
-            backend.FramesInFlight = step == 1 ? 2 : 0;
-            if (step == 1)
-            {
-                engine.Views.SetView(Panel, Views[1]);
-            }
-        });
-        var first = (skips[0], engine.LastFrameSkipped, engine.Plan.Recordings - recordings);
-
-        (step, requests, recordings) = (0, 0, engine.Plan.Recordings);
-        var again = new InputScript();
-        again.Wait(again.Step * 3);
-        again.Run(engine, _ =>
-        {
-            backend.FramesInFlight = 2;
-            if (step++ == 0)
-            {
-                engine.Views.SetView(Panel, Views[0]);
-            }
+            skipped |= engine.LastFrameSkipped;
+            engine.Views.SetView(Panel, Views[++step % 2]);
         });
 
-        Assert.Equal((true, false, 1), first);
-        Assert.Equal((0, 4, true), (engine.Plan.Recordings - recordings, requests, engine.LastFrameSkipped));
+        Assert.Equal((false, false, 0), (skipped, engine.LastFrameSkipped, backend.CountReads));
+        Assert.True(engine.Plan.Recordings - recordings >= 3, $"The script recorded {engine.Plan.Recordings - recordings} times.");
     }
 
     /// <summary>
@@ -530,8 +558,8 @@ public sealed class TickSkipTests : IDisposable
     ///   for after it.
     ///
     /// Steps:
-    /// - Draw once and wait for the layer's index, so that no page was asked for yet. Then ticks at a count of 0 and of 2 in
-    ///   turn, until the frame is not provisional, reading the cache's frame around each skipped tick.
+    /// - Draw once and wait for the layer's index, so that no page was asked for yet. Then ticks of new marks at a count of
+    ///   0 and of 2 in turn, until the frame is not provisional, reading the cache's frame around each skipped tick.
     ///
     /// Expected:
     /// - The frame is not provisional within the deadline; the cache's frame never moves in a skipped tick; at least one
@@ -543,7 +571,7 @@ public sealed class TickSkipTests : IDisposable
         var backend = new NullBackend();
         using var engine = Engine(backend, Points(Table(3)));
         var clock = Stopwatch.StartNew();
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
         Eventually.Completes(Layer(engine)!.SpatialIndex!.WhenComplete());
 
         var (skipped, moved) = (0, 0);
@@ -552,7 +580,7 @@ public sealed class TickSkipTests : IDisposable
             Assert.True(clock.Elapsed < Deadline, "The layer stayed provisional while every other tick was skipped.");
             backend.FramesInFlight = tick % 2 == 0 ? 0 : 2;
             var frame = backend.Images.Frame;
-            Draw(backend, engine);
+            Draw(backend, engine, Mark());
             if (engine.LastFrameSkipped)
             {
                 skipped++;
@@ -602,7 +630,7 @@ public sealed class TickSkipTests : IDisposable
     ///   draws, so that it records.
     ///
     /// Steps:
-    /// - 20 ticks, the count 2 and 0 in turn: move the view, draw each engine. Warm up twice, collect, and count one run.
+    /// - 20 ticks of new marks, the count 2 and 0 in turn: move the view, draw each engine with the tick's mark. Warm up twice, collect, and count one run.
     ///
     /// Expected:
     /// - 0 bytes; half the ticks were skipped.
@@ -618,7 +646,7 @@ public sealed class TickSkipTests : IDisposable
         {
             all[k] = Engine(backend, Line());
             all[k].WaitsForIndexes = true;
-            all[k].RenderFrame();
+            all[k].RenderFrame(Mark());
             Assert.False(all[k].IsProvisional, "The first frame of an engine that waits for its indexes is provisional.");
         }
 
@@ -632,9 +660,10 @@ public sealed class TickSkipTests : IDisposable
                     {
                         backend.FramesInFlight = tick % 2 == 0 ? 2 : 0;
                         all[0].Views.SetView(Panel, Views[turn++ % 2]);
+                        var mark = Mark();
                         foreach (var engine in all)
                         {
-                            engine.RenderFrame();
+                            engine.RenderFrame(mark);
                             skipped += engine.LastFrameSkipped ? 1 : 0;
                         }
                     }
@@ -656,13 +685,16 @@ public sealed class TickSkipTests : IDisposable
 
     private static IndexedPointPlan? Layer(PlotEngine engine) => engine.Plan?.Panels[0].Layers is [IndexedPointPlan part, ..] ? part : null;
 
-    /// <summary>Draws an engine's frame, the tiles staged before counted as sent, and waits for the reads it asked for.</summary>
-    private static void Draw(NullBackend backend, PlotEngine engine)
+    /// <summary>Draws an engine's frame with a mark, the tiles staged before counted as sent, and waits for the reads it asked for.</summary>
+    private static void Draw(NullBackend backend, PlotEngine engine, TimeSpan mark)
     {
         backend.Images.Sent();
-        engine.RenderFrame();
+        engine.RenderFrame(mark);
         _ = backend.Images.Points.AwaitReads();
     }
+
+    /// <summary>Returns a new mark of a host's tick: 1, 2, 3, ... ticks of time, compared for equality only.</summary>
+    private TimeSpan Mark() => TimeSpan.FromTicks(++_marks);
 
     private PlotEngine Engine(NullBackend backend, PlotSpec spec)
     {

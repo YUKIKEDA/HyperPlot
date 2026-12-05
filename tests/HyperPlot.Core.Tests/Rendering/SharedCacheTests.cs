@@ -144,22 +144,27 @@ public sealed class SharedCacheTests : IDisposable
     ///
     /// Expected:
     /// - The first frame moves the cache's frame on by one. The frame of the move alone copies the kept plot (one copy, one
-    ///   list), and the cache's frame stays.
+    ///   list), and the cache's frame stays; it still enters a tick of its own (design §8.4 "使い手"), a tick with no mark,
+    ///   so the engine's next frame starts another.
     /// </remarks>
     [Fact]
     public void Frame_OfTheMouseAlone_JoinsNoFrame()
     {
         using var f = new EngineFixture();
-        var frame = f.Backend.Images.Frame;
+        var (frame, tick) = (f.Backend.Images.Frame, f.Backend.Tick.Number);
         f.Engine.OnPointer(f.Pointer(PointerEventKind.Move, f.Middle));
         f.Engine.RenderFrame();
         Assert.Equal((1, 2), (f.Backend.CopiesInFrame, f.Backend.DrawsInFrame));
-        Assert.Equal(frame + 1, f.Backend.Images.Frame);
+        Assert.Equal((frame + 1, tick + 1), (f.Backend.Images.Frame, f.Backend.Tick.Number));
 
         f.Engine.OnPointer(f.Pointer(PointerEventKind.Move, f.Middle + new Vector2(3, 0)));
         f.Engine.RenderFrame();
         Assert.Equal((1, 1), (f.Backend.CopiesInFrame, f.Backend.DrawsInFrame));
-        Assert.Equal(frame + 1, f.Backend.Images.Frame);
+        Assert.Equal((frame + 1, tick + 2), (f.Backend.Images.Frame, f.Backend.Tick.Number));
+
+        f.Engine.OnPointer(f.Pointer(PointerEventKind.Move, f.Middle + new Vector2(6, 0)));
+        f.Engine.RenderFrame();
+        Assert.Equal((frame + 1, tick + 3), (f.Backend.Images.Frame, f.Backend.Tick.Number));
     }
 
     /// <summary>
@@ -672,6 +677,61 @@ public sealed class SharedCacheTests : IDisposable
     }
 
     /// <summary>
+    /// A host's ticks, marked, send at most <see cref="ResidencyCache.FrameUpload"/> over every engine of the tick (design
+    /// §8.4 "1 tick の送り"), also when an engine is not drawn in a tick: the tiles that do not fit go in a later tick.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - As <see cref="Upload_OfATick_IsEveryPlansWithinFrameUpload"/>: two engines of 1,280 × 1,280 on one null backend,
+    ///   each a float raster of 2,048 × 2,048 of its own.
+    ///
+    /// Steps:
+    /// - Draw ticks, each of a mark of its own passed to both engines (A, then B), B not drawn in the third tick, until 20
+    ///   ticks in a row send nothing, or 30 s.
+    ///
+    /// Expected:
+    /// - Each mark makes one tick: the tick's number goes up by one a mark. No tick sends more than 4,194,304 bytes, and the
+    ///   cache's count of the tick is the bytes the tick's draws sent. Neither engine is provisional at the end.
+    /// </remarks>
+    [Fact]
+    public void Upload_OfAMarkedTickWithAnEngineLeftOut_IsWithinFrameUpload()
+    {
+        var table = Table(1);
+        long tick = 0;
+        var backend = new NullBackend();
+        backend.Sending = cache =>
+        {
+            tick += cache.BytesThisFrame;
+            cache.Sent();
+        };
+        using var a = new PlotEngine(backend, 1280, 1280, 1, _pool);
+        a.SetPlot(Raster2048(table, 1));
+        using var b = new PlotEngine(backend, 1280, 1280, 1, _pool);
+        b.SetPlot(Raster2048(table, 2));
+        var (largest, total, quiet, marks) = (0L, 0L, 0, 0);
+        var clock = Stopwatch.StartNew();
+        while (quiet < 20)
+        {
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), "The tiles were still sent after 30 s.");
+            (tick, marks) = (0, marks + 1);
+            var (mark, number) = (TimeSpan.FromTicks(marks), backend.Tick.Number);
+            a.RenderFrame(mark);
+            if (marks != 3)
+            {
+                b.RenderFrame(mark);
+            }
+
+            Assert.Equal((number + 1, tick), (backend.Tick.Number, backend.Images.BytesThisTick));
+            (largest, total) = (Math.Max(largest, tick), total + tick);
+            quiet = tick == 0 && total > 0 ? quiet + 1 : 0;
+        }
+
+        Assert.InRange(largest, Face, ResidencyCache.FrameUpload);
+        Assert.True(total > ResidencyCache.FrameUpload);
+        Assert.Equal((false, false), (a.IsProvisional, b.IsProvisional));
+    }
+
+    /// <summary>
     /// The pages of points of a tick share the same <see cref="ResidencyCache.FrameUpload"/> over every plan (design §5.5.2
     /// "1 tick に送る量"): a page that does not fit after another plan's in the tick goes in a later tick.
     /// </summary>
@@ -746,7 +806,7 @@ public sealed class SharedCacheTests : IDisposable
         using var engine = new PlotEngine(backend, 1280, 1280, 1, _pool);
         engine.SetPlot(Raster2048(table, 3));
         engine.RenderFrame();
-        Until(() => backend.Images.BytesThisFrame > 0, engine.RenderFrame, "No tile was staged");
+        Until(() => backend.Images.BytesThisFrame > 0, () => engine.RenderFrame(), "No tile was staged");
         for (var frame = 0; frame < 3; frame++)
         {
             var before = backend.Images.Frame;
@@ -829,13 +889,13 @@ public sealed class SharedCacheTests : IDisposable
     }
 
     /// <summary>
-    /// The machine's time scale reaches neither the budget's sum nor the layer it changes, when two plans of other scales
-    /// share the cache (design §5.5.2 "機械の速さの倍率").
+    /// The backend's time scale reaches neither the budget's sum nor the layer it changes, when two plans share the cache
+    /// (design §5.5.2 "機械の速さの倍率", §8.4 "倍率"): the same at 1.0 and 2.0.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - A budget of 7 pages. Renderer P: an Auto layer of 5 pages; renderer Q: an Auto layer of 4 other pages. P at a time
-    ///   scale of 1.0 and Q at 2.0, or the other way.
+    /// - A budget of 7 pages. Renderer P: an Auto layer of 5 pages; renderer Q: an Auto layer of 4 other pages. The backend
+    ///   tick's time scale 1.0 or 2.0.
     ///
     /// Steps:
     /// - Render P, then Q.
@@ -844,14 +904,15 @@ public sealed class SharedCacheTests : IDisposable
     /// - Either way, P draws raw points and Q a density, and Q's choice counts P's 5 pages and leaves a sum of 5 pages.
     /// </remarks>
     [Theory]
-    [InlineData(1.0, 2.0)]
-    [InlineData(2.0, 1.0)]
-    public void TimeScale_ReachesNeitherTheSumNorTheLayer(double scaleOfP, double scaleOfQ)
+    [InlineData(1.0)]
+    [InlineData(2.0)]
+    public void TimeScale_ReachesNeitherTheSumNorTheLayer(double scale)
     {
         var table = Table(5, 4);
         var backend = new NullBackend { Images = new ResidencyCache(7 * Page) };
-        using var p = new HeadlessRenderer(backend, 640, 360, _pool) { GpuTimeScale = scaleOfP };
-        using var q = new HeadlessRenderer(backend, 640, 360, _pool) { GpuTimeScale = scaleOfQ };
+        backend.Tick.GpuTimeScale = scale;
+        using var p = new HeadlessRenderer(backend, 640, 360, _pool);
+        using var q = new HeadlessRenderer(backend, 640, 360, _pool);
         p.Render(Spec(table, Auto(table, 0)));
         q.Render(Spec(table, Auto(table, 1)));
         Assert.Equal((false, true), (Layer(p).DrewDensity, Layer(q).DrewDensity));
@@ -873,7 +934,9 @@ public sealed class SharedCacheTests : IDisposable
     /// Expected:
     /// - P's frame holds the 7 pages, every one this tick's. Q's first request finds by the counts that nothing can be let
     ///   go of: the tick is known full, and Q misses its 2 pages and searches nothing; R misses its page and searches
-    ///   nothing. The next tick, Q searches, lets go of P's pages, and draws every run from a page on the GPU.
+    ///   nothing. Neither Render reaches its cap of rounds: a round after the one that knew the tick full is told -1 again
+    ///   for the pages not on the GPU, and the rounds end (design §8.4 "tick の中の段"). The next tick, Q searches, lets go
+    ///   of P's pages, and draws every run from a page on the GPU.
     /// </remarks>
     [Fact]
     public void Full_TickStaysFullForTheLaterPlans()
@@ -891,12 +954,110 @@ public sealed class SharedCacheTests : IDisposable
         q.Render(Spec(table, Points(table, 1)));
         Assert.True(backend.Images.FullThisFrame);
         Assert.Equal((0, 2), (pages.SearchesThisFrame, pages.MissedThisFrame));
+        Assert.False(q.Capped, $"Q's Render took {q.Rounds} rounds and was capped.");
         r.Render(Spec(table, Points(table, 2)));
         Assert.Equal((0, 3), (pages.SearchesThisFrame, pages.MissedThisFrame));
+        Assert.False(r.Capped, $"R's Render took {r.Rounds} rounds and was capped.");
 
         q.Render(Spec(table, Points(table, 1)));
         Assert.False(backend.Images.FullThisFrame);
         Assert.All(q.Plan!.List.ResidentRuns.ToArray(), run => Assert.True(run.Slot >= 0));
+    }
+
+    /// <summary>
+    /// The LRU order counts by the cache's frame, not by the stage (design §5.5.2 "1 つの LRU", §8.4 "段の見分け方と段の番号"):
+    /// pages last used in an earlier frame are let go of for another plan's, however many stages that frame had.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 7 pages. Engine A: a Points layer of 7 pages, drawn until it is not provisional and holds them all. In
+    ///   A's last tick, 30 stages of another plan's frame (as a render that waits makes), so that the stage's number runs
+    ///   30 past the frame's; that plan is then let go of. A drawn once more, in the next tick: it uses its 7 pages there. Engine B: a Points layer of
+    ///   2 other pages, whose frames wait for its index.
+    ///
+    /// Steps:
+    /// - Draw ticks of B alone, at most 5.
+    ///
+    /// Expected:
+    /// - Within the 5 ticks, every run of B's list draws from a page on the GPU, and A's pages were let go of for B's (the
+    ///   count of releases grew): A's pages were used in a frame before the current one, so they are the oldest, whatever
+    ///   stage they were used in.
+    /// </remarks>
+    [Fact]
+    public void Lru_PagesOfAnEarlierFrameWithManyStages_AreLetGoOf()
+    {
+        var table = Table(7, 2);
+        var backend = new NullBackend { Images = new ResidencyCache(7 * Page) };
+        var pages = backend.Images.Points;
+        using var a = Engine(backend, Spec(table, Points(table, 0)));
+        Until(() => Settled(a, backend) && pages.PagesInUse == 7, () => Draw(backend, a), "A did not settle");
+
+        // Stages of A's tick, as the rounds of a render that waits make: a plan that drew in the cache's frame begins again.
+        var rounds = backend.Images.Register();
+        for (var stage = 0; stage <= 30; stage++)
+        {
+            backend.Images.BeginFrame(rounds);
+        }
+
+        backend.Images.Unregister(rounds);
+
+        // A draws in the next tick, the stage's number 30 past the frame's: it uses its 7 pages in that frame.
+        Draw(backend, a);
+        Assert.True(backend.Images.Stage - backend.Images.Frame >= 30, "The stages did not run past the frames.");
+        Assert.Equal(7, pages.UsedThisFrame);
+        using var b = Engine(backend, Spec(table, Points(table, 1)));
+        b.WaitsForIndexes = true;
+        var releases = backend.Images.Releases;
+        bool Resident() => b.Plan?.List.ResidentRuns.Length > 0 && b.Plan.List.ResidentRuns.ToArray().All(run => run.Slot >= 0);
+        for (var tick = 0; tick < 5 && !Resident(); tick++)
+        {
+            Draw(backend, b);
+        }
+
+        Assert.True(Resident(), "B's pages did not come in 5 ticks: no page of A was let go of.");
+        Assert.True(backend.Images.Releases > releases);
+    }
+
+    /// <summary>
+    /// A waiting headless Render's rounds are stages of the tick it joins (design §8.4 "tick の中の段"): no round, the later
+    /// ones included, lets go of the pages another plan used in the tick, though the Render needs their room.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 9 pages. Engine P: a Points layer of 7 pages, drawn twice with one mark (a stage, so that the stage's
+    ///   number is past the frame's), then alone until it is not provisional. A waiting renderer Q: a Points layer of 6 other
+    ///   pages, more than the 2 pages of room left.
+    ///
+    /// Steps:
+    /// - In one tick, draw P and render Q.
+    ///
+    /// Expected:
+    /// - Q's Render took two rounds or more and did not end at the cap, and the cache's frame did not move in it. Nothing
+    ///   was let go of in it (the count of releases stayed): P's 7 pages are where they were, and P is not provisional.
+    /// </remarks>
+    [Fact]
+    public void WaitingRender_EveryRound_KeepsTheOtherPlansPages()
+    {
+        var table = Table(7, 6);
+        var backend = new NullBackend { Images = new ResidencyCache(9 * Page) };
+        var pages = backend.Images.Points;
+        using var p = Engine(backend, Spec(table, Points(table, 0)));
+
+        // A frame drawn again with its tick's mark is a stage: from then on the stage's number is past the frame's, so that a
+        // page used is marked by the frame and not by the stage it was used in.
+        p.RenderFrame(TimeSpan.FromTicks(1));
+        p.RenderFrame(TimeSpan.FromTicks(1));
+        Until(() => Settled(p, backend) && pages.PagesInUse == 7, () => Draw(backend, p), "P did not settle");
+        using var q = new HeadlessRenderer(backend, 640, 360, _pool);
+
+        Draw(backend, p);
+        Assert.True(backend.Images.Stage > backend.Images.Frame);
+        var (frame, releases, slots) = (backend.Images.Frame, backend.Images.Releases, p.Plan!.List.ResidentRuns.ToArray());
+        q.Render(Spec(table, Points(table, 1)));
+        Assert.True(q.Rounds >= 2 && !q.Capped, $"The Render took {q.Rounds} rounds, capped {q.Capped}.");
+        Assert.Equal((frame, releases), (backend.Images.Frame, backend.Images.Releases));
+        Assert.All(slots, run => Assert.True(pages.Holds(run.Slot, releases)));
+        Assert.False(p.IsProvisional);
     }
 
     /// <summary>
@@ -1245,7 +1406,7 @@ public sealed class SharedCacheTests : IDisposable
 
     /// <summary>Returns whether an engine's point layer scanned its full snapshot in the cache's frame.</summary>
     private static bool Scanned(PlotEngine engine, NullBackend backend) =>
-        engine.Plan?.Panels[0].Layers is [IndexedPointPlan part, ..] && part.ScannedFull(backend.Images.Frame);
+        engine.Plan?.Panels[0].Layers is [IndexedPointPlan part, ..] && part.ScannedFull(backend.Images.Stage);
 
     private static IndexedPointPlan Layer(HeadlessRenderer renderer) => (IndexedPointPlan)renderer.Plan!.Panels[0].Layers[0];
 

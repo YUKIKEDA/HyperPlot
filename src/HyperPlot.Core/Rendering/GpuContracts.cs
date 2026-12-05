@@ -132,6 +132,13 @@ public interface IGpuBackend : IDisposable
     /// fills and <see cref="Draw"/> sends (design §5.2, row G9). One for the backend's life.
     /// </summary>
     ResidencyCache Images { get; }
+
+    /// <summary>
+    /// Gets the backend's tick (design §8.4): the round of a host's display that the engines and renderers of the backend
+    /// share, with the machine's <see cref="FrameTick.GpuTimeScale"/>. One for the backend's life: its residency cache's,
+    /// whose frames and upload it counts, so that the two never part.
+    /// </summary>
+    FrameTick Tick => Images.Tick;
 }
 
 /// <summary>A texture a backend draws into (design §5.2).</summary>

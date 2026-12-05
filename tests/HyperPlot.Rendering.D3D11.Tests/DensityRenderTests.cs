@@ -323,19 +323,16 @@ public sealed class DensityRenderTests
     ///   text backend; 640 × 360. The index has ended.
     ///
     /// Steps:
-    /// - Each render below is drawn again while the engine skips its tick (WARP may not have finished two frames), so that
-    ///   what is read after it is its own frame's.
     /// - Render the whole view once; wait for the workers' reads it asked for (row R3b2) and render it again. Then render
     ///   each quarter of it, [0.5, 49.5] or [50.5, 99.5] on each axis, until the quarter's frame has all its pages, waiting
-    ///   for the reads after each frame. Read the pixels back (which waits for the GPU), collect, then render the whole view
-    ///   again, counting the thread's allocations over the view's change and the frame.
+    ///   for the reads after each frame. Collect, then render the whole view again, counting the thread's allocations over the view's change and the frame.
     ///
     /// Expected:
     /// - The first frame of the whole view is provisional with no page on the GPU, and records 16 runs, none with a slot.
     ///   The next is provisional with 5 pages on the GPU, and records 16 runs, 5 of them with a slot.
     /// - No quarter's frame records more than 8 runs, so that nothing but the first frame grew the list past 8 runs; after
     ///   the quarters, 16 pages are on the GPU.
-    /// - The last frame did not skip its tick, is not provisional, records 16 runs with a slot each, and allocated 0 bytes.
+    /// - The last frame is not provisional, records 16 runs with a slot each, and allocated 0 bytes.
     /// </remarks>
     [Fact]
     public void RawPoints_ViewDrawnBeforeItsPagesArrived_AllocatesNothingWhenDrawnAgain()
@@ -361,13 +358,13 @@ public sealed class DensityRenderTests
         Eventually.Completes(plan.SpatialIndex!.WhenComplete());
 
         engine.Views.SetView(panel, whole);
-        EngineFrames.Draw(engine);
+        engine.RenderFrame();
         var asked = engine.Plan!.List.ResidentRuns.ToArray();
         Assert.True(engine.IsProvisional);
         Assert.Equal(0, backend.Images.Points.PagesInUse);
         Assert.Equal((Pages, 0), (asked.Length, asked.Count(run => run.Slot >= 0)));
         _ = backend.Images.Points.AwaitReads();
-        EngineFrames.Draw(engine);
+        engine.RenderFrame();
         var first = engine.Plan!.List.ResidentRuns.ToArray();
         Assert.True(engine.IsProvisional);
         Assert.Equal(5, backend.Images.Points.PagesInUse);
@@ -382,7 +379,7 @@ public sealed class DensityRenderTests
                 var missed = true;
                 while (missed)
                 {
-                    EngineFrames.Draw(engine);
+                    engine.RenderFrame();
                     most = Math.Max(most, engine.Plan!.List.ResidentRuns.Length);
                     missed = plan.MissedPages;
                     _ = backend.Images.Points.AwaitReads();
@@ -393,11 +390,6 @@ public sealed class DensityRenderTests
         Assert.InRange(most, 1, 8);
         Assert.Equal(Pages, backend.Images.Points.PagesInUse);
 
-        // The read back waits for the GPU, so that the counted frame finds at most its own frame unfinished and draws rather
-        // than skip its tick (design §7.1 "tick を飛ばす"); a skipped frame would count 0 bytes for nothing.
-        var pixels = new byte[640 * 360 * 4];
-        engine.ReadPixels(pixels);
-
         // An allocation that follows a collection is counted in every run (.cursor/rules/bench.mdc).
         GC.Collect();
         var before = GC.GetAllocatedBytesForCurrentThread();
@@ -406,7 +398,6 @@ public sealed class DensityRenderTests
         var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
 
         var last = engine.Plan!.List.ResidentRuns.ToArray();
-        Assert.False(engine.LastFrameSkipped, "The counted frame skipped its tick: it drew nothing.");
         Assert.False(engine.IsProvisional, "The counted frame is provisional: it did not draw the final data.");
         Assert.Equal((Pages, Pages), (last.Length, last.Count(run => run.Slot >= 0)));
         Assert.Equal(0, bytes);

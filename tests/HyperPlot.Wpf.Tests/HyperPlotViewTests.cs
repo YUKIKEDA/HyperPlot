@@ -22,6 +22,8 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
 {
     private const int Polls = 100_000;
 
+    private static long _marks;
+
     /// <summary>
     /// A plot is drawn with Direct3D 11 and shown through <c>D3DImage</c> (design §7.2): the shared texture it holds has the
     /// engine's pixels.
@@ -893,37 +895,56 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
     }
 
     /// <summary>
-    /// The view's time scale is the engine's (design §5.5.2 "ほかの機械", §7.2): a set reaches the engine, a value that is not
-    /// finite or not above 0 throws as the engine's does, and a disposed view's set does nothing.
+    /// The view's time scale is its backend's (design §5.5.2 "ほかの機械", §7.2, §8.4 "倍率"): one value for the views of a
+    /// dispatcher, which share the backend; a value that is not finite or not above 0 throws as the backend's tick does; a
+    /// set from another thread throws, as the engine's did before row R3b4; a set asks the view that set it for a frame,
+    /// and no other; a disposed view's set does nothing.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - A view of its dispatcher's backend, not in a window.
+    /// - Two views of their dispatcher's backend, not in a window, neither wanting a frame.
     ///
     /// Steps:
-    /// - Read the scale; set 2; set 0, −1, NaN, +∞, and −∞ in turn; dispose the view and set NaN.
+    /// - Read the scale; set 2 on the first; set 0, −1, NaN, +∞, and −∞ in turn on the first; set 4 on the first from a
+    ///   pool thread; dispose the first and set 3 on it; set the backend's scale back to 1.
     ///
     /// Expected:
-    /// - 1 at first; 2 on the view and the engine; each refused value throws <see cref="ArgumentOutOfRangeException"/> and
-    ///   leaves 2; NaN on the disposed view throws nothing and leaves 2.
+    /// - 1 at first. 2 on both views and the backend's tick; the first view wants a frame, the second does not. Each refused
+    ///   value throws <see cref="ArgumentOutOfRangeException"/> and leaves 2. 4 from the pool thread throws
+    ///   <see cref="InvalidOperationException"/> and leaves 2. 3 on the disposed view throws nothing and leaves 2.
     /// </remarks>
     [Fact]
-    public void GpuTimeScale_IsTheEngines() =>
+    public void GpuTimeScale_IsTheBackends() =>
         wpf.Run(() =>
         {
             using var view = new HyperPlotView();
-            Assert.Equal(1, view.GpuTimeScale);
-            view.GpuTimeScale = 2;
-            Assert.Equal((2.0, 2.0), (view.GpuTimeScale, view.Engine.GpuTimeScale));
-            foreach (var refused in new[] { 0, -1, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            using var other = new HyperPlotView();
+            var tick = view.Backend.Tick;
+            Assert.Same(tick, other.Backend.Tick);
+            try
             {
-                _ = Assert.Throws<ArgumentOutOfRangeException>(() => view.GpuTimeScale = refused);
-                Assert.Equal(2, view.GpuTimeScale);
-            }
+                Assert.Equal((1.0, false, false), (view.GpuTimeScale, view.Wanted, other.Wanted));
+                view.GpuTimeScale = 2;
+                Assert.Equal((2.0, 2.0, 2.0), (view.GpuTimeScale, other.GpuTimeScale, tick.GpuTimeScale));
+                Assert.Equal((true, false), (view.Wanted, other.Wanted));
+                foreach (var refused in new[] { 0, -1, double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+                {
+                    _ = Assert.Throws<ArgumentOutOfRangeException>(() => view.GpuTimeScale = refused);
+                    Assert.Equal(2, tick.GpuTimeScale);
+                }
 
-            view.Dispose();
-            view.GpuTimeScale = double.NaN;
-            Assert.Equal(2, view.GpuTimeScale);
+                var fromPool = Task.Run(() => Record.Exception(() => view.GpuTimeScale = 4)).GetAwaiter().GetResult();
+                _ = Assert.IsType<InvalidOperationException>(fromPool);
+                Assert.Equal(2, tick.GpuTimeScale);
+                view.Dispose();
+                view.GpuTimeScale = 3;
+                Assert.Equal(2, tick.GpuTimeScale);
+            }
+            finally
+            {
+                // The dispatcher's backend outlives the test: the next test on it starts at the default.
+                tick.GpuTimeScale = 1;
+            }
         });
 
     /// <summary>
@@ -1357,8 +1378,8 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
     ///   count read until 0); then the timer reads every set as not ready.
     ///
     /// Steps:
-    /// - Zoom and tick, twice, reading the count and the frames drawn after each. Zoom and tick. Let the sets be read and read
-    ///   the count until it is below 2; tick; draw until shown.
+    /// - Zoom and tick with a new mark, twice, reading the count and the frames drawn after each. Zoom and tick with a new
+    ///   mark. Let the sets be read and read the count until it is below 2; tick with a new mark; draw until shown.
     ///
     /// Expected:
     /// - The two ticks draw: the count goes 0, 1, 2, and the frames drawn grow by one each. The third tick skips: the count
@@ -1392,7 +1413,7 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
                 for (var i = 0; i < 3; i++)
                 {
                     Zoom(view);
-                    view.Tick();
+                    view.Tick(Mark());
                     counts.Add((backend.FramesInFlight, view.FramesDrawn));
                 }
 
@@ -1408,7 +1429,7 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
 
             Assert.True(SpinWait.SpinUntil(() => backend.FramesInFlight < 2, 30_000), "The GPU did not catch up.");
             var before = view.FramesDrawn;
-            view.Tick();
+            view.Tick(Mark());
             Assert.Equal((false, before + 1), (view.Engine.LastFrameSkipped, view.FramesDrawn));
             DrawUntilShown(view);
             if (shared)
@@ -1529,30 +1550,36 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
                 // A skipped tick asks for the frame again, so each tick is wanted with no input.
                 for (var i = 0; i < 20; i++)
                 {
-                    view.Tick();
+                    view.Tick(Mark());
                 }
             }
         });
 
-    /// <summary>Draws two zoomed ticks with the timer held, after which every tick skips.</summary>
+    /// <summary>Returns a new mark of WPF's tick (design §8.4 "tick の始め方"): only a tick with a mark skips.</summary>
+    private static TimeSpan Mark() => TimeSpan.FromTicks(Interlocked.Increment(ref _marks));
+
+    /// <summary>Draws two zoomed ticks of new marks with the timer held, after which every tick with a mark skips.</summary>
     private static void DrawUntilSkipped(HyperPlotView view)
     {
         for (var i = 0; i < 2; i++)
         {
             Zoom(view);
-            view.Tick();
+            view.Tick(Mark());
         }
 
         Assert.True(view.Backend.FramesInFlight >= 2, $"The count is {view.Backend.FramesInFlight} after two held ticks.");
     }
 
-    /// <summary>Ticks until the newest copy is taken, bounded in time: how many ticks WARP's copy takes is the machine's.</summary>
+    /// <summary>
+    /// Ticks with new marks until the newest copy is taken, bounded in time: how many ticks WARP's copy takes is the
+    /// machine's.
+    /// </summary>
     private static void TickUntilTaken(HyperPlotView view)
     {
         var taken = SpinWait.SpinUntil(
             () =>
             {
-                view.Tick();
+                view.Tick(Mark());
                 return view.UsesSharedTextures ? !view.SharedSurface!.HasUnread : !view.ReadbackSurface!.HasUnread;
             },
             30_000

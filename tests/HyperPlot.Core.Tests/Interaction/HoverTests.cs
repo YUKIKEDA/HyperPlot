@@ -500,7 +500,7 @@ public sealed class HoverTests
             return true;
         };
         engine.OnPointer(Move(at));
-        _ = Assert.Throws<InvalidOperationException>(engine.RenderFrame);
+        _ = Assert.Throws<InvalidOperationException>(() => engine.RenderFrame());
     }
 
     /// <summary>
@@ -664,7 +664,7 @@ public sealed class HoverTests
     /// - The hover plot, its tool with the crosshair on, so that a hover frame keeps the plot under its overlay.
     ///
     /// Steps:
-    /// - Hover and draw; hover a pixel further and draw. Set the scale to 2 and draw.
+    /// - Hover and draw; hover a pixel further and draw. Set the backend tick's scale to 2 and draw.
     ///
     /// Expected:
     /// - The second frame copies the kept plot and records nothing. After the scale, the frame records the plot once more.
@@ -683,7 +683,7 @@ public sealed class HoverTests
         engine.RenderFrame();
         Assert.Equal((1, drawn), (backend.CopiesInFrame, engine.Plan.Recordings));
 
-        engine.GpuTimeScale = 2;
+        backend.Tick.GpuTimeScale = 2;
         engine.RenderFrame();
         Assert.Equal(drawn + 1, engine.Plan.Recordings);
     }

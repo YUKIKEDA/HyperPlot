@@ -63,7 +63,7 @@ public sealed class EngineInputTests
         using var f = new EngineFixture();
         var calls = new Action[]
         {
-            f.Engine.RenderFrame,
+            () => f.Engine.RenderFrame(),
             () => f.Wheel(f.Middle, 1),
             () => f.Engine.SetPlot(f.Spec),
             () => f.Engine.HitArea(f.Middle),

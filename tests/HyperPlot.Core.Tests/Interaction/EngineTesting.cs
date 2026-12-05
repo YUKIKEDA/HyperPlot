@@ -39,9 +39,12 @@ internal sealed class NullBackend : IGpuBackend
     /// </summary>
     public int FramesInFlight
     {
-        get => LosesOnCount ? LoseOnCount() : _framesInFlight;
+        get => ReadCount();
         set => _framesInFlight = value;
     }
+
+    /// <summary>Gets or sets the reads of <see cref="FramesInFlight"/> (design §8.4 "飛ばすもの": one a tick, by an engine that passes a mark).</summary>
+    public int CountReads { get; set; }
 
     /// <summary>Gets or sets a value indicating whether the next read of <see cref="FramesInFlight"/> sees the device lost: it throws, and the count is 0 after.</summary>
     public bool LosesOnCount { get; set; }
@@ -52,6 +55,9 @@ internal sealed class NullBackend : IGpuBackend
     public TextEngine Text { get; } = new(new FakeTextBackend { RecordShapes = false });
 
     public ResidencyCache Images { get; init; } = new();
+
+    /// <summary>Gets the backend's tick: its cache's (design §8.4).</summary>
+    public FrameTick Tick => Images.Tick;
 
     /// <summary>Gets the frames begun.</summary>
     public int Frames { get; private set; }
@@ -115,6 +121,12 @@ internal sealed class NullBackend : IGpuBackend
 
     public void Dispose() { }
 
+    private int ReadCount()
+    {
+        CountReads++;
+        return LosesOnCount ? LoseOnCount() : _framesInFlight;
+    }
+
     /// <summary>Throws as a backend that sees the loss while it counts: it releases its frames, and the next read is 0.</summary>
     private int LoseOnCount()
     {
@@ -142,8 +154,9 @@ internal sealed class EngineFixture : IDisposable
 
     private readonly Column<float> _y;
 
-    public EngineFixture(Func<PlotBuilder, PlotBuilder>? configure = null)
+    public EngineFixture(Func<PlotBuilder, PlotBuilder>? configure = null, NullBackend? backend = null)
     {
+        Backend = backend ?? new();
         var values = new float[1000];
         for (var i = 0; i < values.Length; i++)
         {
@@ -168,7 +181,7 @@ internal sealed class EngineFixture : IDisposable
 
     public ManualTime Time { get; } = new();
 
-    public NullBackend Backend { get; } = new();
+    public NullBackend Backend { get; }
 
     public DataTable Table { get; }
 
@@ -196,10 +209,10 @@ internal sealed class EngineFixture : IDisposable
     }
 
     /// <summary>Moves the time and draws a frame.</summary>
-    public void Frame(TimeSpan after)
+    public void Frame(TimeSpan after, TimeSpan? tick = null)
     {
         Time.Advance(after);
-        Engine.RenderFrame();
+        Engine.RenderFrame(tick);
     }
 
     /// <summary>Moves the time past any animation and draws.</summary>

@@ -117,15 +117,17 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
 
     /// <summary>
     /// Gets or sets how much longer this machine's GPU takes to draw raw points than the reference machine's (design §5.5.2
-    /// "ほかの機械", §7.2): the engine's <see cref="PlotEngine.GpuTimeScale"/>, 1 by default. Another value draws the next
-    /// frame with the new scale. After <see cref="Dispose"/>, a set does nothing and checks nothing, as a new size or spec
-    /// does.
+    /// "ほかの機械", §7.2, §8.4 "倍率"): the view's backend's <see cref="FrameTick.GpuTimeScale"/>, 1 by default, one value
+    /// for every view of the backend, as those of one <c>Dispatcher</c> share. Another value asks this view for a frame,
+    /// drawn with the new scale; the other views of the backend take it at their next frame. After <see cref="Dispose"/>,
+    /// a set does nothing and checks nothing, as a new size or spec does. The backend's tick does not check the thread; the
+    /// view does, as it does for its other members.
     /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">The value is not finite or not above 0, on a view not disposed.</exception>
-    /// <exception cref="InvalidOperationException">The value is set from another thread than the view's, on a view not disposed.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not finite or not above 0, on a view not disposed; the value stays.</exception>
+    /// <exception cref="InvalidOperationException">The value is set from another thread than the view's, on a view not disposed; the value stays.</exception>
     public double GpuTimeScale
     {
-        get => Engine.GpuTimeScale;
+        get => _backend.Tick.GpuTimeScale;
         set => SetGpuTimeScale(value);
     }
 
@@ -162,6 +164,9 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
 
     /// <summary>Gets a value indicating whether the view waits for <c>CompositionTarget.Rendering</c>. Tests only.</summary>
     internal bool Hooked => _hooked;
+
+    /// <summary>Gets a value indicating whether the view draws a frame at its next tick. Tests only.</summary>
+    internal bool Wanted => _wanted;
 
     /// <summary>
     /// Gets the number of frames the view has drawn and copied, not counting one a device loss stopped (Issue #305). Tests
@@ -211,7 +216,12 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
     /// Draws the frame the engine asked for and shows it, or shows a copy that was not done at the last tick (design §7.2).
     /// What <c>CompositionTarget.Rendering</c> runs; the tests call it to draw without waiting for WPF's ticks.
     /// </summary>
-    internal void Render()
+    /// <param name="tick">
+    /// The mark of WPF's display tick (<c>RenderingEventArgs.RenderingTime</c>), the same for every view of the
+    /// <c>Dispatcher</c> in the tick (design §8.4 "tick の始め方"), passed to <see cref="PlotEngine.RenderFrame"/>; null for
+    /// none, which never skips.
+    /// </param>
+    internal void Render(TimeSpan? tick = null)
     {
         if (_disposed)
         {
@@ -253,7 +263,7 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
                         _resizing = false;
                     }
 
-                    Engine.RenderFrame();
+                    Engine.RenderFrame(tick);
 
                     // A skipped tick (design §7.2 "飛ばした tick") sends no copy, so that the outer frame sends nothing; the
                     // engine asked for the frame again, which stays wanted for the next tick.
@@ -679,10 +689,23 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
 
     private void SetGpuTimeScale(double value)
     {
-        if (!_disposed)
+        if (_disposed)
         {
-            Engine.GpuTimeScale = value;
+            return;
         }
+
+        // The backend's tick does not check the thread (design §8.4 "倍率"): a set from another thread would race the view's
+        // frames, so the view checks it, as the engine did before row R3b4.
+        VerifyAccess();
+        if (value == _backend.Tick.GpuTimeScale)
+        {
+            return;
+        }
+
+        // The tick checks the value first: a refused one changes nothing and asks for no frame.
+        _backend.Tick.GpuTimeScale = value;
+        _wanted = true;
+        Hook();
     }
 
     private void OnSpecChanged(SpecNode? spec)
@@ -770,14 +793,16 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
         }
     }
 
-    private void OnRendering(object? sender, EventArgs e) => Tick();
+    // WPF passes one RenderingEventArgs to every handler of a tick (design §8.4 "tick の始め方"): its time is the tick's mark.
+    private void OnRendering(object? sender, EventArgs e) => Tick(((RenderingEventArgs)e).RenderingTime);
 
     /// <summary>
     /// What WPF's rendering tick does: draws the frame wanted or shows the copy that waits; a tick that finds neither stops
     /// waiting for the tick. While frames keep coming the view stays subscribed, since each subscription allocates WPF's
     /// handler list; the cost is one tick with nothing to do after the last frame.
     /// </summary>
-    internal void Tick()
+    /// <param name="tick">The mark of WPF's display tick, as <see cref="Render"/> takes it; null for none.</param>
+    internal void Tick(TimeSpan? tick = null)
     {
         if (!_wanted && !_polling)
         {
@@ -785,7 +810,7 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
             return;
         }
 
-        Render();
+        Render(tick);
     }
 
     private D3D11SharedSurface Shared()

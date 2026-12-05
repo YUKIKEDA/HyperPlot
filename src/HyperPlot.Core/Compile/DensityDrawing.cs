@@ -150,7 +150,7 @@ internal sealed class DensitySwitch(int layer)
     /// </summary>
     public void Enter(RecordContext context, PointLayerSpec point)
     {
-        var frame = context.Images.Frame;
+        var frame = context.Images.Stage;
         if (_entered != frame)
         {
             (_entered, _point, _scale, _timeScale, Plot) = (frame, point, context.Scale, context.GpuTimeScale, context.Plot);
@@ -168,7 +168,7 @@ internal sealed class DensitySwitch(int layer)
     /// <returns>Whether the layer draws a density this frame.</returns>
     public bool Choose(RecordContext context, PointLayerSpec point)
     {
-        var frame = context.Images.Frame;
+        var frame = context.Images.Stage;
         if (frame != _frame && Gather(frame, point, context.Scale, context.GpuTimeScale) == Share.Summed)
         {
             _density = Next(_wasDensity, LastCount, _threshold, LastTime, LastTimeAtFourBins);
@@ -350,7 +350,7 @@ internal sealed class PointBudget
     private readonly List<PanelLayer> _panels = [];
     private readonly List<DensitySwitch> _members = [];
     private readonly List<DensitySwitch> _raw = [];
-    private long _frame = -1;
+    private long _stage = -1;
 
     // The plan that draws (design §5.5.2 "予算の並び"): the layers entered are its own.
     private ResidencyCache.SharingPlan? _plan;
@@ -400,11 +400,13 @@ internal sealed class PointBudget
     /// Begins a plan's frame of the cache (design §5.5.2 "予算の並び"): the layers entered so far, an earlier plan's of the
     /// same frame or of an earlier frame, are let go of, and the layers entered from now on are the plan's.
     /// </summary>
-    public void Begin(ResidencyCache.SharingPlan plan, long frame)
+    /// <param name="plan">The drawing plan.</param>
+    /// <param name="stage">The stage of the cache's frame the plan draws in (<see cref="ResidencyCache.Stage"/>).</param>
+    public void Begin(ResidencyCache.SharingPlan plan, long stage)
     {
         _entered.Clear();
         _panels.Clear();
-        (_plan, _frame) = (plan, frame);
+        (_plan, _stage) = (plan, stage);
     }
 
     /// <summary>Enters a layer the drawing plan scanned in its frame.</summary>
@@ -433,11 +435,12 @@ internal sealed class PointBudget
     /// </summary>
     public void Decide(ResidencyCache cache)
     {
-        var frame = cache.Frame;
-        if (frame != _frame)
+        if (cache.Stage != _stage)
         {
             return;
         }
+
+        var frame = cache.Frame;
 
         // A frame with no layer entered draws no raw point: the plan's raw bytes and terms are 0, and the values the tests
         // read stay the last choice's.
@@ -476,7 +479,7 @@ internal sealed class PointBudget
         var sum = cache.TileBytesLastFrame + LastOthers;
         foreach (var layer in CollectionsMarshal.AsSpan(_entered))
         {
-            if (layer.Gather(frame) == DensitySwitch.Share.Counted)
+            if (layer.Gather(_stage) == DensitySwitch.Share.Counted)
             {
                 sum += layer.Needed;
             }
@@ -804,7 +807,7 @@ internal sealed class DensityPanel
     /// </summary>
     public void Prepare(RecordContext context, bool density)
     {
-        var frame = context.Images.Frame;
+        var frame = context.Images.Stage;
         if (frame == _frame)
         {
             return;

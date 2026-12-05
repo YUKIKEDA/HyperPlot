@@ -69,7 +69,7 @@ public sealed class PointBudgetTests : IDisposable
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - A budget of 7 pages. Two Auto layers: A of 5 pages, B of 4. A renderer of the time scale given.
+    /// - A budget of 7 pages. Two Auto layers: A of 5 pages, B of 4. A renderer on a backend of the time scale given.
     ///
     /// Steps:
     /// - Render once headless.
@@ -85,10 +85,9 @@ public sealed class PointBudgetTests : IDisposable
     public void Sum_TakesNoTimeScale(double scale)
     {
         var table = Table(5, 4);
-        using var renderer = new HeadlessRenderer(new NullBackend { Images = new ResidencyCache(7 * Page) }, 640, 360, _pool)
-        {
-            GpuTimeScale = scale,
-        };
+        var backend = new NullBackend { Images = new ResidencyCache(7 * Page) };
+        backend.Tick.GpuTimeScale = scale;
+        using var renderer = new HeadlessRenderer(backend, 640, 360, _pool);
         renderer.Render(Spec(table, Auto(0), Auto(1)));
         var (a, b) = (Layer(renderer, 0), Layer(renderer, 1));
         var reference = Of(b.Switch.LastCount, 1, b.Switch.LastLargestBin);
@@ -191,16 +190,18 @@ public sealed class PointBudgetTests : IDisposable
     ///   texture array). An Auto layer of 22 pages, and a float raster of 1,024 × 1,024 over the panel drawn before it.
     ///
     /// Steps:
-    /// - Render the point layer alone headless. Render the image and the point layer headless on another backend.
+    /// - Render the point layer alone headless. Render the image and the point layer headless on another backend, three
+    ///   times.
     ///
     /// Expected:
     /// - Alone, the layer's 22 pages are within the budget and it draws raw points.
-    /// - With the image, a frame counts the slots the frame before it used. The first drew the layer's raw points and the
-    ///   raster at level 1 (1,024 texels over about 360 pixels down, 2 to 4 a pixel): its 2 × 2 tiles, and the top level's
-    ///   one tile (level 2, 256 × 256), which it asked for first and did not draw (design §5.5.3 "送る順と仮の描画": the top
-    ///   level's tile is asked for first in every frame). These 5 faces and the layer's 22 pages pass the budget, so the
-    ///   layer draws a density. The render's last round records nothing and keeps its list, in a frame of its own (design
-    ///   §5.5.2 "tick の数え方"): it counts the 5 faces and the density's, and the sum left is those.
+    /// - With the image, a tick counts the slots the tick before it used, and a render's rounds are stages of one tick,
+    ///   which count the same tiles (design §8.4 "tick の中の段"). The first render counts none, and draws the layer's raw
+    ///   points and the raster at level 1 (1,024 texels over about 360 pixels down, 2 to 4 a pixel): its 2 × 2 tiles, and
+    ///   the top level's one tile (level 2, 256 × 256), which it asks for first and does not draw (design §5.5.3 "送る順と仮
+    ///   の描画"). The second counts these 5 faces, which with the layer's 22 pages pass the budget, so the layer draws a
+    ///   density, and the sum left is the 5 faces. The third counts the 5 faces and the density's, and the sum left is
+    ///   those.
     /// </remarks>
     [Fact]
     public void Sum_CountsTheRasterTilesOfTheLastFrame()
@@ -217,13 +218,20 @@ public sealed class PointBudgetTests : IDisposable
         var image = (ImageLayerSpec)Plot.Create(table).Image(Raster.Of(pixels, 1024), i => i.Extent(0, 100, 0, 100)).Build().Layers[0];
         var backend = new NullBackend { Images = new ResidencyCache(budget) };
         using var renderer = new HeadlessRenderer(backend, 640, 360, _pool);
-        renderer.Render(Spec(table, image, Auto(0)));
+        var spec = Spec(table, image, Auto(0));
+        renderer.Render(spec);
         var raster = (ImagePlan)renderer.Plan!.Panels[0].Layers[0];
         var layer = (IndexedPointPlan)renderer.Plan.Panels[0].Layers[1];
         Assert.Equal((1, 4), (raster.Level, raster.VisibleTiles));
+        Assert.Equal((0L, false), (backend.Images.TileBytesLastFrame, layer.DrewDensity));
 
-        // The frame before the last: the 2 × 2 tiles of level 1 drawn and the top level's one tile asked for, and the
-        // density's faces, which its list draws beside the raster's 4.
+        // The tick before: the 2 × 2 tiles of level 1 drawn and the top level's one tile asked for.
+        renderer.Render(spec);
+        var tiles = 5L * ResidencyCache.FaceBytes;
+        Assert.Equal((tiles, true, tiles), (backend.Images.TileBytesLastFrame, layer.DrewDensity, renderer.Plan.Budget.LastSum));
+
+        // And the density's faces, which its list draws beside the raster's 4.
+        renderer.Render(spec);
         var density = renderer.Plan.List.Images.Length - raster.VisibleTiles;
         Assert.InRange(density, 1, 4);
         var used = ((2 * 2) + 1 + density) * (long)ResidencyCache.FaceBytes;
@@ -422,7 +430,7 @@ public sealed class PointBudgetTests : IDisposable
         bool Full(int layer) =>
             engine.Plan?.Panels is [{ Layers.Length: 3 } panel, ..]
             && panel.Layers[layer] is IndexedPointPlan { SpatialIndex.IsComplete: true } part
-            && part.ScannedFull(backend.Images.Frame);
+            && part.ScannedFull(backend.Images.Stage);
         while (engine.IsProvisional || !Full(0) || !Full(1) || !Full(2))
         {
             Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), "The pages did not come in 30 s.");
@@ -608,13 +616,14 @@ public sealed class PointBudgetTests : IDisposable
     /// - Render P; take the centers its list draws. Render Q's first plot, then its second, whose pages need room. Render
     ///   P's plot again, unchanged; then once more. Reset the cache as a lost device does, render R's density three times
     ///   (P is then quiet) and its points twice (14 pages at step 1, which take the whole budget), and render P's plot
-    ///   again, twice.
+    ///   again, three times.
     ///
     /// Expected:
     /// - P's second render records again and draws the same 196,608 centers. Its third does not record, and draws them too.
-    /// - After the reset, P records again; its render joins the frame of R's last round, whose pages it cannot let go of
-    ///   (design §5.5.2 "キャッシュを分け合う計画"), so it draws none of its points. Its next render, in a frame of its own,
-    ///   draws them: the same 196,608 centers, once R is quiet and P's share is 7/3.
+    /// - After the reset, P records again; its render joins the tick of R's last render, whose pages it cannot let go of
+    ///   (design §5.5.2 "キャッシュを分け合う計画"), so it draws none of its points. Its next render starts a tick of its own,
+    ///   in which R is not quiet yet, through every round (design §8.4 "tick の中の段"); the one after, once R is quiet and
+    ///   P's share is 7/3, draws the same 196,608 centers.
     /// </remarks>
     [Fact]
     public void SharedCache_PlotThatDoesNotChange_DrawsItsOwnPagesAgain()
@@ -646,8 +655,9 @@ public sealed class PointBudgetTests : IDisposable
         // its layer of 14 pages twice, whose share is 7/14: its pages of step 1 take the whole budget, and its second render
         // keeps its list in a frame of its own, which sends nothing. P's render joins that frame, whose pages are not let go
         // of for another plan of it (design §5.5.2 "tick の数え方", "今のフレームで使ったもの"): P records and draws none of
-        // its pages. Its next render moves the frame on, and draws them: at its share of 7/17 (1/4) first, and at every
-        // point once R is quiet (7/3), past the band.
+        // its pages. Its next render moves the frame on, and draws them at its share of 7/17 (1/4), in every round, since a
+        // round is a stage of the tick and R is quiet only from the tick after; the render after that draws every point
+        // (7/3), past the band.
         backend.Images.Reset();
         using var r = new HeadlessRenderer(backend, 640, 360, _pool);
         for (var round = 0; round < 3; round++)
@@ -661,6 +671,7 @@ public sealed class PointBudgetTests : IDisposable
         p.Render(still);
         Assert.True(p.Plan.Recordings > recordings);
         Assert.All(gpu.Centers(p.Plan.List), center => Assert.True(float.IsNaN(center.X)));
+        p.Render(still);
         p.Render(still);
         Assert.Equal(drawn, gpu.Centers(p.Plan.List));
     }
@@ -840,8 +851,8 @@ public sealed class PointBudgetTests : IDisposable
     ///   drawn as a density. Plot 1: a Points layer of 1 page, then of 5 pages.
     ///
     /// Steps:
-    /// - Render the figure headless; render it with plot 1's second layer; set the renderer's time scale to 2 and render
-    ///   the same figure.
+    /// - Render the figure headless; render it with plot 1's second layer; set the backend tick's time scale to 2 and
+    ///   render the same figure.
     ///
     /// Expected:
     /// - Plot 0's list draws nothing of the cache. The second render does not record plot 0, and its layer took a full scan
@@ -862,9 +873,9 @@ public sealed class PointBudgetTests : IDisposable
         var recordings = plans[0].Recordings;
         renderer.Render(Figure.HConcat(still, Spec(table, Points(2))));
         Assert.Equal(recordings, plans[0].Recordings);
-        Assert.True(layer.ScannedFull(backend.Images.Frame));
+        Assert.True(layer.ScannedFull(backend.Images.Stage));
 
-        renderer.GpuTimeScale = 2;
+        backend.Tick.GpuTimeScale = 2;
         renderer.Render(Figure.HConcat(still, Spec(table, Points(2))));
         Assert.True(plans[0].Recordings > recordings);
     }

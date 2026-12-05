@@ -15,6 +15,7 @@ public sealed class HeadlessRenderer : IDisposable
     private PlotPlan? _plan;
     private FigurePlan? _figure;
     private bool _disposed;
+    private long _tick;
 
     /// <summary>Initializes a new instance of the <see cref="HeadlessRenderer"/> class with a render target of its own.</summary>
     /// <param name="backend">The backend. Its owner disposes it, after the renderer.</param>
@@ -48,29 +49,6 @@ public sealed class HeadlessRenderer : IDisposable
 
     /// <summary>Gets the scale from DIPs to physical pixels of <see cref="Render(PlotSpec)"/> (design §4.6).</summary>
     public float Scale { get; private set; }
-
-    /// <summary>
-    /// Gets or sets how much longer this machine's GPU takes to draw raw points than the reference machine's (design §5.5.2
-    /// "ほかの機械"): 1, the default, for the reference machine (an RTX 3060 Ti); 2.0 for a GPU half as fast. A point layer
-    /// drawn with <see cref="PointDraw.Auto"/> multiplies its predicted GPU time by it before comparing the time with the
-    /// switch's threshold and the band of the way back, so that a higher value draws a density sooner. The cap on the points
-    /// (<see cref="PointLayerSpec.DensityThreshold"/>) and the budget's condition take no scale. A change takes effect at the
-    /// next <see cref="Render(PlotSpec)"/> or <see cref="Render(FigureSpec)"/>, which records the plot again and judges each
-    /// layer's remembered drawing by the new times. After <see cref="Dispose"/>, a set still checks the value and keeps it,
-    /// and draws nothing.
-    /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">The value is not finite or not above 0.</exception>
-    public double GpuTimeScale
-    {
-        get;
-        set
-        {
-            PredictedTime.CheckScale(value);
-            field = value;
-            _plan?.GpuTimeScale = value;
-            _figure?.GpuTimeScale = value;
-        }
-    } = 1;
 
     /// <summary>
     /// Gets the least share of the points the last <see cref="Render(PlotSpec)"/> or <see cref="Render(FigureSpec)"/> drew of
@@ -138,11 +116,22 @@ public sealed class HeadlessRenderer : IDisposable
     /// time scale's domain reaches outside the years 1 to 9999, a <see cref="TickFormatter"/> or
     /// <see cref="TimeTickFormatter"/> returns false or a length outside 0 to 64, or a default label does not fit 64
     /// characters (design §4.6). Shaping a text failed, or the texts' glyphs need more than 8 atlas pages (design §5.6). An
-    /// exception that a user's <see cref="IScale"/>, tick format, or <see cref="IGeom"/> throws comes out as it is.
+    /// exception that a user's <see cref="IScale"/>, tick format, or <see cref="IGeom"/> throws comes out as it is. The call
+    /// comes from inside a Render of a plan of the same backend, this renderer's own included, on the same thread, such as
+    /// from a user's <see cref="IScale"/> (design §8.4 "再入"): nothing of that plan's frame or tick changes.
     /// </exception>
     /// <exception cref="GpuDeviceLostException">The device was lost; the next frame makes it again, and the image is gone.</exception>
     /// <exception cref="ObjectDisposedException">The renderer, its backend, or its pool was disposed.</exception>
-    public void Render(PlotSpec plot) => Render(plot, [], null);
+    public void Render(PlotSpec plot)
+    {
+        ArgumentNullException.ThrowIfNull(plot);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        // A headless render is a user of the backend's tick with no mark (design §8.4 "tick の始め方"): it joins the tick
+        // the engines draw in, or starts a new one when it drew in that tick already. It never skips.
+        _backend.Tick.Enter(ref _tick, null);
+        Render(plot, [], null);
+    }
 
     /// <summary>
     /// Draws a plot over views and an overlay (rows I1a, I1b, design §7.1): the engine's frame. Each axis with a view draws its
@@ -153,7 +142,11 @@ public sealed class HeadlessRenderer : IDisposable
         ArgumentNullException.ThrowIfNull(plot);
         ObjectDisposedException.ThrowIf(_disposed, this);
         UsePlan();
-        _plan!.SetViews(views);
+
+        // The plan's frame holds every round of a render that waits (design §8.4 "計画のフレーム", "tick の中の段"): a round
+        // after the first is a stage of it, which moves no frame of the cache.
+        using var planFrame = _backend.Tick.Open(_plan!.Sharing);
+        _plan.SetViews(views);
 
         // A headless image is the same whenever it is drawn: every visible tile of an image is sent, past a frame's budget
         // (design §4.8, row G9). An engine's frame, which does not wait, keeps the budget (Issue #319).
@@ -215,14 +208,13 @@ public sealed class HeadlessRenderer : IDisposable
     internal FrameScope BeginFrame() => _backend.BeginFrame();
 
     /// <summary>
-    /// Joins the engine's frame to the drawing tick of the backend's engines and returns whether the tick is skipped (design
-    /// §7.1 "tick を飛ばす", <see cref="ResidencyCache.JoinTick"/>). A headless render does not call it: it never skips.
+    /// Gets the backend's tick (design §8.4): the engine enters its frames into it, and a render of the renderer's own
+    /// (<see cref="Render(PlotSpec)"/>, <see cref="Render(FigureSpec)"/>) enters with no mark.
     /// </summary>
-    internal bool JoinTick(ref long tick)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        return _backend.Images.JoinTick(ref tick, _backend);
-    }
+    internal FrameTick Tick => _backend.Tick;
+
+    /// <summary>Gets the backend, whose unfinished frames the tick's choice counts (design §8.4 "飛ばすもの").</summary>
+    internal IGpuBackend Backend => _backend;
 
     /// <summary>
     /// Keeps the image drawn so far in a target of the renderer's own (design §5.4, row I2b): the plot, before what the engine
@@ -272,12 +264,7 @@ public sealed class HeadlessRenderer : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         // The figure's plan goes only once the plot checks, as for a figure.
-        var plan = _plan
-            ?? new PlotPlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images)
-            {
-                Waits = Waits,
-                GpuTimeScale = GpuTimeScale,
-            };
+        var plan = _plan ?? new PlotPlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images) { Waits = Waits };
         try
         {
             plan.Check(plot);
@@ -303,12 +290,7 @@ public sealed class HeadlessRenderer : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         // The plot's plan goes only once the figure checks: a figure that throws leaves what is drawn as it is.
-        var plan = _figure
-            ?? new FigurePlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images)
-            {
-                Waits = Waits,
-                GpuTimeScale = GpuTimeScale,
-            };
+        var plan = _figure ?? new FigurePlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images) { Waits = Waits };
         try
         {
             _ = plan.Check(figure);
@@ -334,11 +316,7 @@ public sealed class HeadlessRenderer : IDisposable
         // A plot alone and a figure have plans of their own: the one not drawn any more is released.
         _figure?.Dispose();
         _figure = null;
-        _plan ??= new PlotPlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images)
-        {
-            Waits = Waits,
-            GpuTimeScale = GpuTimeScale,
-        };
+        _plan ??= new PlotPlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images) { Waits = Waits };
     }
 
     /// <summary>
@@ -376,7 +354,15 @@ public sealed class HeadlessRenderer : IDisposable
     /// <exception cref="InvalidOperationException">A plot fails as <see cref="Render(PlotSpec)"/> says.</exception>
     /// <exception cref="GpuDeviceLostException">The device was lost; the next frame makes it again, and the image is gone.</exception>
     /// <exception cref="ObjectDisposedException">The renderer, its backend, or its pool was disposed.</exception>
-    public void Render(FigureSpec figure) => Render(figure, null, null);
+    public void Render(FigureSpec figure)
+    {
+        ArgumentNullException.ThrowIfNull(figure);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        // A user of the tick with no mark, as for a plot.
+        _backend.Tick.Enter(ref _tick, null);
+        Render(figure, null, null);
+    }
 
     /// <summary>
     /// Draws a figure over each plot's views and an overlay (row I1b, design §7.1): the engine's frame of a figure. The overlay
@@ -388,11 +374,10 @@ public sealed class HeadlessRenderer : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         _plan?.Dispose();
         _plan = null;
-        _figure ??= new FigurePlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images)
-        {
-            Waits = Waits,
-            GpuTimeScale = GpuTimeScale,
-        };
+        _figure ??= new FigurePlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images) { Waits = Waits };
+
+        // The figure's frame holds every round, as a plot's.
+        using var planFrame = _backend.Tick.Open(_figure.Sharing);
         _backend.Images.Unbounded = Waits;
         try
         {

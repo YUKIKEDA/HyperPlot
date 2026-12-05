@@ -122,6 +122,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     /// <inheritdoc />
     public ResidencyCache Images { get; }
 
+    /// <inheritdoc />
+    public FrameTick Tick => Images.Tick;
+
     /// <summary>Gets or sets a test hook that replaces the HRESULT of a checked call; the name of the call comes first.</summary>
     internal Func<string, int, int>? CheckResult { get; set; }
 

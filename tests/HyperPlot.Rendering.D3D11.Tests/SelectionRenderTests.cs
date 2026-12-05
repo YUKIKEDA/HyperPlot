@@ -224,11 +224,11 @@ public sealed class SelectionRenderTests
         using var backend = D3D11Backend.CreateForTest(useWarp: true, createDevice: null, new TextEngine(new FakeTextBackend()));
         using var engine = new PlotEngine(backend, Width, Height, 1, pool) { WaitsForIndexes = true };
         engine.SetPlot(spec);
-        EngineFrames.Draw(engine);
+        engine.RenderFrame();
         engine.Select(selection);
         for (var i = 0; i < 200 && (i == 0 || engine.IsProvisional); i++)
         {
-            EngineFrames.Draw(engine);
+            engine.RenderFrame();
         }
 
         Assert.False(engine.IsProvisional);

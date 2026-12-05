@@ -1269,12 +1269,13 @@ public sealed class AutoSwitchTests
     ///   that predict 7.2 ms and 7.0 ms on the reference machine at the whole view are set from a first frame at 1 DIP.
     ///
     /// Steps:
-    /// - Draw at 7.2 ms with the default scale. Set the scale to 2 and draw a frame without a new spec. Set 2 again and draw
-    ///   a frame. Draw at 7.0 ms with a new threshold (nothing remembered).
+    /// - Draw at 7.2 ms with the default scale. Set the backend tick's scale to 2 and draw a frame without a new spec. Set 2
+    ///   again and draw a frame. Draw at 7.0 ms with a new threshold (nothing remembered).
     ///
     /// Expected:
-    /// - The default is 1: raw points, a time of 7.2 ms. After 2: one frame asked for, one more recording, a density, and a
-    ///   time of 14.4 ms (the recorded time is the scaled one), the time at four bins twice the reference's.
+    /// - The default is 1: raw points, a time of 7.2 ms. After 2: no frame asked for (design §8.4 "倍率": the tick knows no
+    ///   engine), one more recording, a density, and a time of 14.4 ms (the recorded time is the scaled one), the time at
+    ///   four bins twice the reference's.
     /// - After 2 again: no frame asked for and no recording. At 7.0 ms: raw points, a time of 14.0 ms.
     /// </remarks>
     [Fact]
@@ -1313,7 +1314,7 @@ public sealed class AutoSwitchTests
             engine.RenderFrame();
         }
 
-        Assert.Equal(1, engine.GpuTimeScale);
+        Assert.Equal(1, backend.Tick.GpuTimeScale);
         Draw(Spec(over, 10_000_000));
         Assert.False(Layer().DrewDensity);
         Assert.Equal(7.2, Layer().Switch.LastTime, 1e-4);
@@ -1321,8 +1322,8 @@ public sealed class AutoSwitchTests
         var requested = 0;
         engine.FrameRequested += () => requested++;
         var recordings = engine.Plan!.Recordings;
-        engine.GpuTimeScale = 2;
-        Assert.Equal((2.0, 1), (engine.GpuTimeScale, requested));
+        backend.Tick.GpuTimeScale = 2;
+        Assert.Equal((2.0, 0), (backend.Tick.GpuTimeScale, requested));
         Draw();
         var choice = Layer().Switch;
         Assert.Equal(recordings + 1, engine.Plan!.Recordings);
@@ -1330,9 +1331,9 @@ public sealed class AutoSwitchTests
         Assert.Equal(14.4, choice.LastTime, 1e-4);
         Assert.Equal(2 * Of(choice.LastCount, over, 4 * choice.LastLargestBin), choice.LastTimeAtFourBins, 1e-9);
 
-        engine.GpuTimeScale = 2;
+        backend.Tick.GpuTimeScale = 2;
         Draw();
-        Assert.Equal((1, recordings + 1), (requested, engine.Plan!.Recordings));
+        Assert.Equal((0, recordings + 1), (requested, engine.Plan!.Recordings));
 
         Draw(Spec(under, 9_999_999));
         Assert.False(Layer().DrewDensity);
@@ -1400,16 +1401,16 @@ public sealed class AutoSwitchTests
         Assert.True(AtFour(5.5) < 14.1 && 2 * AtFour(5.5) >= 14.1, $"At four bins: {AtFour(5.5)} ms.");
         Assert.True(4.6 * AtFour(2.5) < 14.1 && 4.6 * AtFour(2.4) < 14.1, $"At four bins: {AtFour(2.5)} and {AtFour(2.4)} ms.");
 
-        engine.GpuTimeScale = 2;
+        backend.Tick.GpuTimeScale = 2;
         Assert.True(Draw(Spec(Size(8))));
         Assert.Equal(16, Layer().Switch.LastTime, 1e-4);
         Assert.True(Draw(Spec(Size(5.5))));
         Assert.Equal(11, Layer().Switch.LastTime, 1e-4);
-        engine.GpuTimeScale = 1;
+        backend.Tick.GpuTimeScale = 1;
         Assert.False(Draw());
         Assert.Equal(5.5, Layer().Switch.LastTime, 1e-4);
 
-        engine.GpuTimeScale = 4.6;
+        backend.Tick.GpuTimeScale = 4.6;
         Assert.True(Draw(Spec(Size(4))));
         Assert.True(Draw(Spec(Size(2.5))));
         Assert.Equal(11.5, Layer().Switch.LastTime, 1e-4);
@@ -1420,12 +1421,12 @@ public sealed class AutoSwitchTests
     /// <summary>
     /// The machine's time scale does not reach the cap on the points (design §5.5.2 "ほかの機械"): a layer whose count passes
     /// its threshold draws a density at a scale of 0.5 too, whose time is far under the threshold. The scale set before the
-    /// spec reaches the plan the spec makes.
+    /// spec reaches the plan the spec makes, at its first frame.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - 300,000 seeded points of a normal blob of σ 12, Auto, 1 DIP; an engine of 640 × 360 that waits for its indexes, its
-    ///   scale set to 0.5 before any spec.
+    /// - 300,000 seeded points of a normal blob of σ 12, Auto, 1 DIP; an engine of 640 × 360 that waits for its indexes, the
+    ///   backend tick's scale set to 0.5 before any spec.
     ///
     /// Steps:
     /// - Draw with the default threshold; draw with the threshold one under the count read.
@@ -1452,7 +1453,8 @@ public sealed class AutoSwitchTests
             );
 
         var backend = new NullBackend();
-        using var engine = new PlotEngine(backend, 640, 360) { WaitsForIndexes = true, GpuTimeScale = 0.5 };
+        backend.Tick.GpuTimeScale = 0.5;
+        using var engine = new PlotEngine(backend, 640, 360) { WaitsForIndexes = true };
         engine.SetPlot(Spec(10_000_000));
         engine.RenderFrame();
         var layer = (IndexedPointPlan)engine.Plan!.Layers[0];
@@ -1467,9 +1469,9 @@ public sealed class AutoSwitchTests
     }
 
     /// <summary>
-    /// A headless renderer's time scale reaches every plan it makes and holds (design §5.5.2 "ほかの機械", §7.5): a plot's, a
-    /// figure's, and each of the figure's plots', and a change records each plot again at the next render. The engine's
-    /// scale reaches the plans its specs make.
+    /// The backend tick's time scale reaches every plan a headless renderer makes and holds (design §5.5.2 "ほかの機械", §7.5,
+    /// §8.4 "倍率"): a plot's, a figure's, and each of the figure's plots', and a change records each plot again at the next
+    /// render. It reaches the plans an engine's specs make, at their frames.
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -1478,15 +1480,16 @@ public sealed class AutoSwitchTests
     ///   scale 1.
     ///
     /// Steps:
-    /// - On a renderer of scale 2: render one plot; render the figure at 7.2 ms; set the scale to 1 and render the figure
+    /// - With the backend's scale 2: render one plot; render the figure at 7.2 ms; set the scale to 1 and render the figure
     ///   again; set 1 again and render the figure again.
-    /// - On an engine: set the scale to 3, then a plot; set the scale to 2.5, then a figure.
+    /// - On an engine of another backend: set its scale to 3, then a plot, and draw a frame; set 2.5, then a figure, and draw
+    ///   a frame.
     ///
     /// Expected:
     /// - The plot's plan has the scale 2. In the figure, both plots draw densities at 14.4 ms; at 1, both read 7.2 ms, plot 0
     ///   draws raw points and plot 1 stays a density (the tick's sum with both is 12.84 ms, design §5.5.2 "tick の時間の和").
     ///   After the same value again, neither plot records.
-    /// - The engine's plot plan has the scale 3, and its figure plan 2.5.
+    /// - The engine's plot plan has the scale 3, and its figure plan and the figure's plots 2.5.
     /// </remarks>
     [Fact]
     public void GpuTimeScale_ReachesEveryPlanOfTheRendererAndTheEngine()
@@ -1516,7 +1519,8 @@ public sealed class AutoSwitchTests
         }
 
         var backend = new NullBackend();
-        using (var renderer = new HeadlessRenderer(backend, 640, 360) { GpuTimeScale = 2 })
+        backend.Tick.GpuTimeScale = 2;
+        using (var renderer = new HeadlessRenderer(backend, 640, 360))
         {
             renderer.Render(Plot(1));
             Assert.Equal(2, renderer.Plan!.GpuTimeScale);
@@ -1530,40 +1534,45 @@ public sealed class AutoSwitchTests
 
             // At 1 the way back lets one layer of the figure back a frame, plot 0's first (the same time, the lower key);
             // with it raw, the tick's sum with plot 1's is 12.84 ms, in the band, and plot 1 stays a density.
-            renderer.GpuTimeScale = 1;
+            backend.Tick.GpuTimeScale = 1;
             backend.Images.Sent();
             renderer.Render(pair);
             Assert.All(Layers(renderer), layer => Assert.Equal(7.2, Math.Round(layer.Switch.LastTime, 4)));
             Assert.Equal([false, true], Layers(renderer).Select(layer => layer.DrewDensity));
 
             var recordings = renderer.Figure.Plans.Sum(p => p.Recordings);
-            renderer.GpuTimeScale = 1;
+            backend.Tick.GpuTimeScale = 1;
             backend.Images.Sent();
             renderer.Render(pair);
             Assert.Equal(recordings, renderer.Figure.Plans.Sum(p => p.Recordings));
         }
 
-        using var engine = new PlotEngine(new NullBackend(), 640, 360) { GpuTimeScale = 3 };
+        var other = new NullBackend();
+        using var engine = new PlotEngine(other, 640, 360);
+        other.Tick.GpuTimeScale = 3;
         engine.SetPlot(Plot(1));
+        engine.RenderFrame();
         Assert.Equal(3, engine.Plan!.GpuTimeScale);
-        engine.GpuTimeScale = 2.5;
+        other.Tick.GpuTimeScale = 2.5;
         engine.SetFigure(Pair(1));
+        engine.RenderFrame();
         Assert.Equal(2.5, engine.Figure!.GpuTimeScale);
+        Assert.All(engine.Figure.Plans, plan => Assert.Equal(2.5, plan.GpuTimeScale));
     }
 
     /// <summary>
-    /// A time scale that is not finite or not above 0 is refused by the renderer and the engine (design §5.5.2 "ほかの機械"),
-    /// which keep the value they had.
+    /// A time scale that is not finite or not above 0 is refused by the backend's tick (design §5.5.2 "ほかの機械", §8.4
+    /// "倍率"), which keeps the value it had.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - A headless renderer and an engine on null backends, each of scale 1.5.
+    /// - A null backend whose tick's scale is 1.5.
     ///
     /// Steps:
-    /// - Set the value on each.
+    /// - Set the value.
     ///
     /// Expected:
-    /// - <see cref="ArgumentOutOfRangeException"/> from each; both still read 1.5.
+    /// - <see cref="ArgumentOutOfRangeException"/>; the tick still reads 1.5.
     /// </remarks>
     [Theory]
     [InlineData(0.0)]
@@ -1573,11 +1582,10 @@ public sealed class AutoSwitchTests
     [InlineData(double.NegativeInfinity)]
     public void GpuTimeScale_NotFiniteOrNotAboveZero_Throws(double value)
     {
-        using var renderer = new HeadlessRenderer(new NullBackend(), 64, 64) { GpuTimeScale = 1.5 };
-        using var engine = new PlotEngine(new NullBackend(), 64, 64) { GpuTimeScale = 1.5 };
-        _ = Assert.Throws<ArgumentOutOfRangeException>(() => renderer.GpuTimeScale = value);
-        _ = Assert.Throws<ArgumentOutOfRangeException>(() => engine.GpuTimeScale = value);
-        Assert.Equal((1.5, 1.5), (renderer.GpuTimeScale, engine.GpuTimeScale));
+        var tick = new NullBackend().Tick;
+        tick.GpuTimeScale = 1.5;
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => tick.GpuTimeScale = value);
+        Assert.Equal(1.5, tick.GpuTimeScale);
     }
 
     /// <summary>
@@ -1621,7 +1629,8 @@ public sealed class AutoSwitchTests
         }
 
         var backend = new NullBackend();
-        using var renderer = new HeadlessRenderer(backend, 640, 360) { GpuTimeScale = 1e308 };
+        backend.Tick.GpuTimeScale = 1e308;
+        using var renderer = new HeadlessRenderer(backend, 640, 360);
         renderer.Render(Spec(16));
         var choice = Layer(renderer).Switch;
         Assert.True(Layer(renderer).DrewDensity);
@@ -1680,7 +1689,8 @@ public sealed class AutoSwitchTests
         }
 
         var backend = new NullBackend();
-        using var renderer = new HeadlessRenderer(backend, 640, 360) { GpuTimeScale = double.Epsilon };
+        backend.Tick.GpuTimeScale = double.Epsilon;
+        using var renderer = new HeadlessRenderer(backend, 640, 360);
         renderer.Render(Spec(10_000_000));
         var choice = Layer(renderer).Switch;
         Assert.False(Layer(renderer).DrewDensity);
@@ -1692,7 +1702,7 @@ public sealed class AutoSwitchTests
     }
 
     /// <summary>
-    /// A figure that grows takes the renderer's time scale into the plans of its new plots (design §5.5.2 "ほかの機械",
+    /// A figure that grows takes the backend tick's time scale into the plans of its new plots (design §5.5.2 "ほかの機械",
     /// §7.5): a scale set after a figure of two plots reaches the two plans it holds and the third one a figure of three
     /// makes.
     /// </summary>
@@ -1703,7 +1713,7 @@ public sealed class AutoSwitchTests
     ///   figure of three drawn at 1 DIP at the scale 1.
     ///
     /// Steps:
-    /// - On a renderer of scale 1: render the figure of two; set the scale to 2; render the figure of three at 7.2 ms.
+    /// - On a renderer with the backend's scale 1: render the figure of two; set the scale to 2; render the figure of three at 7.2 ms.
     ///
     /// Expected:
     /// - Each of the three plots draws a density at 14.4 ms.
@@ -1738,7 +1748,7 @@ public sealed class AutoSwitchTests
         var backend = new NullBackend();
         using var renderer = new HeadlessRenderer(backend, 640, 360);
         renderer.Render(Figure.HConcat(Plot(1), Plot(1)));
-        renderer.GpuTimeScale = 2;
+        backend.Tick.GpuTimeScale = 2;
         backend.Images.Sent();
         renderer.Render(Three(size));
         var layers = Layers(renderer);
@@ -1787,7 +1797,7 @@ public sealed class AutoSwitchTests
             );
             engine.RenderFrame();
             Assert.True(engine.IsProvisional);
-            engine.GpuTimeScale = 2;
+            backend.Tick.GpuTimeScale = 2;
             backend.Images.Sent();
             engine.RenderFrame();
             Assert.True(engine.IsProvisional);
@@ -1811,47 +1821,6 @@ public sealed class AutoSwitchTests
         {
             hold.Release();
         }
-    }
-
-    /// <summary>
-    /// The engine's time scale is set from the engine's thread before it is disposed, as its other setters are (design §5.5.2
-    /// "ほかの機械", §7.1, §6.1); a refused set keeps the value. A headless renderer has no thread of its own: after its
-    /// disposal a set still checks the value and keeps it, and draws nothing.
-    /// </summary>
-    /// <remarks>
-    /// Preconditions:
-    /// - An engine of scale 1.5 on a null backend. A headless renderer that rendered a figure of two plots, then disposed.
-    ///
-    /// Steps:
-    /// - Set the engine's scale to 2 from a task. Dispose the engine and set 2 again.
-    /// - Set the disposed renderer's scale to 2, then to NaN.
-    ///
-    /// Expected:
-    /// - InvalidOperationException from the task, then ObjectDisposedException; the engine reads 1.5 after each.
-    /// - The renderer reads 2, and NaN throws ArgumentOutOfRangeException.
-    /// </remarks>
-    [Fact]
-    public void GpuTimeScale_OtherThreadOrDisposed()
-    {
-        using var engine = new PlotEngine(new NullBackend(), 64, 64) { GpuTimeScale = 1.5 };
-        var task = Task.Run(() => engine.GpuTimeScale = 2, TestContext.Current.CancellationToken);
-        Assert.IsType<InvalidOperationException>(Eventually.Faults(task));
-        Assert.Equal(1.5, engine.GpuTimeScale);
-        engine.Dispose();
-        _ = Assert.Throws<ObjectDisposedException>(() => engine.GpuTimeScale = 2);
-        Assert.Equal(1.5, engine.GpuTimeScale);
-
-        using var x = Column.Wrap(new double[] { 0, 1 });
-        using var y = Column.Wrap(new double[] { 0, 1 });
-        var table = DataTable.Create().Add("x", x).Add("y", y).Build();
-        PlotSpec Plot() => GeomTesting.Spec(table, new PointLayerSpec { X = table.Col<double>("x"), Y = table.Col<double>("y") });
-        using var renderer = new HeadlessRenderer(new NullBackend(), 64, 64);
-        renderer.Render(Figure.HConcat(Plot(), Plot()));
-        renderer.Dispose();
-        renderer.GpuTimeScale = 2;
-        Assert.Equal(2, renderer.GpuTimeScale);
-        _ = Assert.Throws<ArgumentOutOfRangeException>(() => renderer.GpuTimeScale = double.NaN);
-        Assert.Equal(2, renderer.GpuTimeScale);
     }
 
     /// <summary>

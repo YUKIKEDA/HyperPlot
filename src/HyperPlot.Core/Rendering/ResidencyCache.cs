@@ -62,22 +62,13 @@ public sealed class ResidencyCache
     private readonly List<SharingPlan> _plans = [];
     private uint[] _staging = new uint[FrameUpload / 4];
     private int _stagingFaces;
-    private long _frame;
     private long _lastPlan;
-
-    // The bytes of tiles and pages staged in the current frame, every plan's (design §5.5.2 "1 tick に送る量"): set to 0 when
-    // the frame moves on, and not when the backend has sent them.
-    private long _staged;
 
     // The frame in which the cache found that nothing could be let go of (design §5.5.2 "予算が満ちたフレーム").
     private long _fullFrame = -1;
 
     // The tiles' slots used in the frame before this one, for the budget's sum (design §5.5.2 "予算").
     private int _tilesUsedLastFrame;
-
-    // The engines' drawing tick and its choice (design §7.1 "tick を飛ばす"): a number apart from the cache's frame.
-    private long _tick;
-    private bool _tickSkips;
 
     internal ResidencyCache()
         : this(DefaultBudget) { }
@@ -115,7 +106,7 @@ public sealed class ResidencyCache
         set
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
-            System.Diagnostics.Debug.Assert(_frame == 0, "The steps a halving are set before the cache's first frame.");
+            System.Diagnostics.Debug.Assert(Frame == 0, "The steps a halving are set before the cache's first frame.");
             field = value;
         }
     } = 1;
@@ -131,10 +122,19 @@ public sealed class ResidencyCache
     internal PointPages Points { get; }
 
     /// <summary>
-    /// Gets the number of the current frame: a tick of the plans that draw with the cache (design §5.5.2 "tick の数え方").
-    /// What is asked for in it is not let go of for another in it, whichever plan asked.
+    /// Gets the backend's tick (design §8.4), which holds the cache's frame and the tick's upload: one for the cache, made
+    /// with it, so that a backend and its cache count one tick.
     /// </summary>
-    internal long Frame => _frame;
+    internal FrameTick Tick { get; } = new();
+
+    /// <summary>
+    /// Gets the number of the current frame: a tick of the plans that draw with the cache (design §5.5.2 "tick の数え方",
+    /// <see cref="FrameTick.Frame"/>). What is asked for in it is not let go of for another in it, whichever plan asked.
+    /// </summary>
+    internal long Frame => Tick.Frame;
+
+    /// <summary>Gets the number the reads of pages count their requests by (<see cref="FrameTick.Stage"/>).</summary>
+    internal long Stage => Tick.Stage;
 
     /// <summary>
     /// Gets the number of times the cache forgot every slot and table after the device was lost (<see cref="Reset"/>): a list
@@ -164,7 +164,7 @@ public sealed class ResidencyCache
     /// "予算が満ちたフレーム"): every tile and page was used in this frame, and the budget has no room for a page. Tests and
     /// measurements only.
     /// </summary>
-    internal bool FullThisFrame => _fullFrame == _frame;
+    internal bool FullThisFrame => _fullFrame == Frame;
 
     /// <summary>The format of a tile.</summary>
     internal enum Format
@@ -196,11 +196,11 @@ public sealed class ResidencyCache
     internal long BytesThisFrame => ((long)_stagingFaces * FaceBytes) + Points.BytesThisFrame;
 
     /// <summary>
-    /// Gets the number of bytes the current frame has staged to send, every plan's that drew in it (design §5.5.2 "1 tick に
-    /// 送る量"): what <see cref="FrameUpload"/> bounds. A send (<see cref="Sent"/>) does not take it back; the next frame
-    /// starts it at 0.
+    /// Gets the number of bytes the current tick has staged to send, every plan's that drew in it (design §5.5.2 "1 tick に
+    /// 送る量", <see cref="FrameTick.BytesThisTick"/>): what <see cref="FrameUpload"/> bounds. A send (<see cref="Sent"/>)
+    /// does not take it back; a new tick starts it at 0.
     /// </summary>
-    internal long BytesThisTick => _staged;
+    internal long BytesThisTick => Tick.BytesThisTick;
 
     /// <summary>Gets the number of slots in use over both formats. Tests only.</summary>
     internal int SlotsInUse => _pools[0].InUse + _pools[1].InUse;
@@ -232,82 +232,65 @@ public sealed class ResidencyCache
     internal void Unregister(SharingPlan plan) => _ = _plans.Remove(plan);
 
     /// <summary>
-    /// Starts a plan's frame (design §5.5.2 "tick の数え方"): the plan joins the current frame of the cache, or, when it is in
-    /// that frame already, the cache moves on to the next frame first (<see cref="BeginFrame()"/>), so that the plans drawn
-    /// in turn on the same ticks share one frame a tick. The choice of the point layers begins the plan's (<see
-    /// cref="PointBudget"/>). Searches nothing.
+    /// Starts a plan's frame in the cache (design §8.4 "計画のフレーム", §5.5.2 "tick の数え方"): the first plan's frame of a
+    /// tick that is not skipped moves the cache to its next frame (<see cref="FrameTick.MovesFrame"/>), and a later one of
+    /// the same tick joins the cache's frame; a plan that started its frame in the tick already starts a stage of it (design
+    /// §8.4 "tick の中の段": a round of a render that waits, or a frame drawn again with the same mark), which moves no
+    /// frame and counts the reads anew. The choice of the point layers begins the plan's (<see cref="PointBudget"/>).
+    /// Searches nothing.
     /// </summary>
     internal void BeginFrame(SharingPlan plan)
     {
-        // A plan starts in frame 0, so the cache's first frame moves on too, from the frame 0 every slot and read starts in.
-        if (plan.Frame == _frame)
+        if (Tick.MovesFrame())
         {
-            BeginFrame();
+            MoveOn();
+        }
+        else if (plan.Frame == Frame)
+        {
+            // The plan drew in the cache's frame already: a round of a render that waits, a frame drawn again with the same
+            // mark, or a frame of a skipped tick, which joins the frame of the tick before.
+            Tick.MoveStage();
+            Points.BeginStage();
         }
 
         // The plan's raw bytes stay those of its last choice until this frame's (PointBudget.Decide), so that a Render
-        // that throws before it chooses leaves the last value, not 0, in the other plans' sums.
-        plan.Frame = _frame;
-        PointBudget.Begin(plan, _frame);
+        // that throws before it chooses leaves the last value, not 0, in the other plans' sums. The plan's scan, its
+        // layers' choices, and the budget's are once a stage (FrameTick.Stage), a frame's first included.
+        plan.Frame = Frame;
+        PointBudget.Begin(plan, Stage);
+    }
+
+    /// <summary>
+    /// Starts a new tick with no mark and moves the cache to the next frame (design §8.4 "tick の始め方"): a test of the cache
+    /// alone, and a plan with a cache of its own, which no other user shares. A plan of a backend's cache starts its frame
+    /// with <see cref="BeginFrame(SharingPlan)"/>.
+    /// </summary>
+    internal void BeginFrame()
+    {
+        Tick.Begin();
+        _ = Tick.MovesFrame();
+        MoveOn();
     }
 
     /// <summary>
     /// Moves the cache to the next frame: tiles asked for from now on are this frame's, and are not let go of for another.
-    /// The reads of pages the last frame did not ask for are withdrawn (design §5.5.2 "要らなくなった読み"), and the frame's
-    /// upload starts at 0 (design §5.5.2 "1 tick に送る量"). A plan's frame begins with <see cref="BeginFrame(SharingPlan)"/>;
-    /// a test of the cache alone calls this one.
+    /// The reads of pages the last frame did not ask for are withdrawn (design §5.5.2 "要らなくなった読み"). The tick's
+    /// upload is the tick's (<see cref="FrameTick.BytesThisTick"/>), set to 0 when the tick starts.
     /// </summary>
-    internal void BeginFrame()
+    private void MoveOn()
     {
         _tilesUsedLastFrame = _pools[0].Used + _pools[1].Used;
         _pools[0].Used = 0;
         _pools[1].Used = 0;
-        _staged = 0;
-        _frame++;
+        Tick.MoveFrame();
         Points.BeginFrame();
     }
 
     /// <summary>
-    /// Joins an engine to the drawing tick and returns whether the tick is skipped (design §7.1 "tick を飛ばす" "tick の見分け
-    /// 方"): an engine in the current tick already moves the tick on and chooses again from the backend's unfinished
-    /// outermost frames, skipping at <see cref="SkipAt"/> or more; one that is not in it joins it and takes its choice.
-    /// Engines drawn in turn on the same ticks so share one choice a tick. The number is apart from <see cref="Frame"/>: a
-    /// skipped tick does not move the cache's frame. Searches nothing, and allocates nothing.
+    /// Counts the bytes of a page of points staged in the current tick (<see cref="BytesThisTick"/>). A page staged and let
+    /// go of before it was sent stays counted: the tick's upload never grows past <see cref="FrameUpload"/> by it.
     /// </summary>
-    /// <param name="tick">The engine's last drawing tick, 0 before its first; set to the tick it joins.</param>
-    /// <param name="backend">The backend whose frames are counted: the cache's.</param>
-    /// <returns>True when the tick is skipped.</returns>
-    /// <exception cref="GpuDeviceLostException">The count's read saw the device lost; the tick does not move.</exception>
-    internal bool JoinTick(ref long tick, IGpuBackend backend)
-    {
-        // An engine starts at tick 0, and so does the cache, so the first engine's first frame moves on and chooses.
-        if (tick == _tick)
-        {
-            // Read before the tick moves on: a loss the read throws (design §5.2) leaves the tick and its choice as they
-            // were, so that the engine's next frame reads again rather than join a choice made before the loss.
-            var skips = backend.FramesInFlight >= SkipAt;
-            _tick++;
-            _tickSkips = skips;
-        }
-
-        tick = _tick;
-        return _tickSkips;
-    }
-
-    /// <summary>
-    /// The unfinished outermost frames at which the engines skip a tick (design §7.1 "2 つの理由", Issue #677's decision of
-    /// 2026-11-29): 1 left the GPU idle between frames and halved the frames one engine drew.
-    /// </summary>
-    internal const int SkipAt = 2;
-
-    /// <summary>Gets the number of the engines' current drawing tick (design §7.1 "tick を飛ばす"). Tests only.</summary>
-    internal long Tick => _tick;
-
-    /// <summary>
-    /// Counts the bytes of a page of points staged in the current frame (<see cref="BytesThisTick"/>). A page staged and let
-    /// go of before it was sent stays counted: the frame's upload never grows past <see cref="FrameUpload"/> by it.
-    /// </summary>
-    internal void Stage(long bytes) => _staged += bytes;
+    internal void Count(long bytes) => Tick.Count(bytes);
 
     /// <summary>
     /// Returns whether the frame's upload has room for more bytes (design §5.5.2 "1 tick に送る量"): a headless render's
@@ -315,7 +298,7 @@ public sealed class ResidencyCache
     /// (<see cref="BytesThisFrame"/>, a frame's that moved on before the backend sent it included) stay within
     /// <see cref="FrameUpload"/> with them.
     /// </summary>
-    internal bool Admits(long bytes) => Unbounded || Math.Max(_staged, BytesThisFrame) + bytes <= FrameUpload;
+    internal bool Admits(long bytes) => Unbounded || Math.Max(Tick.BytesThisTick, BytesThisFrame) + bytes <= FrameUpload;
 
     /// <summary>
     /// Returns whether no room can be made in this frame for the given bytes (design §5.5.2 "予算が満ちたフレーム"): the
@@ -324,7 +307,7 @@ public sealed class ResidencyCache
     /// </summary>
     internal bool IsFull(long bytes)
     {
-        if (_fullFrame == _frame)
+        if (_fullFrame == Frame)
         {
             return true;
         }
@@ -334,7 +317,7 @@ public sealed class ResidencyCache
             return false;
         }
 
-        _fullFrame = _frame;
+        _fullFrame = Frame;
         return true;
     }
 
@@ -349,7 +332,7 @@ public sealed class ResidencyCache
         {
             if (!EvictOldest())
             {
-                _fullFrame = _frame;
+                _fullFrame = Frame;
                 return false;
             }
         }
@@ -363,7 +346,7 @@ public sealed class ResidencyCache
     /// </summary>
     private bool EvictOldest()
     {
-        var (kind, slot, when) = (-1, -1, _frame);
+        var (kind, slot, when) = (-1, -1, Frame);
         for (var format = 0; format < _pools.Length; format++)
         {
             var at = _pools[format].Oldest(when, out var used);
@@ -385,7 +368,7 @@ public sealed class ResidencyCache
             return false;
         }
 
-        _pools[kind].Free(slot, _frame);
+        _pools[kind].Free(slot, Frame);
         return true;
     }
 
@@ -430,7 +413,7 @@ public sealed class ResidencyCache
     internal long Release() => ++Releases;
 
     /// <summary>Marks a tile's slot in use as used in this frame, so that it is not let go of for another in it (design §5.5.2 "1 つの LRU").</summary>
-    internal void Keep(Format format, int slot) => _pools[(int)format].Use(slot, _frame);
+    internal void Keep(Format format, int slot) => _pools[(int)format].Use(slot, Frame);
 
     /// <summary>
     /// Returns whether a table row still holds the map it held when <see cref="Releases"/> was a count: no map has taken it since. A row no map took
@@ -443,7 +426,7 @@ public sealed class ResidencyCache
     {
         if (row < _tables.Count)
         {
-            _tableUsed[row] = _frame;
+            _tableUsed[row] = Frame;
         }
     }
 
@@ -456,7 +439,7 @@ public sealed class ResidencyCache
         var pool = _pools[(int)key.Format];
         if (pool.Slots.TryGetValue(key, out var slot))
         {
-            pool.Use(slot, _frame);
+            pool.Use(slot, Frame);
             return slot;
         }
 
@@ -477,7 +460,7 @@ public sealed class ResidencyCache
         }
 
         Staged(key.Format, slot, offset);
-        pool.Assign(slot, key, _frame);
+        pool.Assign(slot, key, Frame);
         return slot;
     }
 
@@ -505,7 +488,7 @@ public sealed class ResidencyCache
         var pool = _pools[(int)Format.Float];
         if (pool.DensitySlots.TryGetValue(key, out var slot))
         {
-            pool.Use(slot, _frame);
+            pool.Use(slot, Frame);
             return slot;
         }
 
@@ -533,7 +516,7 @@ public sealed class ResidencyCache
         }
 
         Staged(Format.Float, slot, offset);
-        pool.Assign(slot, key, _frame);
+        pool.Assign(slot, key, Frame);
         return slot;
     }
 
@@ -551,7 +534,7 @@ public sealed class ResidencyCache
         var pool = _pools[(int)Format.Float];
         if (pool.DensitySlots.TryGetValue(key, out var slot))
         {
-            pool.Use(slot, _frame);
+            pool.Use(slot, Frame);
             return slot;
         }
 
@@ -569,7 +552,7 @@ public sealed class ResidencyCache
 
         FillDensity(counts, MemoryMarshal.Cast<uint, float>(_staging.AsSpan(offset, FaceTexels)));
         Staged(Format.Float, slot, offset);
-        pool.Assign(slot, key, _frame);
+        pool.Assign(slot, key, Frame);
         return slot;
     }
 
@@ -578,7 +561,7 @@ public sealed class ResidencyCache
     /// read. A face of the snapshot staged this frame is still sent, into a slot that is free or that a later upload of the
     /// same frame writes over.
     /// </summary>
-    internal void ForgetDensity(SpatialSnapshot snapshot) => _pools[(int)Format.Float].Forget(snapshot, _frame);
+    internal void ForgetDensity(SpatialSnapshot snapshot) => _pools[(int)Format.Float].Forget(snapshot, Frame);
 
     /// <summary>
     /// Returns the slot of a tile that is there, or −1, sending nothing (row W1b3): a mipmap being updated is written over,
@@ -589,7 +572,7 @@ public sealed class ResidencyCache
         var pool = _pools[(int)key.Format];
         if (pool.Slots.TryGetValue(key, out var slot))
         {
-            pool.Use(slot, _frame);
+            pool.Use(slot, Frame);
             return slot;
         }
 
@@ -615,7 +598,7 @@ public sealed class ResidencyCache
             // The least recently used row; a row used in this frame is drawn with in this frame and is not written over.
             for (var i = 0; i < _tables.Count; i++)
             {
-                if (_tableUsed[i] < _frame && (row < 0 || _tableUsed[i] < _tableUsed[row]))
+                if (_tableUsed[i] < Frame && (row < 0 || _tableUsed[i] < _tableUsed[row]))
                 {
                     row = i;
                 }
@@ -631,7 +614,7 @@ public sealed class ResidencyCache
             _tableWritten[row] = Release();
         }
 
-        _tableUsed[row] = _frame;
+        _tableUsed[row] = Frame;
         return row;
     }
 
@@ -686,7 +669,7 @@ public sealed class ResidencyCache
             // The bytes fit and the format has no slot: its own tile used longest ago before this frame frees one in place;
             // without one, the oldest of any kind may leave room for another page of slots. Neither makes the frame full,
             // since the budget has room for its bytes.
-            if (!pool.Evict(_frame) && !EvictOldest())
+            if (!pool.Evict(Frame) && !EvictOldest())
             {
                 return -1;
             }
@@ -706,7 +689,7 @@ public sealed class ResidencyCache
     private void Staged(Format format, int slot, int offset)
     {
         _stagingFaces++;
-        _staged += FaceBytes;
+        Tick.Count(FaceBytes);
         _uploads.Add(new Upload(format, slot, offset));
     }
 
@@ -739,7 +722,10 @@ public sealed class ResidencyCache
         /// </summary>
         public long Number => number;
 
-        /// <summary>Gets or sets the frame of the cache the plan last joined; 0 before it joins one, the frame the cache starts in.</summary>
+        /// <summary>
+        /// Gets or sets the frame of the cache the plan last joined; 0 before it joins one, the frame the cache starts in. A
+        /// plan that starts its frame again in the cache's frame it joined starts a stage of it (design §8.4 "tick の中の段").
+        /// </summary>
         public long Frame { get; set; }
 
         /// <summary>

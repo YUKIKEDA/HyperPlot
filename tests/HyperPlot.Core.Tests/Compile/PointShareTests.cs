@@ -588,7 +588,7 @@ public sealed class PointShareTests : IDisposable
             a.Plan is not { Panels: [{ Layers: [IndexedPointPlan part, ..] }, ..] }
             || a.IsProvisional
             || part.DrawnStep != 1
-            || !part.ScannedFull(backend.Images.Frame)
+            || !part.ScannedFull(backend.Images.Stage)
         )
         {
             Assert.True(clock.Elapsed < Watchdog, "A did not settle in 60 s.");
@@ -617,7 +617,7 @@ public sealed class PointShareTests : IDisposable
         var clock = Stopwatch.StartNew();
         Draw(engine, backend);
         while (
-            engine.IsProvisional || !engine.Plan!.Panels[0].Layers.All(l => l is not IndexedPointPlan part || part.ScannedFull(backend.Images.Frame))
+            engine.IsProvisional || !engine.Plan!.Panels[0].Layers.All(l => l is not IndexedPointPlan part || part.ScannedFull(backend.Images.Stage))
         )
         {
             Assert.True(clock.Elapsed < Watchdog, "The engine did not settle in 60 s.");

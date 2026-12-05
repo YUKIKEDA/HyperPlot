@@ -622,7 +622,7 @@ internal static class ShareScene
         {
             _ = DensityScene.Warm(inner);
             using var engine = new PlotEngine(backend, 1920, 1080, 1, pool);
-            engine.GpuTimeScale = 0.01;
+            inner.Tick.GpuTimeScale = 0.01;
             engine.SetPlot(plot);
             static PanelView2D Around(double side, double nudge) =>
                 new(

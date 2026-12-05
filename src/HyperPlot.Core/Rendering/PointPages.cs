@@ -212,26 +212,26 @@ internal sealed class PointPages
     /// <summary>Gets the number of sort sources a worker reads into now (design §5.5.2 "並べ替えの元"). Tests only.</summary>
     internal int SourcesInUse => BitOperations.PopCount((uint)Volatile.Read(ref _sources));
 
-    /// <summary>Gets the ticks of the last <see cref="BeginFrame"/>, which looks at every read (design §9, Issue #682). Measurements only.</summary>
+    /// <summary>Gets the ticks of the last <see cref="BeginStage"/>, which looks at every read (design §9, Issue #682). Measurements only.</summary>
     internal long BeginTicks { get; private set; }
 
-    /// <summary>Gets the number of requests of the current frame that found their page not on the GPU.</summary>
+    /// <summary>Gets the number of requests of the current stage (<see cref="BeginStage"/>) that found their page not on the GPU.</summary>
     internal int MissedThisFrame { get; private set; }
 
-    /// <summary>Gets the number of pages the current frame staged to send.</summary>
+    /// <summary>Gets the number of pages the current stage staged to send.</summary>
     internal int ScheduledThisFrame { get; private set; }
 
     /// <summary>Gets the number of pages on the GPU or staged for it that the current frame used.</summary>
     internal int UsedThisFrame { get; private set; }
 
     /// <summary>
-    /// Gets the number of requests of the current frame that searched the reads or the slots for a page not on the GPU
+    /// Gets the number of requests of the current stage that searched the reads or the slots for a page not on the GPU
     /// (design §5.5.2 "予算が満ちたフレーム"): none once the frame is known full. Tests only.
     /// </summary>
     internal int SearchesThisFrame { get; private set; }
 
     /// <summary>
-    /// Gets the number of requests of the current frame whose page on the GPU still waits to be put again at the step asked
+    /// Gets the number of requests of the current stage whose page on the GPU still waits to be put again at the step asked
     /// for (<see cref="Rebuilds"/>): a render that waits goes on for them (design §5.5.2 "送り直し").
     /// </summary>
     internal int WaitingThisFrame { get; private set; }
@@ -383,7 +383,7 @@ internal sealed class PointPages
         ArgumentOutOfRangeException.ThrowIfNegative(step);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(step, LeastStep(_owner.StepsPerHalving));
         var key = new Key(snapshot, page, block);
-        var frame = _owner.Frame;
+        var (frame, stage) = (_owner.Frame, _owner.Stage);
         if (_slots.TryGetValue(key, out var slot))
         {
             if (_lastUsed[slot] != frame)
@@ -395,7 +395,7 @@ internal sealed class PointPages
             _wanted[slot] = step;
             if (Rebuilds(slot))
             {
-                Rebuild(key, slot, step, frame);
+                Rebuild(key, slot, step, stage);
                 WaitingThisFrame += Rebuilds(slot) ? 1 : 0;
             }
 
@@ -414,12 +414,12 @@ internal sealed class PointPages
         var r = FindRead(key);
         if (r < 0)
         {
-            Ask(key, frame, step, ReadKind.New);
+            Ask(key, stage, step, ReadKind.New);
             return -1;
         }
 
         var read = _reads[r];
-        read.Wanted = frame;
+        read.Wanted = stage;
         if (Volatile.Read(ref read.State) != Read)
         {
             return -1;
@@ -436,7 +436,7 @@ internal sealed class PointPages
         {
             // Read for a snapshot given back, or before the device was lost: asked again.
             Release(read);
-            Ask(key, frame, step, ReadKind.New);
+            Ask(key, stage, step, ReadKind.New);
             return -1;
         }
 
@@ -446,7 +446,7 @@ internal sealed class PointPages
         var bytes = (long)read.Count * PointBytes;
         if (!_owner.Admits(bytes))
         {
-            read.Refused = frame;
+            read.Refused = stage;
             return -1;
         }
 
@@ -454,7 +454,7 @@ internal sealed class PointPages
         // §5.5.2 "1 つの LRU").
         if (!_owner.MakeRoom(bytes))
         {
-            read.Refused = frame;
+            read.Refused = stage;
             return -1;
         }
 
@@ -491,17 +491,17 @@ internal sealed class PointPages
     /// its page, drawn as it is, until the backend has sent the new one. Only a recording asks, so the list that draws the
     /// new page is recorded after it was staged.
     /// </summary>
-    private void Rebuild(in Key key, int slot, int step, long frame)
+    private void Rebuild(in Key key, int slot, int step, long stage)
     {
         var r = FindRead(key);
         if (r < 0)
         {
-            Ask(key, frame, step, step > _steps[slot] ? ReadKind.Shrink : ReadKind.Grow);
+            Ask(key, stage, step, step > _steps[slot] ? ReadKind.Shrink : ReadKind.Grow);
             return;
         }
 
         var read = _reads[r];
-        read.Wanted = frame;
+        read.Wanted = stage;
         if (Volatile.Read(ref read.State) != Read || read.Scheduled)
         {
             return;
@@ -520,7 +520,7 @@ internal sealed class PointPages
         if (read.Lost || read.Generation != read.AskedGeneration || (read.Step > _steps[slot]) != (step > _steps[slot]))
         {
             Release(read);
-            Ask(key, frame, step, step > _steps[slot] ? ReadKind.Shrink : ReadKind.Grow);
+            Ask(key, stage, step, step > _steps[slot] ? ReadKind.Shrink : ReadKind.Grow);
             return;
         }
 
@@ -528,7 +528,7 @@ internal sealed class PointPages
         var grows = bytes - ((long)_counts[slot] * PointBytes);
         if (!_owner.Admits(bytes) || (grows > 0 && !_owner.MakeRoom(grows)))
         {
-            read.Refused = frame;
+            read.Refused = stage;
             return;
         }
 
@@ -546,19 +546,31 @@ internal sealed class PointPages
         _scheduled!.Add(r);
         _uploads.Add(new PointUpload(slot, read.Destination, read.Count));
         _staged += read.Count;
-        _owner.Stage((long)read.Count * PointBytes);
+        _owner.Count((long)read.Count * PointBytes);
         (_counts[slot], _steps[slot]) = (read.Count, read.Step);
     }
 
     /// <summary>
-    /// Starts a frame (design §5.5.2 "要らなくなった読み"): a read asked for that the last frame did not ask for again is
-    /// withdrawn, and a page read that the last frame did not ask for, or that is stale or failed, is let go of unsent.
+    /// Starts a frame of the cache (design §5.5.2 "要らなくなった読み"): no page is used in it yet, and it starts a stage of
+    /// the reads (<see cref="BeginStage"/>).
     /// </summary>
     internal void BeginFrame()
     {
+        UsedThisFrame = 0;
+        BeginStage();
+    }
+
+    /// <summary>
+    /// Starts a stage of the reads (design §8.4 "tick の中の段", §5.5.2 "要らなくなった読み"): a frame of the cache, or a
+    /// stage of a tick that keeps the frame (a round of a render that waits). A read asked for that the last stage did not
+    /// ask for again is withdrawn, and a page read that the last stage did not ask for, or that is stale or failed, is let
+    /// go of unsent. The pages used in the frame stay used.
+    /// </summary>
+    internal void BeginStage()
+    {
         var began = TimeProvider.System.GetTimestamp();
-        var last = _owner.Frame - 1;
-        (MissedThisFrame, ScheduledThisFrame, UsedThisFrame, SearchesThisFrame, WaitingThisFrame) = (0, 0, 0, 0, 0);
+        var last = _owner.Stage - 1;
+        (MissedThisFrame, ScheduledThisFrame, SearchesThisFrame, WaitingThisFrame) = (0, 0, 0, 0);
         Array.Fill(_roomless, int.MaxValue);
         foreach (var read in Live)
         {
@@ -860,7 +872,7 @@ internal sealed class PointPages
     // one only a fainter picture); a page put again at fewer points, which frees the room the pages not on the GPU wait
     // for, takes that of reads of those or of the pages put again at more points that no worker has taken, then of those
     // of pages not on the GPU that were read and not staged.
-    private void Ask(in Key key, long frame, int step, ReadKind kind)
+    private void Ask(in Key key, long stage, int step, ReadKind kind)
     {
         var pool = key.Snapshot.Index.Pool;
         if (!Readies(pool))
@@ -904,7 +916,7 @@ internal sealed class PointPages
         var free = _reads[r];
         _readOf!.Add(key, r);
         (free.Held, free.Unit, free.Units) = (true, unit, units);
-        (free.Key, free.Pool, free.Points, free.Wanted) = (key, pool, points, frame);
+        (free.Key, free.Pool, free.Points, free.Wanted) = (key, pool, points, stage);
         (free.Step, free.Count, free.Kind) = (step, count, kind);
         (free.AskedGeneration, free.Failure, free.Lost) = (free.Generation, null, false);
 
@@ -1046,7 +1058,7 @@ internal sealed class PointPages
     {
         foreach (var read in Live)
         {
-            if (Volatile.Read(ref read.State) == Read && !read.Scheduled && read.Refused != _owner.Frame)
+            if (Volatile.Read(ref read.State) == Read && !read.Scheduled && read.Refused != _owner.Stage)
             {
                 return true;
             }

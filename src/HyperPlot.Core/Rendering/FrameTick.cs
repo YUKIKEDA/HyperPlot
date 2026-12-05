@@ -1,0 +1,250 @@
+namespace HyperPlot.Rendering;
+
+/// <summary>
+/// The tick of a backend (design §8.4, row R3b4): the round of a host's display in which it draws each view of the backend
+/// once. The plans that draw with the backend share the GPU, the residency cache, the tick's upload, and the reads in a
+/// tick, and this object counts them: one per backend (<see cref="IGpuBackend.Tick"/>), made by the backend, as its
+/// <see cref="ResidencyCache"/> is.
+/// </summary>
+/// <remarks>
+/// The tick's number and mark, the cache's frame, the choice to skip, the tick's upload, the number the reads count their
+/// requests by, and the plan's frame open now are internal: the engines, the renderers, the plans, and the cache use them.
+/// One thread uses a tick and its backend; the tick does not check the thread.
+/// </remarks>
+public sealed class FrameTick
+{
+    /// <summary>
+    /// The unfinished outermost frames at which a tick is skipped (design §7.1 "2 つの理由", Issue #677's decision of
+    /// 2026-11-29): 1 left the GPU idle between frames and halved the frames one engine drew.
+    /// </summary>
+    internal const int SkipAt = 2;
+
+    private long _number;
+    private bool _stamped;
+    private TimeSpan _stamp;
+    private Choice _choice;
+    private long _frame;
+    private long _frameTick = -1;
+    private long _stage;
+    private long _staged;
+    private ResidencyCache.SharingPlan? _open;
+
+    /// <summary>Initializes a new instance of the <see cref="FrameTick"/> class: no tick yet, the cache's frame 0.</summary>
+    internal FrameTick() { }
+
+    /// <summary>The choice of a tick for the engines that pass its mark (design §8.4 "飛ばすもの").</summary>
+    private enum Choice
+    {
+        /// <summary>No engine that passes the mark has read the count in the tick yet.</summary>
+        None = 0,
+
+        /// <summary>The tick draws.</summary>
+        Draw = 1,
+
+        /// <summary>The tick is skipped by every engine that passes its mark and has drawn a frame before.</summary>
+        Skip = 2,
+    }
+
+    /// <summary>
+    /// Gets or sets how much longer this machine's GPU takes to draw raw points than the reference machine's (design §5.5.2
+    /// "ほかの機械", §8.4 "倍率"): 1, the default, for the reference machine (an RTX 3060 Ti); 2.0 for a GPU half as fast. A
+    /// point layer drawn with <see cref="PointDraw.Auto"/> multiplies its predicted GPU time by it before comparing the time
+    /// with the switch's threshold and the band of the way back, so that a higher value draws a density sooner; the plans of
+    /// every engine and renderer of the backend read the one value. The cap on the points
+    /// (<see cref="PointLayerSpec.DensityThreshold"/>) and the budget's condition take no scale. A plan reads a new value at
+    /// its next frame, which records the plot again and judges each layer's remembered drawing by the new times; setting it
+    /// asks no engine for a frame. Set it from the thread that uses the backend.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not finite or not above 0; the value stays.</exception>
+    public double GpuTimeScale
+    {
+        get;
+        set
+        {
+            PredictedTime.CheckScale(value);
+            field = value;
+        }
+    } = 1;
+
+    /// <summary>Gets the number of the current tick: 0 before the first, then 1 more for each tick started (design §8.4 "tick の始め方").</summary>
+    internal long Number => _number;
+
+    /// <summary>Gets the mark that started the current tick, or null for a tick started with none (design §8.4 "tick の始め方").</summary>
+    internal TimeSpan? Stamp => _stamped ? _stamp : null;
+
+    /// <summary>
+    /// Gets the number of the cache's frame: the tick the plans last drew in (design §8.4 "計画のフレーム", §5.5.2 "tick の数え
+    /// 方"). What is asked for in it is not let go of for another in it, whichever plan asked.
+    /// </summary>
+    internal long Frame => _frame;
+
+    /// <summary>
+    /// Gets the number the reads count their requests by (design §8.4 "tick の中の段", §5.5.2 "読みの場所"): one more at
+    /// each frame of the cache and at each stage of a tick, a round of a render that waits or a frame drawn again with the
+    /// same mark. A read asked for that the stage before did not ask for again is withdrawn when a stage starts.
+    /// </summary>
+    internal long Stage => _stage;
+
+    /// <summary>
+    /// Gets the bytes the current tick staged to send, every plan's that drew in it (design §8.4 "1 tick の送り", §5.5.2 "1
+    /// tick に送る量"): what <see cref="ResidencyCache.FrameUpload"/> bounds. A send does not take it back; a new tick starts
+    /// it at 0.
+    /// </summary>
+    internal long BytesThisTick => _staged;
+
+    /// <summary>Gets a value indicating whether a plan's frame is open (design §8.4 "計画のフレーム"). Tests only.</summary>
+    internal bool PlanFrameOpen => _open is not null;
+
+    /// <summary>
+    /// Gets a value indicating whether the current tick's choice is to skip (design §8.4 "飛ばすもの"): false before an engine
+    /// that passes the mark chose. Tests only.
+    /// </summary>
+    internal bool Skips => _choice == Choice.Skip;
+
+    /// <summary>
+    /// Enters a user into the tick (design §8.4 "tick の始め方"): an engine's frame or a headless render. A mark other than
+    /// the current tick's, or any mark when the current tick has none, starts a new tick of that mark; the same mark joins
+    /// the current tick. With no mark, a user already in the current tick starts a new tick with no mark, whatever the
+    /// current tick's; one not in it joins. Searches nothing, and allocates nothing.
+    /// </summary>
+    /// <param name="tick">The user's last tick, 0 before its first; set to the tick it is in.</param>
+    /// <param name="stamp">The host's mark of its display tick, compared for equality only; null for none.</param>
+    /// <exception cref="InvalidOperationException">
+    /// A plan's frame is open, the user's own or another's (design §8.4 "再入"): the user's Render would be inside a Render
+    /// on the same thread, as from a user's <see cref="HyperPlot.IScale"/>. The check comes before the entry, so that the
+    /// open plan's tick, its choice, and its upload count stay as they are. The rounds of a render that waits do not enter
+    /// again: they are stages of the frame they opened.
+    /// </exception>
+    internal void Enter(ref long tick, TimeSpan? stamp)
+    {
+        if (_open is not null)
+        {
+            throw Reentered();
+        }
+
+        if (stamp is { } mark ? !_stamped || mark != _stamp : tick == _number)
+        {
+            Start(stamp);
+        }
+
+        tick = _number;
+    }
+
+    /// <summary>
+    /// Starts a new tick with no mark (design §8.4 "tick の始め方"): a plan that keeps a cache of its own, which no other
+    /// user shares, and the tests of the cache alone.
+    /// </summary>
+    internal void Begin() => Start(null);
+
+    /// <summary>
+    /// Returns whether the current tick is skipped, for an engine that passes the mark (design §8.4 "飛ばすもの"): the first
+    /// such engine in the tick reads the backend's unfinished outermost frames and chooses, skipping at <see cref="SkipAt"/>
+    /// or more; the others take its choice without reading. A read that sees the device lost throws, and leaves the tick
+    /// unchosen, so that the next engine reads again. Allocates nothing.
+    /// </summary>
+    /// <param name="backend">The backend whose frames are counted: the tick's.</param>
+    /// <returns>True when the tick is skipped.</returns>
+    /// <exception cref="GpuDeviceLostException">The count's read saw the device lost; no choice is made.</exception>
+    internal bool Choose(IGpuBackend backend)
+    {
+        if (_choice == Choice.None)
+        {
+            _choice = backend.FramesInFlight >= SkipAt ? Choice.Skip : Choice.Draw;
+        }
+
+        return _choice == Choice.Skip;
+    }
+
+    /// <summary>
+    /// Opens a plan's frame (design §8.4 "計画のフレーム"): at the start of the plan's Render, before its scan, closed by the
+    /// scope's <see cref="PlanFrame.Dispose"/> at its end, an exception included. A plan whose frame is open already opens
+    /// nothing more: a round of a render that waits is a stage of the same frame. Allocates nothing.
+    /// </summary>
+    /// <param name="plan">The plan: a plot's alone or a figure's.</param>
+    /// <returns>The scope that closes the frame; a scope that closes nothing when the plan's frame was open already.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Another plan's frame is open: a Render of a plan of the backend inside another's, on the same thread (design §8.4
+    /// "再入"). Nothing of the open plan changes.
+    /// </exception>
+    internal PlanFrame Open(ResidencyCache.SharingPlan plan)
+    {
+        if (_open is null)
+        {
+            _open = plan;
+            return new PlanFrame(this, plan);
+        }
+
+        if (ReferenceEquals(_open, plan))
+        {
+            return default;
+        }
+
+        throw Reentered();
+    }
+
+    /// <summary>
+    /// Returns whether a plan's frame that starts now moves the cache to its next frame (design §8.4 "計画のフレーム"): the
+    /// first plan's frame of a tick that is not skipped, and the very first, does; a later one of the same tick joins.
+    /// Marks the frame moved for the tick.
+    /// </summary>
+    internal bool MovesFrame()
+    {
+        if (_frameTick == _number || (_choice == Choice.Skip && _frame > 0))
+        {
+            return false;
+        }
+
+        _frameTick = _number;
+        return true;
+    }
+
+    /// <summary>Moves the cache to its next frame (design §5.5.2 "tick の数え方"): the reads count a new stage too.</summary>
+    internal void MoveFrame()
+    {
+        _frame++;
+        _stage++;
+    }
+
+    /// <summary>Starts a stage in the tick (design §8.4 "tick の中の段"): the reads count anew; the cache's frame stays.</summary>
+    internal void MoveStage() => _stage++;
+
+    /// <summary>
+    /// Counts bytes staged in the current tick (<see cref="BytesThisTick"/>). A page staged and let go of before it was sent
+    /// stays counted: the tick's upload never grows past <see cref="ResidencyCache.FrameUpload"/> by it.
+    /// </summary>
+    internal void Count(long bytes) => _staged += bytes;
+
+    /// <summary>Closes a plan's frame that the plan opened (<see cref="PlanFrame.Dispose"/>).</summary>
+    internal void Close(ResidencyCache.SharingPlan plan)
+    {
+        if (ReferenceEquals(_open, plan))
+        {
+            _open = null;
+        }
+    }
+
+    private static InvalidOperationException Reentered() =>
+        new(
+            "A Render of the backend started while a plan's frame was open on the same thread: a Render inside a Render, its own or another's, as from a user's IScale (design §8.4)."
+        );
+
+    // A new tick: its mark, no choice yet, and nothing staged (design §8.4 "1 tick の送り"). The cache's frame moves only when
+    // a plan's frame starts in it.
+    private void Start(TimeSpan? stamp)
+    {
+        _number++;
+        (_stamped, _stamp) = stamp is { } mark ? (true, mark) : (false, default);
+        _choice = Choice.None;
+        _staged = 0;
+    }
+
+    /// <summary>
+    /// The scope of a plan's frame (design §8.4 "計画のフレーム"): its <see cref="Dispose"/> closes the frame it opened, and
+    /// the default closes nothing. Allocates nothing, as <see cref="FrameScope"/>.
+    /// </summary>
+    internal readonly struct PlanFrame(FrameTick tick, ResidencyCache.SharingPlan plan) : IDisposable
+    {
+        /// <summary>Closes the plan's frame; nothing for the default.</summary>
+        public void Dispose() => tick?.Close(plan);
+    }
+}

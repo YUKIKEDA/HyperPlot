@@ -14,13 +14,14 @@ namespace HyperPlot.E2E;
 /// tick f, the latency runs to the time the GPU was seen to finish the first frame of the engine that drew it: the time the
 /// frame timer read the frame's query set, which the scene polls about once a millisecond between the ticks. The host
 /// "shared" draws each engine's frame and its copy to a <see cref="D3D11SharedSurface"/> in one outermost frame and takes
-/// the newest finished copy, as <c>HyperPlotView.Render</c> does.
+/// the newest finished copy, as <c>HyperPlotView.Render</c> does. Each tick passes the engines one mark, as a host with a
+/// display tick does (design §8.4 "tick の始め方"), so that they may skip it.
 /// </summary>
 /// <remarks>
 /// The scene reads the timer through the timer's test hook of every time read and two accessors of private members
 /// (the timer's poll, the backend's count of outermost frames), so that the build before row R3b2's change, which has no
 /// <see cref="IGpuBackend.FramesInFlight"/>, runs the same scene: a copy of this file in a worktree of that build changes
-/// <see cref="Skipped"/> to false and nothing else.
+/// <see cref="Skipped"/> to false and drops the marks the frames pass, and nothing else.
 /// </remarks>
 internal static class LeadScene
 {
@@ -83,7 +84,7 @@ internal static class LeadScene
             }
 
             var shown = Stopwatch.StartNew();
-            var steady = 0;
+            var (steady, marks) = (0, 0L);
             while (steady < 60)
             {
                 if (shown.Elapsed > TimeSpan.FromMinutes(3))
@@ -92,9 +93,10 @@ internal static class LeadScene
                     return 1;
                 }
 
+                var mark = TimeSpan.FromTicks(++marks);
                 foreach (var engine in engines)
                 {
-                    engine.RenderFrame();
+                    engine.RenderFrame(mark);
                 }
 
                 Thread.Sleep(Period);
@@ -137,6 +139,7 @@ internal static class LeadScene
 
                 var start = Stopwatch.GetTimestamp();
                 var allocated = GC.GetAllocatedBytesForCurrentThread();
+                var tick = TimeSpan.FromTicks(++marks);
                 for (var k = 0; k < engineCount; k++)
                 {
                     engines[k].Views.SetView(Panel, views[f]);
@@ -145,13 +148,13 @@ internal static class LeadScene
                     var number = Frames(backend);
                     if (surfaces is null)
                     {
-                        engines[k].RenderFrame();
+                        engines[k].RenderFrame(tick);
                     }
                     else
                     {
                         using (backend.BeginFrame())
                         {
-                            engines[k].RenderFrame();
+                            engines[k].RenderFrame(tick);
                             if (!Skipped(engines[k]))
                             {
                                 surfaces[k].Present(engines[k].Target);
