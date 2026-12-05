@@ -409,6 +409,72 @@ public sealed class PointPagesTests
     }
 
     /// <summary>
+    /// The stages of a tick withdraw the reads as the frames do (design §8.4 "tick の中の段", §5.5.2 "読みの場所"): a read
+    /// asked for that the next stage does not ask for again is withdrawn, and a page read that the stages no longer ask for
+    /// is let go of unsent, while the cache's frame stays.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The built index of 400,000 uniform points (7 pages) on a pool of 1 worker; a residency cache with no frame budget,
+    ///   one plan registered, and one tick started. The cache's hook holds the read of page 0 and records every page read.
+    ///
+    /// Steps:
+    /// - The plan's frame: ask for pages 0, 1, and 2, and wait until page 0 is held. Its second stage: ask for page 2. Start
+    ///   its third stage.
+    /// - Let the read go and wait for the reads. In the third stage, ask for page 2. Start a fourth stage, and say the frame
+    ///   was sent.
+    ///
+    /// Expected:
+    /// - The cache's frame is the plan's first throughout, and each stage moves the stage's number by one.
+    /// - At the start of the third stage page 1's read is withdrawn: 2 reads in use, and page 1 is never read.
+    /// - Page 2 is staged in the third stage. At the start of the fourth the read of page 0, last asked for in the first, is
+    ///   let go of: page 2's read alone stays until the send, page 0 was never staged, and no read is in use after the send.
+    /// - Pages 0 and 2 were read once each.
+    /// </remarks>
+    [Fact]
+    public void Reads_NotAskedForAgainInAStage_AreWithdrawnAndNotSent()
+    {
+        var (xs, ys) = SpatialData.Uniform(400_000, seed: 93);
+        using var built = SpatialBuilt.Of(xs, ys, workers: 1);
+        var cache = new ResidencyCache { Unbounded = true };
+        var pages = cache.Points;
+        var plan = cache.Register();
+        const int Block = PointPages.MaxBlockPoints;
+        using var hold = new Hold();
+        var read = new System.Collections.Concurrent.ConcurrentQueue<int>();
+        pages.TestRead = (snapshot, page) =>
+        {
+            read.Enqueue(page);
+            if (page == 0)
+            {
+                hold.Hook(snapshot, page);
+            }
+        };
+
+        cache.Tick.Begin();
+        cache.BeginFrame(plan);
+        var (frame, stage) = (cache.Frame, cache.Stage);
+        Assert.Equal(
+            (-1, -1, -1),
+            (pages.Request(built.Snapshot, 0, Block), pages.Request(built.Snapshot, 1, Block), pages.Request(built.Snapshot, 2, Block))
+        );
+        hold.WaitEntered(1);
+        cache.BeginFrame(plan);
+        Assert.Equal(-1, pages.Request(built.Snapshot, 2, Block));
+        cache.BeginFrame(plan);
+        Assert.Equal((2, frame, stage + 2), (pages.ReadsInUse, cache.Frame, cache.Stage));
+
+        hold.Release();
+        _ = pages.AwaitReads();
+        Assert.True(pages.Request(built.Snapshot, 2, Block) >= 0);
+        cache.BeginFrame(plan);
+        Assert.Equal((1, 1, frame, stage + 3), (pages.ReadsInUse, pages.PagesInUse, cache.Frame, cache.Stage));
+        cache.Sent();
+        Assert.Equal(0, pages.ReadsInUse);
+        Assert.Equal([0, 2], read.Order());
+    }
+
+    /// <summary>
     /// A plan that lets its snapshot go while a page of it is read waits for nothing (design §5.5.2 "待ち"): neither its
     /// release nor the index's disposal waits for the read, the copy stays until the read gives its reference back, and the
     /// page read is not sent.
@@ -941,6 +1007,82 @@ public sealed class PointPagesTests
         var runs = backend.LastList!.ResidentRuns.ToArray();
         Assert.All(runs, run => Assert.True(run.Slot >= 0));
         Assert.Equal(Count, runs.Sum(r => r.Count));
+    }
+
+    /// <summary>
+    /// A headless render that waits sends ten pages' worth of reads every two rounds (design §8.4 "tick の中の段", the
+    /// measurement of Issue #694): a round sends the pages the round before read, and their reads are free only after the
+    /// round's send, so the round that sends asks for no read; counting the reads by stage leaves this as it was.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A point layer of 40 pages of seeded rows, drawn by a headless renderer that waits, on the null backend.
+    ///
+    /// Steps:
+    /// - Render once.
+    ///
+    /// Expected:
+    /// - The 40 pages were sent in 8 rounds, under the cap.
+    /// </remarks>
+    [Fact]
+    public void HeadlessRender_FortyPages_RoundsOfTenPages()
+    {
+        const int Count = 40 * PointPages.PagePoints;
+        var (xs, ys) = Values(Count, seed: 111);
+        using var x = Column.Wrap(xs);
+        using var y = Column.Wrap(ys);
+        using var pool = new PlotWorkerPool(3);
+        var backend = new NullBackend();
+        using var renderer = new HeadlessRenderer(backend, 640, 360, pool);
+        renderer.Render(Spec(x, y));
+        Assert.Equal(40, backend.PagesSent);
+        Assert.Equal((8, false), (renderer.Rounds, renderer.Capped));
+    }
+
+    /// <summary>
+    /// A headless render that waits for its pages over rounds, each round a stage of the tick (design §8.4 "tick の中の段"),
+    /// allocates nothing once warm (invariant 3).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A point layer of 1,000,000 seeded rows (16 pages, more than the 10 reads at once), drawn by a headless renderer that
+    ///   waits, on the null backend; rendered once.
+    ///
+    /// Steps:
+    /// - The measured run: let every page go, as a lost device does, and render. Warm up with it twice, collect, and count
+    ///   one run.
+    ///
+    /// Expected:
+    /// - 0 bytes. The counted render sent the 16 pages again over 3 rounds or more, the rounds after the first stages that
+    ///   moved the cache's stage and not its frame by more than one.
+    /// </remarks>
+    [Fact]
+    public void HeadlessRender_StagesOfAWaitingRender_AllocateNothing()
+    {
+        const int Count = 1_000_000;
+        var (xs, ys) = Values(Count, seed: 109);
+        using var x = Column.Wrap(xs);
+        using var y = Column.Wrap(ys);
+        using var pool = new PlotWorkerPool(3);
+        var backend = new NullBackend();
+        using var renderer = new HeadlessRenderer(backend, 640, 360, pool);
+        var spec = Spec(x, y);
+        renderer.Render(spec);
+        var (sent, frames, stages) = (0, 0L, 0L);
+        PerformanceAssert.DoesNotAllocate(
+            () =>
+            {
+                var (before, frame, stage) = (backend.PagesSent, backend.Images.Frame, backend.Images.Stage);
+                backend.Images.Reset();
+                renderer.Render(spec);
+                (sent, frames, stages) = (backend.PagesSent - before, backend.Images.Frame - frame, backend.Images.Stage - stage);
+            },
+            warmUps: 2
+        );
+        Assert.Equal(16, sent);
+        Assert.True(renderer.Rounds >= 3 && !renderer.Capped, $"The Render took {renderer.Rounds} rounds, capped {renderer.Capped}.");
+        Assert.InRange(frames, 0, 1);
+        Assert.Equal(frames + renderer.Rounds - 1, stages);
     }
 
     /// <summary>

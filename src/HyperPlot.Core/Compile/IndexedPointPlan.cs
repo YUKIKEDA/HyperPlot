@@ -251,8 +251,11 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// </summary>
     internal double ScannedLargestBin => _largestBin;
 
-    /// <summary>Returns whether the part was scanned in a frame on a full snapshot: only such a part predicts a time.</summary>
-    internal bool ScannedFull(long frame) => _scanFrame == frame && _scanFull;
+    /// <summary>
+    /// Returns whether the part was scanned in a stage of the cache's frame (<see cref="ResidencyCache.Stage"/>) on a full
+    /// snapshot: only such a part predicts a time.
+    /// </summary>
+    internal bool ScannedFull(long stage) => _scanFrame == stage && _scanFull;
 
     /// <inheritdoc />
     internal override bool Scans => true;
@@ -395,7 +398,7 @@ internal sealed class IndexedPointPlan : LayerPlan
 
         // The drawing and the cells' records come from the scan before the recording (design §5.5.2 "記録の前の走査"),
         // which every recording runs first, the plot's, the annotations', and a figure's alike.
-        if (_scanFrame != context.Images.Frame)
+        if (_scanFrame != context.Images.Stage)
         {
             throw new InvalidOperationException("A point layer on the index path was recorded without the scan of its frame (design §5.5.2).");
         }
@@ -844,7 +847,7 @@ internal sealed class IndexedPointPlan : LayerPlan
     internal override void Scan(RecordContext context)
     {
         var point = (PointLayerSpec)Spec;
-        (_scanFrame, _scanFull, _scanCount, _largestBin, _estimate, _needed) = (context.Images.Frame, false, 0, 0, 0, 0);
+        (_scanFrame, _scanFull, _scanCount, _largestBin, _estimate, _needed) = (context.Images.Stage, false, 0, 0, 0, 0);
         _switch.Enter(context, point);
         (_pieceCount, _top, _visibleCount) = (0, 0, 0);
         var snapshot = _snapshot ?? _coarse;
@@ -895,7 +898,7 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// </summary>
     internal override void Carry(RecordContext context)
     {
-        _scanFrame = context.Images.Frame;
+        _scanFrame = context.Images.Stage;
         _switch.Enter(context, (PointLayerSpec)Spec);
     }
 

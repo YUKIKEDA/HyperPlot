@@ -91,6 +91,7 @@ public sealed partial class PlotEngine : IDisposable
     private bool _kept;
     private object? _keptSpec;
     private float _keptScale;
+    private double _keptGpuTimeScale;
     private long _keptVersions;
     private long _keptSelections;
     private long _drawnSelections;
@@ -224,25 +225,6 @@ public sealed partial class PlotEngine : IDisposable
     /// <summary>Gets the scale from device-independent to device pixels.</summary>
     public float Scale => _renderer.Scale;
 
-    /// <summary>
-    /// Gets or sets how much longer this machine's GPU takes to draw raw points than the reference machine's (design §5.5.2
-    /// "ほかの機械", §7.1), as <see cref="HeadlessRenderer.GpuTimeScale"/>: 1, the default, for the reference machine (an
-    /// RTX 3060 Ti); 2.0 for a GPU half as fast. A point layer drawn with <see cref="PointDraw.Auto"/> multiplies its
-    /// predicted GPU time by it before comparing the time with the switch's threshold and the band of the way back. An
-    /// application may set it while the engine runs, from the frame times it sees; another value asks for a frame, which
-    /// records the plot again and judges each layer's remembered drawing by the new times and band. The same value does
-    /// nothing.
-    /// </summary>
-    /// <exception cref="ArgumentOutOfRangeException">The value is not finite or not above 0.</exception>
-    /// <exception cref="InvalidOperationException">The value is set from another thread than the engine's.</exception>
-    /// <exception cref="ObjectDisposedException">The value is set after the engine was disposed.</exception>
-    public double GpuTimeScale
-    {
-        // The renderer holds the one copy, as it holds the scale.
-        get => _renderer.GpuTimeScale;
-        set => SetGpuTimeScale(value);
-    }
-
     internal bool CanGoBack => Active() is { } state && state.Position > 0;
 
     internal bool CanGoForward => Active() is { } state && state.Position < state.Count - 1;
@@ -354,16 +336,26 @@ public sealed partial class PlotEngine : IDisposable
     /// <see cref="WorkFailed"/>, not thrown. While an animation runs or the frame is provisional, it asks for the next frame.
     /// A frame that only the hover or a tool's overlay changes copies the plot it kept from the last frame and draws those
     /// over it (design §5.4, row I2b); a frame drawn again hits again at the hover's pixel. While the GPU has two outermost
-    /// frames or more to finish, it skips the tick instead, draws nothing, and asks for the frame again (design §7.1 "tick を
-    /// 飛ばす", <see cref="LastFrameSkipped"/>): a host calls it again at its next display tick, not at once. An engine that
-    /// has drawn no frame yet never skips: its first <see cref="RenderFrame"/> with a spec draws, so that <see cref="Describe"/>,
-    /// <see cref="HitTest"/>, and the view operations work after it.
+    /// The frame is in the backend's tick, which the engines and renderers of the backend share (design §8.4): a host with a
+    /// display tick passes its mark, and the calls with the same mark are in one tick, which sends at most
+    /// <c>4,194,304</c> bytes and in which the GPU's unfinished frames are counted once. With a mark, while the GPU has two
+    /// outermost frames or more to finish, it skips the tick instead, draws nothing, and asks for the frame again (design
+    /// §7.1 "tick を飛ばす", <see cref="LastFrameSkipped"/>): a host calls it again at its next display tick, not at once. An
+    /// engine that has drawn no frame yet never skips: its first <see cref="RenderFrame"/> with a spec draws, so that
+    /// <see cref="Describe"/>, <see cref="HitTest"/>, and the view operations work after it. With no mark, it never skips
+    /// and reads no count: a call made again starts a new tick, and a GPU behind waits in the frame's close, so that the
+    /// same input draws the same pixels.
     /// </summary>
+    /// <param name="tick">
+    /// The host's mark of its display tick (WPF's <c>RenderingEventArgs.RenderingTime</c>), the same for every engine of the
+    /// backend it draws in the tick, and compared for equality only; null, the default, for none: an application's own
+    /// loop, an input script, or a test.
+    /// </param>
     /// <exception cref="InvalidOperationException">The call comes from another thread, or the plot fails as <see cref="HeadlessRenderer.Render(PlotSpec)"/> says for a cause other than a layer's work, or a <see cref="TooltipFormatter"/> wrote a length outside 0 to its span's.</exception>
     /// <exception cref="ArgumentException">The plot does not check.</exception>
     /// <exception cref="GpuDeviceLostException">The device was lost.</exception>
     /// <exception cref="ObjectDisposedException">The engine was disposed.</exception>
-    public void RenderFrame()
+    public void RenderFrame(TimeSpan? tick = null)
     {
         CheckThread();
         _frameRequested = false;
@@ -373,10 +365,13 @@ public sealed partial class PlotEngine : IDisposable
             return;
         }
 
-        // The engine joins the tick whatever it does with the choice. One that has drawn no frame draws whatever the count
-        // (the owner's decision on PR #705, 2026-12-05): until it draws, it has no layout, and Describe, HitTest, and the
-        // view operations would throw after a RenderFrame that a host or an application takes as the first frame.
-        if (_renderer.JoinTick(ref _tick) && _drawn)
+        // The engine enters the tick whatever it does with the choice (design §8.4 "順"); only a frame with a mark skips, and
+        // reads the count once a tick. One that has drawn no frame draws whatever the choice (the owner's decision on PR
+        // #705, 2026-12-05): until it draws, it has no layout, and Describe, HitTest, and the view operations would throw
+        // after a RenderFrame that a host or an application takes as the first frame.
+        var ticks = _renderer.Tick;
+        ticks.Enter(ref _tick, tick);
+        if (tick is not null && ticks.Choose(_renderer.Backend) && _drawn)
         {
             // Two unfinished frames or more (design §7.1 "tick を飛ばす"): nothing is recorded, sent, or moved, and the frame
             // is asked for again, for the host's next tick.
@@ -1585,7 +1580,13 @@ public sealed partial class PlotEngine : IDisposable
     /// </summary>
     private bool CanRestore()
     {
-        if (!_kept || IsProvisional || !ReferenceEquals(_keptSpec, (object?)_plot ?? _figure) || _keptScale != Scale)
+        if (
+            !_kept
+            || IsProvisional
+            || !ReferenceEquals(_keptSpec, (object?)_plot ?? _figure)
+            || _keptScale != Scale
+            || _keptGpuTimeScale != _renderer.Tick.GpuTimeScale
+        )
         {
             return false;
         }
@@ -1651,6 +1652,7 @@ public sealed partial class PlotEngine : IDisposable
         }
 
         (_kept, _keptSpec, _keptScale, _keptVersions) = (true, (object?)_plot ?? _figure, Scale, versions);
+        _keptGpuTimeScale = _renderer.Tick.GpuTimeScale;
         _keptSelections = _drawnSelections;
     }
 
@@ -2745,20 +2747,6 @@ public sealed partial class PlotEngine : IDisposable
         {
             throw new InvalidOperationException("A PlotEngine is called from the thread that made it only (design §6.1).");
         }
-    }
-
-    private void SetGpuTimeScale(double value)
-    {
-        CheckThread();
-        if (value == _renderer.GpuTimeScale)
-        {
-            return;
-        }
-
-        // The renderer checks the value first: a refused one changes nothing.
-        _renderer.GpuTimeScale = value;
-        _kept = false;
-        RequestFrame();
     }
 
     private void Record<T>(in T e)

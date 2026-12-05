@@ -498,7 +498,7 @@ public sealed class MeasureTests
             written = 2000;
             return true;
         };
-        _ = Assert.Throws<InvalidOperationException>(f.Engine.RenderFrame);
+        _ = Assert.Throws<InvalidOperationException>(() => f.Engine.RenderFrame());
     }
 
     /// <summary>The statistics and warm frames with a range measured, of the mouse alone and of a zoom, allocate nothing (§10, invariant 3).</summary>

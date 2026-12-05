@@ -160,16 +160,16 @@ public sealed class TickSumTests : IDisposable
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - Engine A of a time scale of 0.5: an Auto layer sized to 14.05 ms at the reference machine's speed. Engine B of the
-    ///   default scale: two Auto layers at 1 DIP. Both settled at 1 DIP first.
+    /// - Engine A: an Auto layer settled at 1 DIP alone, then sized to 14.05 ms and settled alone again. Engine B, made
+    ///   then: two Auto layers at 1 DIP.
     ///
     /// Steps:
-    /// - Draw 3 ticks of A then B.
+    /// - Draw ticks of A then B until both settle; draw 3 ticks of A then B.
     ///
     /// Expected:
-    /// - A's tick's sum, at its scale, is about 7 ms, and A draws raw points. B's sum of A's value alone is 14.05 ms (A's
-    ///   terms and the fixed term), under 14.1, and with each of B's layers past it: both of B's layers draw densities, and
-    ///   B's sum left is A's 14.05 ms.
+    /// - A's tick's sum is 14.05 ms, B's densities writing 0, and A draws raw points. B's sum of A's value alone is
+    ///   14.05 ms (A's terms and the fixed term), under 14.1, and with each of B's layers past it: both of B's layers draw
+    ///   densities, and B's sum left is A's 14.05 ms.
     /// </remarks>
     [Fact]
     public void Change_OtherPlansAloneOver_EveryLayerOfTheDrawingPlan()
@@ -177,16 +177,17 @@ public sealed class TickSumTests : IDisposable
         var table = Table(Count, Count, Count);
         var backend = new NullBackend();
         using var a = Engine(backend, Spec(table, Auto(table, 0, 1)));
+        Settle(backend, a);
+        a.SetPlot(Spec(table, Auto(table, 0, SizeFor(a, 14.05))));
+        Settle(backend, a);
         using var b = Engine(backend, Spec(table, Auto(table, 1, 1), Auto(table, 2, 1)));
         Settle(backend, a, b);
-        a.GpuTimeScale = 0.5;
-        a.SetPlot(Spec(table, Auto(table, 0, SizeFor(a, 14.05))));
         for (var tick = 0; tick < 3; tick++)
         {
             Tick(backend, a, b);
         }
 
-        Assert.Equal(7.025, Layer(a).Switch.LastTime, 1e-3);
+        Assert.Equal(14.05, Layer(a).Switch.LastTime, 1e-3);
         Assert.False(Layer(a).DrewDensity);
         Assert.True(PredictedTime.Fixed + Layer(a).Switch.Terms + Layer(b, 1).Switch.Terms >= PredictedTime.Threshold);
         Assert.Equal((true, true), (Layer(b, 0).DrewDensity, Layer(b, 1).DrewDensity));
@@ -406,8 +407,8 @@ public sealed class TickSumTests : IDisposable
             return spec with { Theme = Theme.Light, ScaleX = ((LinearScaleSpec)spec.ScaleX) with { TickFormat = Format } };
         }
 
+        backend.Tick.GpuTimeScale = 1.5;
         using var a = Engine(backend, Axes(Auto(table, 0, 1)));
-        a.GpuTimeScale = 1.5;
         Until(() => Settled(backend, a), () => Draw(backend, a), "A did not settle");
         var nine = SizeFor(a, 9);
         a.SetPlot(Axes(Auto(table, 0, nine)));
@@ -422,7 +423,7 @@ public sealed class TickSumTests : IDisposable
         throws = true;
         a.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(13, 57), ViewRange.FromValues(13, 57)));
         backend.Images.Sent();
-        _ = Assert.Throws<InvalidOperationException>(a.RenderFrame);
+        _ = Assert.Throws<InvalidOperationException>(() => a.RenderFrame());
         Assert.Equal((time, timeAtFour), (plan.Time, plan.TimeAtFour));
 
         // A frame that enters no layer: the plot's point layer swapped for a line, on the same plan.
@@ -649,35 +650,34 @@ public sealed class TickSumTests : IDisposable
     }
 
     /// <summary>
-    /// The drawing plan's time scale multiplies the whole tick's sum, the other plans' values too (design §5.5.2 "倍率"): two
-    /// plans of a sum of 7.14 ms, A at 1.0 and B at 2.0, each alone under 14.1 ms even at 2.0.
+    /// The backend's one time scale multiplies the whole tick's sum of each engine's choice, the other plans' values too
+    /// (design §5.5.2 "倍率", §8.4 "倍率"): two plans of a sum of 7.14 ms without the scale, each alone under 14.1 ms even
+    /// at 2.0, see 14.28 ms at 2.0, whichever chooses first.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - Engines A (scale 1.0) and B (scale 2.0), each an Auto layer, settled at 1 DIP; A sized to 4.5 ms and B to 4.2 ms at
-    ///   the reference machine's speed.
+    /// - Engines A and B on one null backend, each an Auto layer, settled at 1 DIP at the scale 1.0; A sized to 4.5 ms and B
+    ///   to 4.2 ms at the reference machine's speed, and drawn 3 ticks: both raw.
     ///
     /// Steps:
-    /// - Draw 3 ticks of A then B.
+    /// - Set the backend tick's scale to 2.0. Draw a tick of A then B, or of B then A.
     ///
     /// Expected:
-    /// - At 1 DIP, B at 2.0 draws raw points and writes its terms without the scale. Sized, the sum without the scale is
-    ///   7.14 ms. B's choice, at 2.0 (14.28 ms), makes B's layer a density, though B's layer alone at 2.0 is 8.4 ms; A's, at
-    ///   1.0 (4.5 ms, B's value 0), leaves A raw.
+    /// - At 1.0, the sum without the scale is 7.14 ms and both draw raw points. At 2.0, the engine that chooses first counts
+    ///   the other's terms, sees 14.28 ms, and its layer draws a density; the sum it leaves is the other's layer alone at
+    ///   2.0 (9 ms for A, 8.4 ms for B), past which it would not have switched. The other sees the same sum, its own layer
+    ///   alone, and stays raw. Each writes its terms without the scale.
     /// </remarks>
-    [Fact]
-    public void TimeScale_OfTheDrawingPlan_MultipliesTheWholeSum()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TimeScale_OfTheBackend_MultipliesEachChoicesWholeSum(bool bFirst)
     {
         var table = Table(Count, Count);
         var backend = new NullBackend();
         using var a = Engine(backend, Spec(table, Auto(table, 0, 1)));
         using var b = Engine(backend, Spec(table, Auto(table, 1, 1)));
-        b.GpuTimeScale = 2;
         Settle(backend, a, b);
-        Assert.False(Layer(b).DrewDensity);
-        Assert.Equal(2 * (PredictedTime.Fixed + Layer(b).Switch.Terms), Layer(b).Switch.LastTime, 1e-9);
-        Assert.Equal(Layer(b).Switch.Terms, Sharing(backend, 1).Time);
-
         a.SetPlot(Spec(table, Auto(table, 0, SizeFor(a, 4.5))));
         b.SetPlot(Spec(table, Auto(table, 1, SizeFor(b, 4.2))));
         for (var tick = 0; tick < 3; tick++)
@@ -686,13 +686,21 @@ public sealed class TickSumTests : IDisposable
         }
 
         Assert.Equal(7.14, PredictedTime.Fixed + Layer(a).Switch.Terms + Layer(b).Switch.Terms, 1e-3);
-        Assert.Equal(8.4, Layer(b).Switch.LastTime, 1e-3);
-        Assert.Equal((false, true), (Layer(a).DrewDensity, Layer(b).DrewDensity));
+        Assert.Equal((false, false), (Layer(a).DrewDensity, Layer(b).DrewDensity));
 
-        // The cache's one budget keeps the values of the plan that chose last: read after A's choice.
-        Draw(backend, a);
-        Assert.Equal(4.5, a.Plan!.Budget.LastTickTime, 1e-3);
-        Assert.False(Layer(a).DrewDensity);
+        backend.Tick.GpuTimeScale = 2;
+        var (first, second) = bFirst ? (b, a) : (a, b);
+
+        // The cache's one budget keeps the last choice's values: the first's are read before the second draws.
+        Draw(backend, first);
+        var (others, left) = (first.Plan!.Budget.LastOthersTime, first.Plan.Budget.LastTickTime);
+        Draw(backend, second);
+        var otherAlone = bFirst ? 9 : 8.4;
+        Assert.Equal((true, false), (Layer(first).DrewDensity, Layer(second).DrewDensity));
+        Assert.Equal(Layer(second).Switch.Terms, others, 1e-9);
+        Assert.Equal(otherAlone, left, 1e-3);
+        Assert.Equal(otherAlone, second.Plan!.Budget.LastTickTime, 1e-3);
+        Assert.Equal(Layer(second).Switch.Terms, Sharing(backend, bFirst ? 0 : 1).Time);
     }
 
     /// <summary>
@@ -837,8 +845,9 @@ public sealed class TickSumTests : IDisposable
     }
 
     /// <summary>
-    /// A waiting headless Render counts another plan's value only in its first rounds (design §5.5.2 "待つヘッドレスの
-    /// `Render`"): each round moves the cache's frame on, and from the third the plan that does not draw is quiet.
+    /// A waiting headless Render's rounds are stages of one tick (design §8.4 "tick の中の段", §5.5.2 "待つヘッドレスの
+    /// `Render`"): the cache's frame does not move between them, and another plan that does not draw counts in every
+    /// round's sum, the third and later included, so the density the first round chose stays one.
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -851,10 +860,11 @@ public sealed class TickSumTests : IDisposable
     ///   for three rounds or more).
     ///
     /// Expected:
-    /// - P's value is its terms. Q's last round counts no other plan, and Q draws raw points.
+    /// - P's value is its terms. Q's Render took three rounds or more, did not end at the cap, and moved the cache's frame
+    ///   by one at most. Q's last round counts P's terms, and Q draws a density.
     /// </remarks>
     [Fact]
-    public void WaitingRender_LaterRounds_CountNoOtherPlan()
+    public void WaitingRender_EveryRound_CountsTheOtherPlan()
     {
         var table = Table(Count, Count, 1_400_000);
         var backend = new NullBackend();
@@ -871,9 +881,10 @@ public sealed class TickSumTests : IDisposable
         // A Points layer of 22 pages not read yet: ten reads a round, so the Render waits for three rounds or more.
         var frame = backend.Images.Frame;
         q.Render(Spec(table, Auto(table, 1, sizeQ), Auto(table, 2, 1) with { Draw = PointDraw.Points }));
-        Assert.True(backend.Images.Frame - frame >= 3, $"The Render took {backend.Images.Frame - frame} frames.");
-        Assert.Equal(0, q.Plan!.Budget.LastOthersTime);
-        Assert.False(Layer(q).DrewDensity);
+        Assert.True(q.Rounds >= 3 && !q.Capped, $"The Render took {q.Rounds} rounds, capped {q.Capped}.");
+        Assert.InRange(backend.Images.Frame - frame, 0, 1);
+        Assert.Equal(Layer(p).Switch.Terms, q.Plan!.Budget.LastOthersTime);
+        Assert.True(Layer(q).DrewDensity);
     }
 
     /// <summary>

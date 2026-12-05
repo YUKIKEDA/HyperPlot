@@ -337,7 +337,7 @@ public sealed class ImageGeomTests : IDisposable
     /// - A raster 3,000 × 2,000 shown whole at level 0 on 1,920 × 1,080 (over 15 tiles).
     ///
     /// Steps:
-    /// - Render frames until no tile is provisional; render again with an unbounded cache.
+    /// - Render frames, each in a new tick, until no tile is provisional; render again with an unbounded cache.
     ///
     /// Expected:
     /// - Each frame at most 4 MB; the first provisional, with the top tile sent and every visible tile drawn; whole within
@@ -363,6 +363,9 @@ public sealed class ImageGeomTests : IDisposable
         {
             Assert.InRange(cache.BytesThisFrame, 1, ResidencyCache.FrameUpload);
             cache.Sent();
+
+            // Each render is a host's tick of its own (design §8.4 "tick の始め方"): no renderer enters the plan's.
+            cache.Tick.Begin();
             _ = plan.Render(spec with { Title = $"{frames}" });
             frames++;
             Assert.True(frames <= (image.VisibleTiles / 15) + 2);

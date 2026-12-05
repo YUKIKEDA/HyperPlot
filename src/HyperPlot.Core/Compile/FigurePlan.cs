@@ -59,14 +59,20 @@ internal sealed class FigurePlan : IDisposable
     } = true;
 
     /// <summary>
-    /// Gets or sets the machine's scale of the predicted GPU time (design §5.5.2 "ほかの機械"), checked by the caller: set on
-    /// every plot's plan, each of which records again at the next Render when it changes.
+    /// Gets the machine's scale of the predicted GPU time (design §5.5.2 "ほかの機械"): the backend tick's
+    /// (<see cref="FrameTick.GpuTimeScale"/>), taken at the start of each Render and set on every plot's plan, each of which
+    /// records again when it changes.
     /// </summary>
     internal double GpuTimeScale
     {
         get;
-        set
+        private set
         {
+            if (value == field)
+            {
+                return;
+            }
+
             field = value;
             foreach (var plan in _plans)
             {
@@ -90,6 +96,9 @@ internal sealed class FigurePlan : IDisposable
     /// <summary>Gets the number of extractions, one a Render that any plot extracts in, for the tests of the joint extraction.</summary>
     internal int Extractions { get; private set; }
 
+    /// <summary>Gets the figure's part in the residency cache: the plan whose frame a render opens (design §8.4 "計画のフレーム").</summary>
+    internal ResidencyCache.SharingPlan Sharing => _sharing;
+
     /// <summary>Gets the store of the pyramids the plots share. Tests only.</summary>
     internal PyramidStore Store => _store;
 
@@ -105,6 +114,18 @@ internal sealed class FigurePlan : IDisposable
     /// <exception cref="InvalidOperationException">A plot's compile fails as <see cref="PlotPlan.Render(PlotSpec)"/> does.</exception>
     internal void Render(FigureSpec figure, PanelDomains[][]? views = null)
     {
+        // The figure's frame opens before the checks and the compiles, as one plan's: the cache's budget holds for all the
+        // plots (design §4.5, §5.5.2 "キャッシュを分け合う計画", §8.4 "計画のフレーム"), and its plots open none. The plots take
+        // the tick's time scale (design §8.4 "倍率").
+        using var frame = _images.Tick.Open(_sharing);
+        if (_ownImages)
+        {
+            _images.Sent();
+            _images.Tick.Begin();
+        }
+
+        _images.BeginFrame(_sharing);
+        GpuTimeScale = _images.Tick.GpuTimeScale;
         var count = Check(figure);
         Layout(figure, count);
 
@@ -130,14 +151,6 @@ internal sealed class FigurePlan : IDisposable
             return;
         }
 
-        // The figure joins the residency cache's frame as one plan: the cache's budget holds for all the plots (design §4.5,
-        // §5.5.2 "キャッシュを分け合う計画").
-        if (_ownImages)
-        {
-            _images.Sent();
-        }
-
-        _images.BeginFrame(_sharing);
         var total = 0;
         for (var i = 0; i < count; i++)
         {

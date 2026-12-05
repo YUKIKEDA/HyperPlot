@@ -616,7 +616,7 @@ public sealed class OverlapSumTests
     /// - Two Auto layers of 300,000 points each, at 4.5 ms (layer 0) and 4.2 ms (layer 1) at the reference machine's speed.
     ///
     /// Steps:
-    /// - Draw at the default scale of 1. Set the engine's <see cref="PlotEngine.GpuTimeScale"/> to 2 and draw.
+    /// - Draw at the default scale of 1. Set the backend tick's <see cref="FrameTick.GpuTimeScale"/> to 2 and draw.
     ///
     /// Expected:
     /// - At 1 the sum is 7.14 ms and both draw raw points. At 2 the layers' times read 9 ms and 8.4 ms, each under 14.1, and
@@ -633,7 +633,7 @@ public sealed class OverlapSumTests
         Assert.Equal(7.14, PredictedTime.Fixed + scene.Switch(0).Terms + scene.Switch(1).Terms, 1e-3);
         Assert.Equal((false, false), (scene.Density(0), scene.Density(1)));
 
-        scene.Engine.GpuTimeScale = 2;
+        scene.Tick.GpuTimeScale = 2;
         scene.Draw(scene.Auto(0, a), scene.Auto(1, b));
         Assert.Equal((9.0, 8.4), (Math.Round(scene.Switch(0).LastTime, 4), Math.Round(scene.Switch(1).LastTime, 4)));
         Assert.Equal((true, false), (scene.Density(0), scene.Density(1)));
@@ -691,9 +691,9 @@ public sealed class OverlapSumTests
             bool Settled() =>
                 Volatile.Read(ref allocations) == 4
                 && engine.Plan is { Panels.Count: 2 }
-                && Part(0, 0).ScannedFull(backend.Images.Frame)
-                && Part(0, 1).ScannedFull(backend.Images.Frame)
-                && Part(1, 0).ScannedFull(backend.Images.Frame)
+                && Part(0, 0).ScannedFull(backend.Images.Stage)
+                && Part(0, 1).ScannedFull(backend.Images.Stage)
+                && Part(1, 0).ScannedFull(backend.Images.Stage)
                 && Part(0, 0).SpatialIndex!.IsComplete
                 && Part(0, 1).SpatialIndex!.IsComplete
                 && Part(1, 0).SpatialIndex!.IsComplete;
@@ -706,7 +706,7 @@ public sealed class OverlapSumTests
 
             Draw(1, 1);
             Assert.Equal(4, Volatile.Read(ref allocations));
-            Assert.False(Part(1, 1).ScannedFull(backend.Images.Frame));
+            Assert.False(Part(1, 1).ScannedFull(backend.Images.Stage));
             Assert.Equal(2, engine.Plan!.Budget.LastPanels);
             var (first, second) = (Part(0, 0).Switch, Part(0, 1).Switch);
             float Size(DensitySwitch layer, double time) => DiameterFor(time, layer.LastCount, layer.LastLargestBin);
@@ -925,6 +925,9 @@ public sealed class OverlapSumTests
         }
 
         public PlotEngine Engine { get; }
+
+        /// <summary>Gets the backend's tick, whose time scale the plans read (design §8.4 "倍率").</summary>
+        public FrameTick Tick => _backend.Tick;
 
         public PointLayerSpec Auto(int data, float size) => _data.Auto(data, size);
 

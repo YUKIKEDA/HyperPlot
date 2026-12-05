@@ -11,6 +11,8 @@ public sealed class FrameTests
 {
     private const int MaxFrames = 400;
 
+    private static long _marks;
+
     /// <summary>
     /// Drawing with no read back still brings GPU times, numbered by outermost frames only, in order, before the frame that
     /// asks, and above 0 (design §5.2, §5.3).
@@ -786,9 +788,9 @@ public sealed class FrameTests
         using var y = LineY();
         using var engine = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
         engine.SetPlot(LinePlot(y));
-        EngineFrames.Draw(engine);
+        engine.RenderFrame();
         backend.Timer.TestHold = _ => true;
-        var skipped = SkipATick(engine);
+        var skipped = SkipATick(engine) is not null;
 
         if (seen == "GetData")
         {
@@ -799,10 +801,10 @@ public sealed class FrameTests
             backend.RemovedReason = () => DXGI.DXGI_ERROR_DEVICE_REMOVED;
         }
 
-        _ = Assert.Throws<GpuDeviceLostException>(engine.RenderFrame);
+        _ = Assert.Throws<GpuDeviceLostException>(() => engine.RenderFrame(Mark()));
         (backend.CheckResult, backend.RemovedReason, backend.Timer.TestHold) = (null, null, null);
         var count = backend.FramesInFlight;
-        engine.RenderFrame();
+        engine.RenderFrame(Mark());
 
         Assert.Equal((true, 0, false), (skipped, count, engine.LastFrameSkipped));
     }
@@ -819,8 +821,8 @@ public sealed class FrameTests
     ///   the same backend, made after that.
     ///
     /// Steps:
-    /// - Read the count. Draw B; read its skip flag and the count; ask for its summary and a hit test at the middle of
-    ///   its panel. Draw B again; read its skip flag.
+    /// - Read the count. Draw B with the mark of A's skipped tick; read its skip flag and the count; ask for its summary and
+    ///   a hit test at the middle of its panel. Draw B again with a new mark; read its skip flag.
     ///
     /// Expected:
     /// - A frame of A skipped, and the count is 2 or more before B draws. B's first frame draws (the flag false) and is
@@ -835,7 +837,7 @@ public sealed class FrameTests
         using var y = LineY();
         using var a = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
         a.SetPlot(LinePlot(y));
-        EngineFrames.Draw(a);
+        a.RenderFrame();
         backend.Timer.TestHold = _ => true;
         try
         {
@@ -843,14 +845,14 @@ public sealed class FrameTests
             using var b = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
             b.SetPlot(LinePlot(y));
             var before = backend.FramesInFlight;
-            b.RenderFrame();
+            b.RenderFrame(skippedA);
             var first = (b.LastFrameSkipped, backend.FramesInFlight - before);
             var summary = b.Describe();
             var (left, top, width, height) = b.PanelRectangle(new PanelId(0, 0));
             var found = b.HitTest(new Vector2(left + (width / 2f), top + (height / 2f)), 2, HitMode.X, new SeriesHit[4]);
-            b.RenderFrame();
+            b.RenderFrame(Mark());
 
-            Assert.True(skippedA, "No frame of A skipped with every event held.");
+            Assert.True(skippedA is not null, "No frame of A skipped with every event held.");
             Assert.True(before >= 2, $"The count was {before} before B drew.");
             Assert.Equal((false, 1), first);
             Assert.StartsWith("Plot: line layer.", summary, StringComparison.Ordinal);
@@ -873,7 +875,7 @@ public sealed class FrameTests
     ///   and the first engine draws, moving its view each time, until a frame skips (at most 10 frames).
     ///
     /// Steps:
-    /// - Count the bytes of 50 ticks of both engines, after one warm-up run.
+    /// - Count the bytes of 50 ticks of both engines, each tick of a new mark, after one warm-up run.
     ///
     /// Expected:
     /// - 0 bytes; every tick of both engines skipped.
@@ -888,19 +890,20 @@ public sealed class FrameTests
         using var b = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
         a.SetPlot(LinePlot(y));
         b.SetPlot(LinePlot(y));
-        EngineFrames.Draw(a);
-        EngineFrames.Draw(b);
+        a.RenderFrame();
+        b.RenderFrame();
         backend.Timer.TestHold = _ => true;
-        Assert.True(SkipATick(a), "No frame skipped with every event held.");
+        Assert.True(SkipATick(a) is not null, "No frame skipped with every event held.");
 
         var drawn = 0;
         PerformanceAssert.DoesNotAllocate(() =>
         {
             for (var tick = 0; tick < 50; tick++)
             {
-                a.RenderFrame();
+                var mark = Mark();
+                a.RenderFrame(mark);
                 drawn += a.LastFrameSkipped ? 0 : 1;
-                b.RenderFrame();
+                b.RenderFrame(mark);
                 drawn += b.LastFrameSkipped ? 0 : 1;
             }
         });
@@ -908,22 +911,93 @@ public sealed class FrameTests
         Assert.Equal(0, drawn);
     }
 
-    /// <summary>Draws the engine, moving its view between two each time, until a frame skips; at most 10 frames.</summary>
-    private static bool SkipATick(PlotEngine engine)
+    /// <summary>
+    /// An input script passes no mark, so its frames never skip on the D3D11 backend's real count, and it gives the pixels it
+    /// gives with no frame unfinished (design §8.4 "飛ばすもの", invariant 11, PR #705's review, question 2).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine of a line, 64 × 48, on a WARP backend, with a time the script moves, drawn once; then, in one run, the
+    ///   timer reads every event as not done, so that each closed frame stays counted; in the other, it does not.
+    ///
+    /// Steps:
+    /// - A script that turns the wheel 2 notches at the middle of the panel and waits 500 ms; read the count; read the
+    ///   pixels back.
+    ///
+    /// Expected:
+    /// - With the timer held, the count is 2 or more at the end, and no frame of the script skipped. The pixels are the
+    ///   same in both runs.
+    /// </remarks>
+    [Fact]
+    public void InputScript_CountTwoOrMore_DrawsEveryStepAndTheSamePixels()
+    {
+        var held = Play(hold: true);
+        var free = Play(hold: false);
+
+        Assert.True(held.Count >= 2, $"The count was {held.Count} with the timer held.");
+        Assert.False(held.Skipped, "A frame of the script skipped.");
+        Assert.Equal(free.Pixels, held.Pixels);
+    }
+
+    /// <summary>Runs <see cref="InputScript_CountTwoOrMore_DrawsEveryStepAndTheSamePixels"/>'s script once.</summary>
+    private static (byte[] Pixels, int Count, bool Skipped) Play(bool hold)
+    {
+        using var pool = new PlotWorkerPool(2);
+        using var backend = D3D11Backend.CreateForTest(useWarp: true, createDevice: null, new TextEngine(new FakeTextBackend()));
+        using var y = LineY();
+        var time = new ScriptTime();
+        using var engine = new PlotEngine(backend, 64, 48, 1, pool, time) { WaitsForIndexes = true };
+        engine.SetPlot(LinePlot(y));
+        engine.RenderFrame();
+        backend.Timer.TestHold = hold ? _ => true : null;
+        try
+        {
+            var (left, top, width, height) = engine.PanelRectangle(new PanelId(0, 0));
+            var script = new InputScript().Wheel(ScriptPoint.Pixel(left + (width / 2f), top + (height / 2f)), 2).Wait(TimeSpan.FromMilliseconds(500));
+            var skipped = false;
+            script.Run(
+                engine,
+                by =>
+                {
+                    skipped |= engine.LastFrameSkipped;
+                    time.Advance(by);
+                }
+            );
+            skipped |= engine.LastFrameSkipped;
+            var count = backend.FramesInFlight;
+            var pixels = new byte[64 * 48 * 4];
+            engine.ReadPixels(pixels);
+            return (pixels, count, skipped);
+        }
+        finally
+        {
+            backend.Timer.TestHold = null;
+        }
+    }
+
+    /// <summary>
+    /// Draws the engine with a new mark each time, moving its view between two, until a frame skips; at most 10 frames.
+    /// Returns the mark of the skipped tick, or null when none skipped.
+    /// </summary>
+    private static TimeSpan? SkipATick(PlotEngine engine)
     {
         var panel = new PanelId(0, 0);
         for (var i = 0; i < 10; i++)
         {
             engine.Views.SetView(panel, new PanelView2D(ViewRange.FromValues(i % 2, 99), ViewRange.FromValues(0, 99)));
-            engine.RenderFrame();
+            var mark = Mark();
+            engine.RenderFrame(mark);
             if (engine.LastFrameSkipped)
             {
-                return true;
+                return mark;
             }
         }
 
-        return false;
+        return null;
     }
+
+    /// <summary>Returns a new mark of a host's tick (design §8.4 "tick の始め方"): only a frame with a mark skips.</summary>
+    private static TimeSpan Mark() => TimeSpan.FromTicks(Interlocked.Increment(ref _marks));
 
     /// <summary>Returns a column of 100 values, y = x, for <see cref="LinePlot"/>.</summary>
     private static Column<float> LineY() => Column.Wrap(Enumerable.Range(0, 100).Select(i => (float)i).ToArray());
@@ -947,5 +1021,20 @@ public sealed class FrameTests
         var list = new RenderList();
         list.DrawPolyline([new Vector2(2, 2), new Vector2(60, 50)], new LineStyle(new Color(0, 0, 0, 255), 2));
         return list;
+    }
+
+    /// <summary>A time the script moves (design §8.3): it starts at 0 and moves only when told.</summary>
+    private sealed class ScriptTime : TimeProvider
+    {
+        private long _ticks;
+
+        /// <inheritdoc />
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        /// <summary>Moves the time forward.</summary>
+        public void Advance(TimeSpan by) => _ticks += by.Ticks;
+
+        /// <inheritdoc />
+        public override long GetTimestamp() => _ticks;
     }
 }
