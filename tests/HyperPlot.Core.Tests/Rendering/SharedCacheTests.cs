@@ -965,6 +965,60 @@ public sealed class SharedCacheTests : IDisposable
     }
 
     /// <summary>
+    /// The LRU order counts by the cache's frame, not by the stage (design §5.5.2 "1 つの LRU", §8.4 "段の見分け方と段の番号"):
+    /// pages last used in an earlier frame are let go of for another plan's, however many stages that frame had.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 7 pages. Engine A: a Points layer of 7 pages, drawn until it is not provisional and holds them all. In
+    ///   A's last tick, 30 stages of another plan's frame (as a render that waits makes), so that the stage's number runs
+    ///   30 past the frame's; that plan is then let go of. A drawn once more, in the next tick: it uses its 7 pages there. Engine B: a Points layer of
+    ///   2 other pages, whose frames wait for its index.
+    ///
+    /// Steps:
+    /// - Draw ticks of B alone, at most 5.
+    ///
+    /// Expected:
+    /// - Within the 5 ticks, every run of B's list draws from a page on the GPU, and A's pages were let go of for B's (the
+    ///   count of releases grew): A's pages were used in a frame before the current one, so they are the oldest, whatever
+    ///   stage they were used in.
+    /// </remarks>
+    [Fact]
+    public void Lru_PagesOfAnEarlierFrameWithManyStages_AreLetGoOf()
+    {
+        var table = Table(7, 2);
+        var backend = new NullBackend { Images = new ResidencyCache(7 * Page) };
+        var pages = backend.Images.Points;
+        using var a = Engine(backend, Spec(table, Points(table, 0)));
+        Until(() => Settled(a, backend) && pages.PagesInUse == 7, () => Draw(backend, a), "A did not settle");
+
+        // Stages of A's tick, as the rounds of a render that waits make: a plan that drew in the cache's frame begins again.
+        var rounds = backend.Images.Register();
+        for (var stage = 0; stage <= 30; stage++)
+        {
+            backend.Images.BeginFrame(rounds);
+        }
+
+        backend.Images.Unregister(rounds);
+
+        // A draws in the next tick, the stage's number 30 past the frame's: it uses its 7 pages in that frame.
+        Draw(backend, a);
+        Assert.True(backend.Images.Stage - backend.Images.Frame >= 30, "The stages did not run past the frames.");
+        Assert.Equal(7, pages.UsedThisFrame);
+        using var b = Engine(backend, Spec(table, Points(table, 1)));
+        b.WaitsForIndexes = true;
+        var releases = backend.Images.Releases;
+        bool Resident() => b.Plan?.List.ResidentRuns.Length > 0 && b.Plan.List.ResidentRuns.ToArray().All(run => run.Slot >= 0);
+        for (var tick = 0; tick < 5 && !Resident(); tick++)
+        {
+            Draw(backend, b);
+        }
+
+        Assert.True(Resident(), "B's pages did not come in 5 ticks: no page of A was let go of.");
+        Assert.True(backend.Images.Releases > releases);
+    }
+
+    /// <summary>
     /// A waiting headless Render's rounds are stages of the tick it joins (design §8.4 "tick の中の段"): no round, the later
     /// ones included, lets go of the pages another plan used in the tick, though the Render needs their room.
     /// </summary>
