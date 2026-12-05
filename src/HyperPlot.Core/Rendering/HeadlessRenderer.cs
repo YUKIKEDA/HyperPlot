@@ -158,8 +158,15 @@ public sealed class HeadlessRenderer : IDisposable
             _target.Clear(plot.Theme.Background);
             _backend.Draw(_target, list);
 
-            // A render that waits sends what the workers read, ten pages' worth of bytes at most a round, until the view's
-            // pages are on the GPU (design §5.5.2 "ヘッドレス"): the calling thread reads no copy.
+            // A render that waits sends what the workers read, ten pages' worth of bytes a round, until the view's pages
+            // are on the GPU (design §5.5.2 "ヘッドレス"): the calling thread reads no copy. After each round's draw, whose
+            // send freed the room of the reads it sent, it asks again for the reads the round found no room for ("断られた
+            // 読みの求め直し"); the engine's frames, which do not wait, do not.
+            if (Waits)
+            {
+                _backend.Images.Points.AskRefused();
+            }
+
             var (rounds, capped, cap) = (1, false, Waits ? RoundCap(plot) : 1);
             while (Waits && _backend.Images.Points.AwaitReads())
             {
@@ -183,6 +190,7 @@ public sealed class HeadlessRenderer : IDisposable
 
                 _target.Clear(plot.Theme.Background);
                 _backend.Draw(_target, list);
+                _backend.Images.Points.AskRefused();
             }
 
             (Rounds, Capped) = (rounds, capped);
@@ -385,8 +393,13 @@ public sealed class HeadlessRenderer : IDisposable
             using var frame = _backend.BeginFrame();
             DrawFigure(figure);
 
-            // As for a plot (design §5.5.2 "ヘッドレス"): the plots share the cache's reads, and the cap counts the Auto
-            // layers of all of them.
+            // As for a plot (design §5.5.2 "ヘッドレス"): the plots share the cache's reads, the asks again after each
+            // round's draw take the reads every plot found no room for, and the cap counts the Auto layers of all of them.
+            if (Waits)
+            {
+                _backend.Images.Points.AskRefused();
+            }
+
             var (rounds, capped, cap) = (1, false, Waits ? RoundCap(figure) : 1);
             while (Waits && _backend.Images.Points.AwaitReads())
             {
@@ -407,6 +420,7 @@ public sealed class HeadlessRenderer : IDisposable
                 }
 
                 DrawFigure(figure);
+                _backend.Images.Points.AskRefused();
             }
 
             (Rounds, Capped) = (rounds, capped);
