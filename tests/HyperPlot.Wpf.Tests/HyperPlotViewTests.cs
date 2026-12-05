@@ -897,20 +897,21 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
     /// <summary>
     /// The view's time scale is its backend's (design §5.5.2 "ほかの機械", §7.2, §8.4 "倍率"): one value for the views of a
     /// dispatcher, which share the backend; a value that is not finite or not above 0 throws as the backend's tick does; a
-    /// set asks the view that set it for a frame, and no other; a disposed view's set does nothing.
+    /// set from another thread throws, as the engine's did before row R3b4; a set asks the view that set it for a frame,
+    /// and no other; a disposed view's set does nothing.
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - Two views of their dispatcher's backend, not in a window, neither wanting a frame.
     ///
     /// Steps:
-    /// - Read the scale; set 2 on the first; set 0, −1, NaN, +∞, and −∞ in turn on the first; dispose the first and set 3
-    ///   on it; set the backend's scale back to 1.
+    /// - Read the scale; set 2 on the first; set 0, −1, NaN, +∞, and −∞ in turn on the first; set 4 on the first from a
+    ///   pool thread; dispose the first and set 3 on it; set the backend's scale back to 1.
     ///
     /// Expected:
     /// - 1 at first. 2 on both views and the backend's tick; the first view wants a frame, the second does not. Each refused
-    ///   value throws <see cref="ArgumentOutOfRangeException"/> and leaves 2. 3 on the disposed view throws nothing and
-    ///   leaves 2.
+    ///   value throws <see cref="ArgumentOutOfRangeException"/> and leaves 2. 4 from the pool thread throws
+    ///   <see cref="InvalidOperationException"/> and leaves 2. 3 on the disposed view throws nothing and leaves 2.
     /// </remarks>
     [Fact]
     public void GpuTimeScale_IsTheBackends() =>
@@ -932,6 +933,9 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
                     Assert.Equal(2, tick.GpuTimeScale);
                 }
 
+                var fromPool = Task.Run(() => Record.Exception(() => view.GpuTimeScale = 4)).GetAwaiter().GetResult();
+                _ = Assert.IsType<InvalidOperationException>(fromPool);
+                Assert.Equal(2, tick.GpuTimeScale);
                 view.Dispose();
                 view.GpuTimeScale = 3;
                 Assert.Equal(2, tick.GpuTimeScale);

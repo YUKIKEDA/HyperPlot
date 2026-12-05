@@ -120,9 +120,11 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
     /// "ほかの機械", §7.2, §8.4 "倍率"): the view's backend's <see cref="FrameTick.GpuTimeScale"/>, 1 by default, one value
     /// for every view of the backend, as those of one <c>Dispatcher</c> share. Another value asks this view for a frame,
     /// drawn with the new scale; the other views of the backend take it at their next frame. After <see cref="Dispose"/>,
-    /// a set does nothing and checks nothing, as a new size or spec does. Set it from the view's thread.
+    /// a set does nothing and checks nothing, as a new size or spec does. The backend's tick does not check the thread; the
+    /// view does, as it does for its other members.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The value is not finite or not above 0, on a view not disposed; the value stays.</exception>
+    /// <exception cref="InvalidOperationException">The value is set from another thread than the view's, on a view not disposed; the value stays.</exception>
     public double GpuTimeScale
     {
         get => _backend.Tick.GpuTimeScale;
@@ -687,7 +689,15 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
 
     private void SetGpuTimeScale(double value)
     {
-        if (_disposed || value == _backend.Tick.GpuTimeScale)
+        if (_disposed)
+        {
+            return;
+        }
+
+        // The backend's tick does not check the thread (design §8.4 "倍率"): a set from another thread would race the view's
+        // frames, so the view checks it, as the engine did before row R3b4.
+        VerifyAccess();
+        if (value == _backend.Tick.GpuTimeScale)
         {
             return;
         }
