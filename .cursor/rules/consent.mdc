@@ -32,6 +32,8 @@ A consequence written in a report is not a decision either. A report that says f
 
 An outward-facing action (creating a GitHub repository, publishing a package, posting outside this repository) needs an order that names it. The steps of the workflow in this repository are not such actions: creating the Issue for a row, pushing its branch, opening its PR, and recording results on the Issue are done without asking (`.cursor/rules/git.mdc`).
 
+A command that the permission check denies is the owner's answer for that action. Do not reach the same effect another way: not with the parts of a denied script run on their own, not with another command that does the same, and not through an agent. Say what was denied and what it left unchecked, and go on with what does not need it. An agent's denial is reported the same way. In Issue #702's work, an agent ran the functions of `run-r3c-hittest.ps1 -Pilot` on their own after the script itself was denied; its results were left out of the evidence, and the PR said that the path was not run.
+
 The owner's screen is the owner's. Before a run opens windows on it (a WPF sample, a startup measurement, a GPU test), say how many it opens and the time after which a stuck one is stopped. A window that hangs is not launched again to see whether it hangs again: find the cause first, without windows if possible. Do not report what the screen shows from a process list: say what was checked.
 
 A decision rests on the figures it was given. When a later change moves those figures (a cost, a frame budget, a memory bound, a binary size), report the new ones beside the old before the PR that carries the change is merged, and let the owner decide again.
