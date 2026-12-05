@@ -193,18 +193,20 @@ public sealed class AccessibilityTests(WpfThread wpf)
         public Window Window { get; }
 
         /// <summary>
-        /// Draws the frame the engine asked for now, as WPF's tick does, pumping while a copy is pending, and ticks on while
-        /// the engine skips its ticks (design §7.1 "tick を飛ばす": the backend the views share may have two unfinished
-        /// frames). The wait for a skipped tick is bounded in time, not in ticks, since how long WARP takes is the machine's:
-        /// it fails after 60 s, and so does a view that has drawn no frame when it ends. WPF's own tick may have drawn the
-        /// frame in the pump before, which leaves nothing to draw.
+        /// Draws the frame the engine asked for now, as WPF's tick does, pumping while a copy is pending, until a frame is
+        /// drawn, and then ticks on while the last tick was skipped (design §7.1 "tick を飛ばす": the backend the views share
+        /// may have two unfinished frames). A drawn frame does not end the wait alone: WPF's own tick in the same pump may ask
+        /// for the frame again and skip (Issue #732), and the next tick draws it. The wait for a skipped tick is bounded in
+        /// time, not in ticks, since how long WARP takes is the machine's: it fails after 60 s, and so does a view that has
+        /// drawn no frame when it ends. WPF's own tick may have drawn the frame in the pump before, which leaves nothing to
+        /// draw. One call may thus draw no frame, one, or more; the tests count the summaries told, not the frames.
         /// </summary>
         public void Draw()
         {
             var drawn = View.FramesDrawn;
             var clock = Stopwatch.StartNew();
             var raced = false;
-            for (var i = 0; View.FramesDrawn == drawn && (i < 100 || View.Engine.LastFrameSkipped); i++)
+            for (var i = 0; View.Engine.LastFrameSkipped || (View.FramesDrawn == drawn && i < 100); i++)
             {
                 Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), "The engine skipped the view's ticks for 60 s.");
                 View.Render();
