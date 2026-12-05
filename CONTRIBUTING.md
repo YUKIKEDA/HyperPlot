@@ -7,7 +7,7 @@ HyperPlot is in its design phase. The requirements are `docs/requirements.ja.md`
 1. If the design still branches, it is settled first (a Grill, then a `design` Issue that updates `docs/design.ja.md`).
 2. Every change starts from an Issue opened with a template in `.github/ISSUE_TEMPLATE/`. Blank issues are disabled.
 3. Branch from `main` as `type/<issue-number>-<slug>`.
-4. Run `./build.ps1` before opening a pull request. It checks formatting (CSharpier), builds with warnings as errors, and runs every test project.
+4. Before opening a pull request, check the format (`dotnet csharpier check .`), build with warnings as errors, and run the tests of what you changed. CI runs `./build.ps1` on Windows and Linux for each pull request: it checks formatting, builds Release and Debug, and runs every test project. You may run `./build.ps1` yourself too.
 5. Open the pull request with the template. Put `Closes #N` alone on a line under `## Related`.
 6. A maintainer reviews and squash-merges.
 
