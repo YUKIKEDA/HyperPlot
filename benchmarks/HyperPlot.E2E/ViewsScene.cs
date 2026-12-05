@@ -70,23 +70,9 @@ internal static class ViewsScene
         var backend = new PointsScene.CountingBackend(device);
         var pool = new PlotWorkerPool(Math.Max(1, Environment.ProcessorCount - 1));
         var engines = new List<PlotEngine>();
-        var (measuredFrom, offset, latest) = (long.MaxValue, 0L, -1L);
-        double[]? gpu = null;
         try
         {
             _ = DensityScene.Warm(device);
-
-            // The timer's hook (a test hook of the backend) sees every time read, in order. The hardware's timer numbers
-            // every outermost frame, the warm-up's too; the offset to the counting backend's count is found after settling.
-            device.Timer.TestTimed = time =>
-            {
-                latest = Math.Max(latest, time.Frame);
-                var at = time.Frame - offset - measuredFrom;
-                if (gpu is not null && at >= 0 && at < gpu.Length)
-                {
-                    gpu[at] = time.Duration.TotalMilliseconds;
-                }
-            };
             if (figure)
             {
                 engines.Add(new PlotEngine(backend, 1920, 1080, 1, pool));
@@ -140,25 +126,21 @@ internal static class ViewsScene
                 )
             );
 
-            // The offset of the timer's numbers: after the GPU has finished every frame (a read of the pixels waits for it), a
-            // frame's close reads the times of every frame before it and not its own, whose end was just asked for; two such
-            // frames, and the latest time read is the first one's.
-            var pixels = new byte[1920 * 1080 * 4];
-            engines[0].ReadPixels(pixels);
-            var calibration = backend.Frames;
-            engines[0].RenderFrame();
-            engines[0].ReadPixels(pixels);
-            engines[0].RenderFrame();
-            offset = latest - calibration;
-            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"timer offset {offset} (latest {latest}, counted {calibration})"));
-
-            // Each engine frame's number among the frames the counting backend began, and its GPU time once read.
+            // Issue #641: each engine frame's GPU time on the frame it timed, by the number of the outermost frame it begins
+            // (every time read, through the timer's hook), as the density scene does (Issue #697). A frame the timer does not
+            // time stays without a time, and its tick does not count.
             var frameOf = new long[total, engineCount];
-            var baseFrame = backend.Frames;
-            var slots = ((total + Flush) * engineCount) + 8;
-            gpu = new double[slots];
+            var first = device.FramesBegun;
+            var gpu = new double[((total + Flush) * engineCount) + 8];
             Array.Fill(gpu, double.NaN);
-            measuredFrom = baseFrame;
+            device.Timer.TestTimed = time =>
+            {
+                var at = time.Frame - first;
+                if (at >= 0 && at < gpu.Length)
+                {
+                    gpu[at] = time.Duration.TotalMilliseconds;
+                }
+            };
             var (tickCpu, bytes) = (new double[total], new long[total]);
             var (decide, density) = (new double[total, engineCount], new bool[total, 2]);
 
@@ -173,7 +155,7 @@ internal static class ViewsScene
                 var allocated = GC.GetAllocatedBytesForCurrentThread();
                 for (var k = 0; k < engineCount; k++)
                 {
-                    frameOf[f, k] = backend.Frames - baseFrame;
+                    frameOf[f, k] = device.FramesBegun - first;
                     engines[k].Views.SetView(Panel, views[f]);
                     if (figure)
                     {
@@ -215,6 +197,8 @@ internal static class ViewsScene
 
                 Thread.Sleep(Period);
             }
+
+            device.Timer.TestTimed = null;
 
             // A tick counts when all its frames were timed: the sum of its frames' times.
             var (sum, each) = (new List<double>(), new List<double>[engineCount]);

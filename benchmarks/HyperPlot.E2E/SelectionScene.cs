@@ -68,7 +68,7 @@ internal static class SelectionScene
             var run = new Runner(engine, backend);
             var shown = Stopwatch.StartNew();
             engine.SetPlot(plot);
-            run.Render();
+            engine.RenderFrame();
             while (engine.IsProvisional)
             {
                 if (shown.Elapsed > Deadline)
@@ -78,7 +78,7 @@ internal static class SelectionScene
                 }
 
                 Thread.Sleep(1);
-                run.Render();
+                engine.RenderFrame();
             }
 
             var guide = HoverScene.Panel(engine);
@@ -88,11 +88,6 @@ internal static class SelectionScene
                     $"selection points={count} draw={draw} frames={frames} rounds={rounds} viewport=1920x1080 panel={guide.Width}x{guide.Height} ({(long)guide.Width * guide.Height} pixels) first display {shown.Elapsed.TotalSeconds:F2} s"
                 )
             );
-            if (!run.Calibrate())
-            {
-                Console.Error.WriteLine("The GPU's frame numbers did not match the frames drawn three times in a row.");
-                return 1;
-            }
 
             // Made before the frames, so that a frame's allocations are the engine's own. Each holds every point.
             Selection2D[] rectangles =
@@ -175,43 +170,11 @@ internal static class SelectionScene
         return Selection2D.Lasso(Panel, ViewRange.FromValues(50 - radius, 50 + radius), ViewRange.FromValues(50 - radius, 50 + radius), polygon);
     }
 
-    /// <summary>Draws the frames, counts them, and gives each GPU time to the frame it timed.</summary>
+    /// <summary>Draws the frames and gives each GPU time to the frame it timed.</summary>
     private sealed class Runner(PlotEngine engine, D3D11Backend backend)
     {
-        // The frames drawn through Render, and the GPU's number of a frame less its number here.
-        private long _rendered;
-        private long _offset;
-
-        public void Render()
-        {
-            engine.RenderFrame();
-            _rendered++;
-        }
-
-        /// <summary>
-        /// Finds the GPU's number of the frames drawn here: a frame, a wait long enough for the GPU to end it, and a second
-        /// frame, whose end reads the first one's time. Returns whether three such pairs agree.
-        /// </summary>
-        public bool Calibrate()
-        {
-            var offsets = new long[3];
-            for (var k = 0; k < offsets.Length; k++)
-            {
-                Render();
-                var number = _rendered - 1;
-                Thread.Sleep(100);
-                Render();
-                if (backend.LastFrameTime is not { } time)
-                {
-                    return false;
-                }
-
-                offsets[k] = time.Frame - number;
-            }
-
-            _offset = offsets[0];
-            return offsets[1] == offsets[0] && offsets[2] == offsets[0];
-        }
+        // The frames with no input after a sequence, whose closes read the times of its last frames.
+        private const int Flush = 4;
 
         /// <summary>
         /// Runs a sequence: the input of each frame and the frame, a period apart; prints the times of the frames after the
@@ -222,21 +185,34 @@ internal static class SelectionScene
         {
             var total = warm + frames;
             var cpu = new double[total];
-            var gpu = new double[total];
-            Array.Fill(gpu, double.NaN);
             var allocated = new long[total];
-            var first = _rendered;
+
+            // Issue #641: each GPU time on the frame it timed, by the number of the outermost frame each frame begins (every
+            // time read, through the timer's hook), as the density scene does (Issue #697). A frame the timer does not time
+            // (its sets all in flight, a disjoint set) stays without a time.
+            var numbers = new long[total];
+            var first = backend.FramesBegun;
+            var timedAt = new double[total + Flush + 16];
+            Array.Fill(timedAt, double.NaN);
+            backend.Timer.TestTimed = time =>
+            {
+                var at = time.Frame - first;
+                if (at >= 0 && at < timedAt.Length)
+                {
+                    timedAt[at] = time.Duration.TotalMilliseconds;
+                }
+            };
             var from = DateTime.Now;
             var mark = MachineLoad.Now();
             for (var f = 0; f < total; f++)
             {
+                numbers[f] = backend.FramesBegun - first;
                 var bytes = GC.GetAllocatedBytesForCurrentThread();
                 var start = Stopwatch.GetTimestamp();
                 input(f);
-                Render();
+                engine.RenderFrame();
                 cpu[f] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 allocated[f] = GC.GetAllocatedBytesForCurrentThread() - bytes;
-                Take(gpu, first);
                 Pace(start);
             }
 
@@ -246,14 +222,15 @@ internal static class SelectionScene
             var (rects, images, runs, regions) = (list.Rects.Length, list.Images.Length, list.ResidentRuns.Length, list.Highlights.Length);
 
             // The last frames' times come a few frames later: frames with no input, not measured.
-            for (var k = 0; k < 4; k++)
+            for (var k = 0; k < Flush; k++)
             {
                 var start = Stopwatch.GetTimestamp();
-                Render();
-                Take(gpu, first);
+                engine.RenderFrame();
                 Pace(start);
             }
 
+            backend.Timer.TestTimed = null;
+            var gpu = Array.ConvertAll(numbers, n => timedAt[n]);
             var kept = cpu[warm..];
             var timed = Enumerable.Range(warm, frames).Where(f => !double.IsNaN(gpu[f])).ToArray();
             var gpuKept = timed.Select(f => gpu[f]).ToArray();
@@ -266,19 +243,6 @@ internal static class SelectionScene
             );
 
             static double P(double[] values, double share) => PointsScene.Percentile(values, share);
-        }
-
-        // One time at most is read a frame; it goes to the frame it timed when that frame is of this sequence.
-        private void Take(double[] gpu, long first)
-        {
-            if (backend.LastFrameTime is { } time)
-            {
-                var frame = time.Frame - _offset - first;
-                if (frame >= 0 && frame < gpu.Length)
-                {
-                    gpu[frame] = time.Duration.TotalMilliseconds;
-                }
-            }
         }
 
         private static void Pace(long start)
