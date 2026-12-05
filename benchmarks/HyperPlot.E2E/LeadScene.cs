@@ -23,7 +23,7 @@ namespace HyperPlot.E2E;
 /// <see cref="IGpuBackend.FramesInFlight"/>, runs the same scene: a copy of this file in a worktree of that build changes
 /// <see cref="Skipped"/> to false and drops the marks the frames pass, and nothing else.
 /// </remarks>
-internal static class LeadScene
+internal static partial class LeadScene
 {
     private const int Warmup = 120;
     private const int Capacity = 1 << 16;
@@ -60,6 +60,7 @@ internal static class LeadScene
                 .Build();
         }
 
+        SpikeTimerState();
         _ = PointsScene.TimeBeginPeriod(1);
         using var backend = D3D11Backend.Create();
         var pool = new PlotWorkerPool(Math.Max(1, Environment.ProcessorCount - 1));
@@ -124,6 +125,7 @@ internal static class LeadScene
             var drewFrame = new long[total, engineCount];
             var setAt = new long[total, engineCount];
             var (tickCpu, bytes) = (new double[total], new long[total]);
+            var tickAt = new long[total];
             var skippedCall = new List<double>(measured * engineCount);
             var skipped = new int[engineCount];
             var firstFrame = long.MaxValue;
@@ -138,6 +140,7 @@ internal static class LeadScene
                 }
 
                 var start = Stopwatch.GetTimestamp();
+                tickAt[f] = start;
                 var allocated = GC.GetAllocatedBytesForCurrentThread();
                 var tick = TimeSpan.FromTicks(++marks);
                 for (var k = 0; k < engineCount; k++)
@@ -277,6 +280,13 @@ internal static class LeadScene
                     $"lead {args[0]} {string.Join(' ', kinds)}: ran {Clock(from)} to {Clock(to)} tick_period_ms={seconds * 1000 / total:F2} other_cores={others:F2} own_cores={ownCores:F2} settled_s={shown.Elapsed.TotalSeconds:F1}"
                 )
             );
+            var intervals = Enumerable.Range(1, total - 1).Select(f => Stopwatch.GetElapsedTime(tickAt[f - 1], tickAt[f]).TotalMilliseconds).Order().ToArray();
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"spike702 tick_interval_ms p50={intervals[intervals.Length / 2]:F2} p95={intervals[intervals.Length * 95 / 100]:F2} max={intervals[^1]:F2} over17.5={intervals.Count(i => i > 17.5)}/{intervals.Length}"
+                )
+            );
             Console.WriteLine($"latency_ms: {Stats(latency)} (views without a time: {missing})");
             for (var k = 0; k < engineCount; k++)
             {
@@ -371,4 +381,29 @@ internal static class LeadScene
 
     private static string Clock(DateTime time) =>
         string.Create(CultureInfo.InvariantCulture, $"{time.Hour:D2}:{time.Minute:D2}:{time.Second:D2}.{time.Millisecond:D3}");
+
+    // Spike of Issue #702: HYPERPLOT_SPIKE702_TIMER=ignore asks Windows to ignore this process's timer request, as its
+    // power throttling may decide on its own; =honor asks it never to ignore the request.
+    private static void SpikeTimerState()
+    {
+        var mode = Environment.GetEnvironmentVariable("HYPERPLOT_SPIKE702_TIMER");
+        if (mode is not ("ignore" or "honor"))
+        {
+            return;
+        }
+
+        var state = new SpikeThrottling { Version = 1, ControlMask = 4, StateMask = mode == "ignore" ? 4u : 0u };
+        Console.WriteLine($"spike702 timer={mode} set={SpikeSetProcessInformation(-1, 4, ref state, 12)}");
+    }
+
+    [System.Runtime.InteropServices.LibraryImport("kernel32.dll", EntryPoint = "SetProcessInformation")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static partial bool SpikeSetProcessInformation(nint process, int infoClass, ref SpikeThrottling info, uint size);
+
+    private struct SpikeThrottling
+    {
+        public uint Version;
+        public uint ControlMask;
+        public uint StateMask;
+    }
 }
