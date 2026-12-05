@@ -76,24 +76,20 @@ internal static class PointFiles
             {
                 var count = (int)Math.Min(BlocksPerBatch, blocks - first);
                 var batchStart = first;
-                Parallel.For(
-                    0,
-                    count,
-                    b =>
+                Parallel.For(0, count, b =>
+                {
+                    var block = batchStart + b;
+                    var x = new Span<float>(xs + ((long)b * BlockPoints), BlockPoints);
+                    var y = new Span<float>(ys + ((long)b * BlockPoints), BlockPoints);
+                    if (lineCount > 0)
                     {
-                        var block = batchStart + b;
-                        var x = new Span<float>(xs + ((long)b * BlockPoints), BlockPoints);
-                        var y = new Span<float>(ys + ((long)b * BlockPoints), BlockPoints);
-                        if (lineCount > 0)
-                        {
-                            FillLines(block, seed, lineCount, x, y);
-                        }
-                        else
-                        {
-                            Fill(block, seed, clusters, x, y);
-                        }
+                        FillLines(block, seed, lineCount, x, y);
                     }
-                );
+                    else
+                    {
+                        Fill(block, seed, clusters, x, y);
+                    }
+                });
 
                 // An unbuffered write is a whole number of sectors; the last one is padded and cut off below.
                 var offset = first * BlockPoints * sizeof(float);

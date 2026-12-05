@@ -89,36 +89,33 @@ internal static class StatWork
         var chunks = endChunk - firstChunk;
         var lows = new double[Math.Max(chunks, 1)];
         var highs = new double[Math.Max(chunks, 1)];
-        pool.RunChunks(
-                chunks,
-                at =>
+        pool.RunChunks(chunks, at =>
+            {
+                var chunk = firstChunk + at;
+                var (lo, hi) = PartOf(x, chunk, rows);
+                var length = hi - lo;
+                var buffer = ArrayPool<double>.Shared.Rent(length);
+                try
                 {
-                    var chunk = firstChunk + at;
-                    var (lo, hi) = PartOf(x, chunk, rows);
-                    var length = hi - lo;
-                    var buffer = ArrayPool<double>.Shared.Rent(length);
-                    try
+                    var values = buffer.AsSpan(0, length);
+                    x.ReadChunk(chunk, lo, values, origin);
+                    transform?.Forward(values, values);
+                    var (low, high) = (double.PositiveInfinity, double.NegativeInfinity);
+                    foreach (var v in values)
                     {
-                        var values = buffer.AsSpan(0, length);
-                        x.ReadChunk(chunk, lo, values, origin);
-                        transform?.Forward(values, values);
-                        var (low, high) = (double.PositiveInfinity, double.NegativeInfinity);
-                        foreach (var v in values)
+                        if (double.IsFinite(v))
                         {
-                            if (double.IsFinite(v))
-                            {
-                                (low, high) = (Math.Min(low, v), Math.Max(high, v));
-                            }
+                            (low, high) = (Math.Min(low, v), Math.Max(high, v));
                         }
+                    }
 
-                        (lows[at], highs[at]) = (low, high);
-                    }
-                    finally
-                    {
-                        ArrayPool<double>.Shared.Return(buffer);
-                    }
+                    (lows[at], highs[at]) = (low, high);
                 }
-            )
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(buffer);
+                }
+            })
             .GetAwaiter()
             .GetResult();
         return chunks == 0 ? (double.PositiveInfinity, double.NegativeInfinity) : (lows.Min(), highs.Max());
@@ -143,37 +140,32 @@ internal static class StatWork
         var bins = edges.Length - 1;
         var nk = groups?.CategoryCount ?? 1;
         var (start, stop, step) = (edges[0], edges[^1], (edges[^1] - edges[0]) / bins);
-        return CountInGroups(
-            ChunksOf(x, rows),
-            nk * bins,
-            pool,
-            (chunk, mine) =>
+        return CountInGroups(ChunksOf(x, rows), nk * bins, pool, (chunk, mine) =>
+        {
+            var (lo, hi) = PartOf(x, chunk, rows);
+            var length = hi - lo;
+            var buffer = ArrayPool<double>.Shared.Rent(length);
+            try
             {
-                var (lo, hi) = PartOf(x, chunk, rows);
-                var length = hi - lo;
-                var buffer = ArrayPool<double>.Shared.Rent(length);
-                try
+                var values = buffer.AsSpan(0, length);
+                x.ReadChunk(chunk, lo, values, origin);
+                transform?.Forward(values, values);
+                var codes = groups is null ? default : groups.GetCodes(chunk)[lo..hi];
+                for (var i = 0; i < values.Length; i++)
                 {
-                    var values = buffer.AsSpan(0, length);
-                    x.ReadChunk(chunk, lo, values, origin);
-                    transform?.Forward(values, values);
-                    var codes = groups is null ? default : groups.GetCodes(chunk)[lo..hi];
-                    for (var i = 0; i < values.Length; i++)
+                    var g = codes.IsEmpty ? 0 : codes[i];
+                    var b = g < 0 ? -1 : BinOf(values[i], edges, start, stop, step, uniform);
+                    if (b >= 0)
                     {
-                        var g = codes.IsEmpty ? 0 : codes[i];
-                        var b = g < 0 ? -1 : BinOf(values[i], edges, start, stop, step, uniform);
-                        if (b >= 0)
-                        {
-                            mine[(g * bins) + b]++;
-                        }
+                        mine[(g * bins) + b]++;
                     }
                 }
-                finally
-                {
-                    ArrayPool<double>.Shared.Return(buffer);
-                }
             }
-        );
+            finally
+            {
+                ArrayPool<double>.Shared.Return(buffer);
+            }
+        });
     }
 
     /// <summary>
@@ -211,41 +203,36 @@ internal static class StatWork
         var (bx, by) = (ofX.Edges.Length - 1, ofY.Edges.Length - 1);
         var (sx, tx, stepX) = (ofX.Edges[0], ofX.Edges[^1], (ofX.Edges[^1] - ofX.Edges[0]) / bx);
         var (sy, ty, stepY) = (ofY.Edges[0], ofY.Edges[^1], (ofY.Edges[^1] - ofY.Edges[0]) / by);
-        return CountInGroups(
-            ChunksOf(x, rows),
-            bx * by,
-            pool,
-            (chunk, mine) =>
+        return CountInGroups(ChunksOf(x, rows), bx * by, pool, (chunk, mine) =>
+        {
+            var (lo, hi) = PartOf(x, chunk, rows);
+            var length = hi - lo;
+            var xs = ArrayPool<double>.Shared.Rent(length);
+            var ys = ArrayPool<double>.Shared.Rent(length);
+            try
             {
-                var (lo, hi) = PartOf(x, chunk, rows);
-                var length = hi - lo;
-                var xs = ArrayPool<double>.Shared.Rent(length);
-                var ys = ArrayPool<double>.Shared.Rent(length);
-                try
+                var a = xs.AsSpan(0, length);
+                var b = ys.AsSpan(0, length);
+                x.ReadChunk(chunk, lo, a, ofX.Origin);
+                y.ReadChunk(chunk, lo, b, ofY.Origin);
+                ofX.Transform?.Forward(a, a);
+                ofY.Transform?.Forward(b, b);
+                for (var i = 0; i < length; i++)
                 {
-                    var a = xs.AsSpan(0, length);
-                    var b = ys.AsSpan(0, length);
-                    x.ReadChunk(chunk, lo, a, ofX.Origin);
-                    y.ReadChunk(chunk, lo, b, ofY.Origin);
-                    ofX.Transform?.Forward(a, a);
-                    ofY.Transform?.Forward(b, b);
-                    for (var i = 0; i < length; i++)
+                    var column = BinOf(a[i], ofX.Edges, sx, tx, stepX, ofX.Uniform);
+                    var row = column < 0 ? -1 : BinOf(b[i], ofY.Edges, sy, ty, stepY, ofY.Uniform);
+                    if (row >= 0)
                     {
-                        var column = BinOf(a[i], ofX.Edges, sx, tx, stepX, ofX.Uniform);
-                        var row = column < 0 ? -1 : BinOf(b[i], ofY.Edges, sy, ty, stepY, ofY.Uniform);
-                        if (row >= 0)
-                        {
-                            mine[(row * bx) + column]++;
-                        }
+                        mine[(row * bx) + column]++;
                     }
                 }
-                finally
-                {
-                    ArrayPool<double>.Shared.Return(xs);
-                    ArrayPool<double>.Shared.Return(ys);
-                }
             }
-        );
+            finally
+            {
+                ArrayPool<double>.Shared.Return(xs);
+                ArrayPool<double>.Shared.Return(ys);
+            }
+        });
     }
 
     /// <summary>
@@ -261,39 +248,36 @@ internal static class StatWork
         var chunks = endChunk - firstChunk;
         var partials = (int)Math.Min(Math.Clamp(PartialBytes / Math.Max(96L * nk, 1), 1, MaxPartials), Math.Max(chunks, 1));
         var parts = new Spread[partials];
-        pool.RunChunks(
-                partials,
-                part =>
+        pool.RunChunks(partials, part =>
+            {
+                var mine = parts[part] = new Spread(nk);
+                var chunkSpread = new Spread(nk);
+                var raw = ArrayPool<double>.Shared.Rent(Column.ChunkLength);
+                var mapped = ArrayPool<double>.Shared.Rent(Column.ChunkLength);
+                try
                 {
-                    var mine = parts[part] = new Spread(nk);
-                    var chunkSpread = new Spread(nk);
-                    var raw = ArrayPool<double>.Shared.Rent(Column.ChunkLength);
-                    var mapped = ArrayPool<double>.Shared.Rent(Column.ChunkLength);
-                    try
+                    var (first, end) = ((int)((long)part * chunks / partials), (int)((long)(part + 1) * chunks / partials));
+                    for (var chunk = firstChunk + first; chunk < firstChunk + end; chunk++)
                     {
-                        var (first, end) = ((int)((long)part * chunks / partials), (int)((long)(part + 1) * chunks / partials));
-                        for (var chunk = firstChunk + first; chunk < firstChunk + end; chunk++)
-                        {
-                            var (lo, hi) = PartOf(x, chunk, rows);
-                            var length = hi - lo;
-                            var rawValues = raw.AsSpan(0, length);
-                            var values = mapped.AsSpan(0, length);
-                            x.ReadChunk(chunk, lo, rawValues, origin);
-                            rawValues.CopyTo(values);
-                            transform?.Forward(values, values);
-                            var codes = groups is null ? default : groups.GetCodes(chunk)[lo..hi];
-                            chunkSpread.Clear();
-                            chunkSpread.AddChunk(values, rawValues, codes, ((long)chunk << Column.ChunkShift) + lo);
-                            mine.Merge(chunkSpread);
-                        }
-                    }
-                    finally
-                    {
-                        ArrayPool<double>.Shared.Return(raw);
-                        ArrayPool<double>.Shared.Return(mapped);
+                        var (lo, hi) = PartOf(x, chunk, rows);
+                        var length = hi - lo;
+                        var rawValues = raw.AsSpan(0, length);
+                        var values = mapped.AsSpan(0, length);
+                        x.ReadChunk(chunk, lo, rawValues, origin);
+                        rawValues.CopyTo(values);
+                        transform?.Forward(values, values);
+                        var codes = groups is null ? default : groups.GetCodes(chunk)[lo..hi];
+                        chunkSpread.Clear();
+                        chunkSpread.AddChunk(values, rawValues, codes, ((long)chunk << Column.ChunkShift) + lo);
+                        mine.Merge(chunkSpread);
                     }
                 }
-            )
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(raw);
+                    ArrayPool<double>.Shared.Return(mapped);
+                }
+            })
             .GetAwaiter()
             .GetResult();
         var total = parts[0];
@@ -324,53 +308,48 @@ internal static class StatWork
     )
     {
         var nk = lo.Length;
-        return SumInGroups(
-            ChunksOf(x, rows),
-            nk * m,
-            pool,
-            (chunk, mine) =>
+        return SumInGroups(ChunksOf(x, rows), nk * m, pool, (chunk, mine) =>
+        {
+            var (from, to) = PartOf(x, chunk, rows);
+            var length = to - from;
+            var buffer = ArrayPool<double>.Shared.Rent(length);
+            try
             {
-                var (from, to) = PartOf(x, chunk, rows);
-                var length = to - from;
-                var buffer = ArrayPool<double>.Shared.Rent(length);
-                try
+                var values = buffer.AsSpan(0, length);
+                x.ReadChunk(chunk, from, values, origin);
+                transform?.Forward(values, values);
+                var codes = groups is null ? default : groups.GetCodes(chunk)[from..to];
+                for (var i = 0; i < values.Length; i++)
                 {
-                    var values = buffer.AsSpan(0, length);
-                    x.ReadChunk(chunk, from, values, origin);
-                    transform?.Forward(values, values);
-                    var codes = groups is null ? default : groups.GetCodes(chunk)[from..to];
-                    for (var i = 0; i < values.Length; i++)
+                    var (v, g) = (values[i], codes.IsEmpty ? 0 : codes[i]);
+                    if (g < 0 || !double.IsFinite(v) || double.IsNaN(delta[g]))
                     {
-                        var (v, g) = (values[i], codes.IsEmpty ? 0 : codes[i]);
-                        if (g < 0 || !double.IsFinite(v) || double.IsNaN(delta[g]))
-                        {
-                            continue;
-                        }
+                        continue;
+                    }
 
-                        // The values lie in [from, to] and lo is below from, so the position is at least 0 (R's left end does
-                        // not occur). It reaches the last point when the range is so much wider than the bandwidth that up
-                        // rounds to to: that point keeps 1 − f, as R's right end does.
-                        var position = (v - lo[g]) / delta[g];
-                        var at = (int)Math.Floor(position);
-                        var f = position - at;
-                        var row = g * m;
-                        if (at <= m - 2)
-                        {
-                            mine[row + at] += 1 - f;
-                            mine[row + at + 1] += f;
-                        }
-                        else
-                        {
-                            mine[row + m - 1] += 1 - f;
-                        }
+                    // The values lie in [from, to] and lo is below from, so the position is at least 0 (R's left end does
+                    // not occur). It reaches the last point when the range is so much wider than the bandwidth that up
+                    // rounds to to: that point keeps 1 − f, as R's right end does.
+                    var position = (v - lo[g]) / delta[g];
+                    var at = (int)Math.Floor(position);
+                    var f = position - at;
+                    var row = g * m;
+                    if (at <= m - 2)
+                    {
+                        mine[row + at] += 1 - f;
+                        mine[row + at + 1] += f;
+                    }
+                    else
+                    {
+                        mine[row + m - 1] += 1 - f;
                     }
                 }
-                finally
-                {
-                    ArrayPool<double>.Shared.Return(buffer);
-                }
             }
-        );
+            finally
+            {
+                ArrayPool<double>.Shared.Return(buffer);
+            }
+        });
     }
 
     /// <summary>
@@ -420,72 +399,62 @@ internal static class StatWork
     {
         var intervals = edges.Length - 1;
         var nk = groups?.CategoryCount ?? 1;
-        return SumInGroups(
-            ChunksOf(x, rows),
-            nk * intervals * 2,
-            pool,
-            (chunk, mine) =>
+        return SumInGroups(ChunksOf(x, rows), nk * intervals * 2, pool, (chunk, mine) =>
+        {
+            var (lo, hi) = PartOf(x, chunk, rows);
+            var length = hi - lo;
+            var xs = ArrayPool<double>.Shared.Rent(length);
+            var ys = ArrayPool<double>.Shared.Rent(length);
+            try
             {
-                var (lo, hi) = PartOf(x, chunk, rows);
-                var length = hi - lo;
-                var xs = ArrayPool<double>.Shared.Rent(length);
-                var ys = ArrayPool<double>.Shared.Rent(length);
-                try
+                var a = xs.AsSpan(0, length);
+                var b = ys.AsSpan(0, length);
+                x.ReadChunk(chunk, lo, a, origin);
+                transform?.Forward(a, a);
+                y.ReadChunk(chunk, lo, b, 0);
+                var codes = groups is null ? default : groups.GetCodes(chunk)[lo..hi];
+                for (var i = 0; i < length; i++)
                 {
-                    var a = xs.AsSpan(0, length);
-                    var b = ys.AsSpan(0, length);
-                    x.ReadChunk(chunk, lo, a, origin);
-                    transform?.Forward(a, a);
-                    y.ReadChunk(chunk, lo, b, 0);
-                    var codes = groups is null ? default : groups.GetCodes(chunk)[lo..hi];
-                    for (var i = 0; i < length; i++)
+                    var (v, g) = (a[i], codes.IsEmpty ? 0 : codes[i]);
+
+                    // The windows' first edge lies below the range, so x is at or above it. x reaches the last edge when
+                    // the range is so much wider than the window that to + w / 2 rounds to to: it lies in no window.
+                    if (g < 0 || !double.IsFinite(v) || double.IsNaN(b[i]) || v >= edges[^1])
                     {
-                        var (v, g) = (a[i], codes.IsEmpty ? 0 : codes[i]);
-
-                        // The windows' first edge lies below the range, so x is at or above it. x reaches the last edge when
-                        // the range is so much wider than the window that to + w / 2 rounds to to: it lies in no window.
-                        if (g < 0 || !double.IsFinite(v) || double.IsNaN(b[i]) || v >= edges[^1])
-                        {
-                            continue;
-                        }
-
-                        var at = ((g * intervals) + Upper(edges, v) - 1) * 2;
-                        mine[at] += b[i];
-                        mine[at + 1]++;
+                        continue;
                     }
-                }
-                finally
-                {
-                    ArrayPool<double>.Shared.Return(xs);
-                    ArrayPool<double>.Shared.Return(ys);
+
+                    var at = ((g * intervals) + Upper(edges, v) - 1) * 2;
+                    mine[at] += b[i];
+                    mine[at + 1]++;
                 }
             }
-        );
+            finally
+            {
+                ArrayPool<double>.Shared.Return(xs);
+                ArrayPool<double>.Shared.Return(ys);
+            }
+        });
     }
 
     /// <summary>Counts the rows of each cell (x category, group): at group · nx + category; rows of no category or group are not counted.</summary>
     public static long[] Count(CategoricalColumn x, CategoricalColumn? groups, PlotWorkerPool pool, RowRange rows)
     {
         var nx = x.CategoryCount;
-        return CountInGroups(
-            ChunksOf(x, rows),
-            (groups?.CategoryCount ?? 1) * nx,
-            pool,
-            (chunk, mine) =>
+        return CountInGroups(ChunksOf(x, rows), (groups?.CategoryCount ?? 1) * nx, pool, (chunk, mine) =>
+        {
+            var (lo, hi) = PartOf(x, chunk, rows);
+            var codes = x.GetCodes(chunk)[lo..hi];
+            var groupCodes = groups is null ? default : groups.GetCodes(chunk)[lo..hi];
+            for (var i = 0; i < codes.Length; i++)
             {
-                var (lo, hi) = PartOf(x, chunk, rows);
-                var codes = x.GetCodes(chunk)[lo..hi];
-                var groupCodes = groups is null ? default : groups.GetCodes(chunk)[lo..hi];
-                for (var i = 0; i < codes.Length; i++)
+                var g = groupCodes.IsEmpty ? 0 : groupCodes[i];
+                if (codes[i] >= 0 && g >= 0)
                 {
-                    var g = groupCodes.IsEmpty ? 0 : groupCodes[i];
-                    if (codes[i] >= 0 && g >= 0)
-                    {
-                        mine[(g * nx) + codes[i]]++;
-                    }
+                    mine[(g * nx) + codes[i]]++;
                 }
             }
-        );
+        });
     }
 
     /// <summary>
@@ -497,18 +466,15 @@ internal static class StatWork
         var chunks = span.End - span.First;
         var partials = (int)Math.Min(Math.Clamp(PartialBytes / Math.Max(8L * cells, 1), 1, MaxPartials), Math.Max(chunks, 1));
         var parts = new long[partials][];
-        pool.RunChunks(
-                partials,
-                part =>
+        pool.RunChunks(partials, part =>
+            {
+                var mine = parts[part] = new long[cells];
+                var (first, end) = ((int)((long)part * chunks / partials), (int)((long)(part + 1) * chunks / partials));
+                for (var chunk = span.First + first; chunk < span.First + end; chunk++)
                 {
-                    var mine = parts[part] = new long[cells];
-                    var (first, end) = ((int)((long)part * chunks / partials), (int)((long)(part + 1) * chunks / partials));
-                    for (var chunk = span.First + first; chunk < span.First + end; chunk++)
-                    {
-                        count(chunk, mine);
-                    }
+                    count(chunk, mine);
                 }
-            )
+            })
             .GetAwaiter()
             .GetResult();
         var total = parts[0];
@@ -532,18 +498,15 @@ internal static class StatWork
         var chunks = span.End - span.First;
         var partials = (int)Math.Min(Math.Clamp(PartialBytes / Math.Max(8L * cells, 1), 1, MaxPartials), Math.Max(chunks, 1));
         var parts = new double[partials][];
-        pool.RunChunks(
-                partials,
-                part =>
+        pool.RunChunks(partials, part =>
+            {
+                var mine = parts[part] = new double[cells];
+                var (first, end) = ((int)((long)part * chunks / partials), (int)((long)(part + 1) * chunks / partials));
+                for (var chunk = span.First + first; chunk < span.First + end; chunk++)
                 {
-                    var mine = parts[part] = new double[cells];
-                    var (first, end) = ((int)((long)part * chunks / partials), (int)((long)(part + 1) * chunks / partials));
-                    for (var chunk = span.First + first; chunk < span.First + end; chunk++)
-                    {
-                        sum(chunk, mine);
-                    }
+                    sum(chunk, mine);
                 }
-            )
+            })
             .GetAwaiter()
             .GetResult();
         var total = parts[0];
@@ -584,62 +547,59 @@ internal static class StatWork
         var perPartial = (long)cells * (32 + (8 * states) + (customs.Count > 0 ? 4 : 0));
         var partials = (int)Math.Min(Math.Clamp(PartialBytes / Math.Max(perPartial, 1), 1, MaxPartials), Math.Max(chunks, 1));
         var parts = new Moments[partials];
-        pool.RunChunks(
-                partials,
-                part =>
+        pool.RunChunks(partials, part =>
+            {
+                var mine = parts[part] = new Moments(cells, states);
+                var buffer = ArrayPool<double>.Shared.Rent(Column.ChunkLength);
+                var cellOf = customs.Count > 0 ? ArrayPool<int>.Shared.Rent(Column.ChunkLength) : [];
+                var sorted = customs.Count > 0 ? ArrayPool<double>.Shared.Rent(Column.ChunkLength) : [];
+                var starts = customs.Count > 0 ? new int[cells] : [];
+                var touched = customs.Count > 0 ? ArrayPool<int>.Shared.Rent(Column.ChunkLength) : [];
+                try
                 {
-                    var mine = parts[part] = new Moments(cells, states);
-                    var buffer = ArrayPool<double>.Shared.Rent(Column.ChunkLength);
-                    var cellOf = customs.Count > 0 ? ArrayPool<int>.Shared.Rent(Column.ChunkLength) : [];
-                    var sorted = customs.Count > 0 ? ArrayPool<double>.Shared.Rent(Column.ChunkLength) : [];
-                    var starts = customs.Count > 0 ? new int[cells] : [];
-                    var touched = customs.Count > 0 ? ArrayPool<int>.Shared.Rent(Column.ChunkLength) : [];
-                    try
+                    var (first, end) = ((int)((long)part * chunks / partials), (int)((long)(part + 1) * chunks / partials));
+                    for (var chunk = firstChunk + first; chunk < firstChunk + end; chunk++)
                     {
-                        var (first, end) = ((int)((long)part * chunks / partials), (int)((long)(part + 1) * chunks / partials));
-                        for (var chunk = firstChunk + first; chunk < firstChunk + end; chunk++)
+                        var (lo, hi) = PartOf(x, chunk, rows);
+                        var codes = x.GetCodes(chunk)[lo..hi];
+                        var groupCodes = groups is null ? default : groups.GetCodes(chunk)[lo..hi];
+                        var values = buffer.AsSpan(0, codes.Length);
+                        y.ReadChunk(chunk, lo, values, 0);
+                        var kept = 0;
+                        for (var i = 0; i < codes.Length; i++)
                         {
-                            var (lo, hi) = PartOf(x, chunk, rows);
-                            var codes = x.GetCodes(chunk)[lo..hi];
-                            var groupCodes = groups is null ? default : groups.GetCodes(chunk)[lo..hi];
-                            var values = buffer.AsSpan(0, codes.Length);
-                            y.ReadChunk(chunk, lo, values, 0);
-                            var kept = 0;
-                            for (var i = 0; i < codes.Length; i++)
+                            var (code, g, v) = (codes[i], groupCodes.IsEmpty ? 0 : groupCodes[i], values[i]);
+                            if (code < 0 || g < 0 || double.IsNaN(v))
                             {
-                                var (code, g, v) = (codes[i], groupCodes.IsEmpty ? 0 : groupCodes[i], values[i]);
-                                if (code < 0 || g < 0 || double.IsNaN(v))
-                                {
-                                    continue;
-                                }
-
-                                var cell = (g * nx) + code;
-                                mine.Add(cell, v);
-                                if (customs.Count > 0)
-                                {
-                                    (cellOf[kept], values[kept]) = (cell, v);
-                                    kept++;
-                                }
+                                continue;
                             }
 
+                            var cell = (g * nx) + code;
+                            mine.Add(cell, v);
                             if (customs.Count > 0)
                             {
-                                FoldCells(customs, mine, cellOf, values, sorted, starts, touched, kept);
+                                (cellOf[kept], values[kept]) = (cell, v);
+                                kept++;
                             }
                         }
-                    }
-                    finally
-                    {
-                        ArrayPool<double>.Shared.Return(buffer);
+
                         if (customs.Count > 0)
                         {
-                            ArrayPool<int>.Shared.Return(cellOf);
-                            ArrayPool<double>.Shared.Return(sorted);
-                            ArrayPool<int>.Shared.Return(touched);
+                            FoldCells(customs, mine, cellOf, values, sorted, starts, touched, kept);
                         }
                     }
                 }
-            )
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(buffer);
+                    if (customs.Count > 0)
+                    {
+                        ArrayPool<int>.Shared.Return(cellOf);
+                        ArrayPool<double>.Shared.Return(sorted);
+                        ArrayPool<int>.Shared.Return(touched);
+                    }
+                }
+            })
             .GetAwaiter()
             .GetResult();
 
@@ -763,51 +723,48 @@ internal static class StatWork
             var partials = (int)Math.Min(Math.Clamp(QuantileBytes / Math.Max(histogramBytes, 1), 1, MaxPartials), Math.Max(chunks, 1));
             var parts = new long[partials][];
             var p = pass;
-            pool.RunChunks(
-                    partials,
-                    part =>
+            pool.RunChunks(partials, part =>
+                {
+                    var mine = parts[part] = new long[cells * targets * 256];
+                    var keys = ArrayPool<ulong>.Shared.Rent(Column.ChunkLength);
+                    try
                     {
-                        var mine = parts[part] = new long[cells * targets * 256];
-                        var keys = ArrayPool<ulong>.Shared.Rent(Column.ChunkLength);
-                        try
+                        var (first, end) = ((int)((long)part * chunks / partials), (int)((long)(part + 1) * chunks / partials));
+                        for (var chunk = firstChunk + first; chunk < firstChunk + end; chunk++)
                         {
-                            var (first, end) = ((int)((long)part * chunks / partials), (int)((long)(part + 1) * chunks / partials));
-                            for (var chunk = firstChunk + first; chunk < firstChunk + end; chunk++)
+                            var (lo, hi) = PartOf(y, chunk, rows);
+                            var codes = x is null ? default : x.GetCodes(chunk)[lo..hi];
+                            var groupCodes = groups is null ? default : groups.GetCodes(chunk)[lo..hi];
+                            var span = keys.AsSpan(0, hi - lo);
+                            y.ReadKeys(chunk, lo, span);
+                            for (var i = 0; i < span.Length; i++)
                             {
-                                var (lo, hi) = PartOf(y, chunk, rows);
-                                var codes = x is null ? default : x.GetCodes(chunk)[lo..hi];
-                                var groupCodes = groups is null ? default : groups.GetCodes(chunk)[lo..hi];
-                                var span = keys.AsSpan(0, hi - lo);
-                                y.ReadKeys(chunk, lo, span);
-                                for (var i = 0; i < span.Length; i++)
+                                var (code, g, key) = (codes.IsEmpty ? 0 : codes[i], groupCodes.IsEmpty ? 0 : groupCodes[i], span[i]);
+                                if (code < 0 || g < 0 || (floating && key == ulong.MaxValue) || key < lowest || key > highest)
                                 {
-                                    var (code, g, key) = (codes.IsEmpty ? 0 : codes[i], groupCodes.IsEmpty ? 0 : groupCodes[i], span[i]);
-                                    if (code < 0 || g < 0 || (floating && key == ulong.MaxValue) || key < lowest || key > highest)
-                                    {
-                                        continue;
-                                    }
+                                    continue;
+                                }
 
-                                    var cell = (g * nx) + code;
-                                    var bucket = (int)((key >> shift) & 0xFF);
-                                    for (var t = 0; t < targets; t++)
-                                    {
-                                        var at = (cell * targets) + t;
+                                var cell = (g * nx) + code;
+                                var bucket = (int)((key >> shift) & 0xFF);
+                                for (var t = 0; t < targets; t++)
+                                {
+                                    var at = (cell * targets) + t;
 
-                                        // The bytes above this pass match the rank's: the first pass has none.
-                                        if (live[at] && (p == 0 || (key >> (shift + 8)) == (prefixes[at] >> (shift + 8))))
-                                        {
-                                            mine[(at * 256) + bucket]++;
-                                        }
+                                    // The bytes above this pass match the rank's: the first pass has none.
+                                    if (live[at] && (p == 0 || (key >> (shift + 8)) == (prefixes[at] >> (shift + 8))))
+                                    {
+                                        mine[(at * 256) + bucket]++;
                                     }
                                 }
                             }
                         }
-                        finally
-                        {
-                            ArrayPool<ulong>.Shared.Return(keys);
-                        }
                     }
-                )
+                    finally
+                    {
+                        ArrayPool<ulong>.Shared.Return(keys);
+                    }
+                })
                 .GetAwaiter()
                 .GetResult();
 

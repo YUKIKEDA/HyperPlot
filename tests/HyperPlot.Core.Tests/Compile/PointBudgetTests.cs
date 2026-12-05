@@ -903,9 +903,8 @@ public sealed class PointBudgetTests : IDisposable
         {
             Waited(() => uncapped.Render(spec));
             Assert.Equal((4, false, 0.5, 32), (uncapped.Rounds, uncapped.Capped, uncapped.PointFraction, whole.PagesSent));
-            Assert.All(
-                whole.LastList!.ResidentRuns.ToArray(),
-                run => Assert.True(run.Slot >= 0, "every run of the render with no cap set is on a page on the GPU")
+            Assert.All(whole.LastList!.ResidentRuns.ToArray(), run =>
+                Assert.True(run.Slot >= 0, "every run of the render with no cap set is on a page on the GPU")
             );
         }
 
@@ -919,9 +918,8 @@ public sealed class PointBudgetTests : IDisposable
         Waited(() => renderer.Render(spec));
         Assert.False(renderer.Capped, "the next render did not end at the cap");
         Assert.Equal((0.5, 32), (renderer.PointFraction, backend.PagesSent));
-        Assert.All(
-            backend.LastList!.ResidentRuns.ToArray(),
-            run => Assert.True(run.Slot >= 0, "every run of the next render is on a page on the GPU")
+        Assert.All(backend.LastList!.ResidentRuns.ToArray(), run =>
+            Assert.True(run.Slot >= 0, "every run of the next render is on a page on the GPU")
         );
     }
 

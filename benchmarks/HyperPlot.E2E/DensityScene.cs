@@ -127,15 +127,11 @@ internal static class DensityScene
         var (lo, hi) = distribution == "uniform" ? (0.0, PointFiles.Side) : (-PointFiles.OutlierReach, PointFiles.OutlierReach);
         var table = builder.Build();
         var plot = Plot.Create(table)
-            .Point(
-                table.Col<float>("x"),
-                table.Col<float>("y"),
-                p =>
-                {
-                    _ = p.Draw(draw);
-                    _ = category is not null ? p.ColorBy(table.Cat("c")) : p;
-                }
-            )
+            .Point(table.Col<float>("x"), table.Col<float>("y"), p =>
+            {
+                _ = p.Draw(draw);
+                _ = category is not null ? p.ColorBy(table.Cat("c")) : p;
+            })
             .ScaleX(Scale.Linear().WithDomain(lo, hi))
             .ScaleY(Scale.Linear().WithDomain(lo, hi))
             .Build();
@@ -236,14 +232,10 @@ internal static class DensityScene
         using var y = Column.Wrap(ys);
         var table = DataTable.Create().Add("x", x).Add("y", y).Build();
         var plot = Plot.Create(table)
-            .Point(
-                table.Col<float>("x"),
-                table.Col<float>("y"),
-                p =>
-                {
-                    _ = p.Draw(PointDraw.Density);
-                }
-            )
+            .Point(table.Col<float>("x"), table.Col<float>("y"), p =>
+            {
+                _ = p.Draw(PointDraw.Density);
+            })
             .Build();
         using var engine = new PlotEngine(backend, 1920, 1080);
         engine.SetPlot(plot);

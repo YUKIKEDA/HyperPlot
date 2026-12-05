@@ -178,20 +178,15 @@ internal static class SpatialScenes
             {
                 var source = batch % Batches;
                 began = Stopwatch.GetTimestamp();
-                Parallel.For(
-                    0,
-                    TouchThreads,
-                    new ParallelOptions { MaxDegreeOfParallelism = TouchThreads },
-                    thread =>
+                Parallel.For(0, TouchThreads, new ParallelOptions { MaxDegreeOfParallelism = TouchThreads }, thread =>
+                {
+                    var region = copy.GetRegion<float>(0);
+                    var first = ((source * TouchThreads) + thread) * TouchPagesPerThread;
+                    for (var i = 0; i < TouchPagesPerThread; i++)
                     {
-                        var region = copy.GetRegion<float>(0);
-                        var first = ((source * TouchThreads) + thread) * TouchPagesPerThread;
-                        for (var i = 0; i < TouchPagesPerThread; i++)
-                        {
-                            region.TryWrite((ulong)pages[first + i] * ElementsPerPage, 1f);
-                        }
+                        region.TryWrite((ulong)pages[first + i] * ElementsPerPage, 1f);
                     }
-                );
+                });
                 var milliseconds = Stopwatch.GetElapsedTime(began).TotalMilliseconds;
                 Scenes.Report(
                     options,

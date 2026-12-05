@@ -27,15 +27,11 @@ public sealed class PlotBuilderTests
         var dash = new LineDash(4, 2);
 
         var plot = Plot.Create(table)
-            .Line(
-                table.Col<double>("t"),
-                table.Col<float>("a"),
-                l =>
-                {
-                    calls++;
-                    _ = l.Color(new Color(1, 2, 3, 4)).Width(2.5f).Dash(dash);
-                }
-            )
+            .Line(table.Col<double>("t"), table.Col<float>("a"), l =>
+            {
+                calls++;
+                _ = l.Color(new Color(1, 2, 3, 4)).Width(2.5f).Dash(dash);
+            })
             .Line(table.Col<double>("t"), table.Col<double>("b"))
             .ScaleY(y)
             .Build();

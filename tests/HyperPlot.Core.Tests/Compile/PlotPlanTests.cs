@@ -201,10 +201,7 @@ public sealed class PlotPlanTests
         var b = plan.Pyramids.Single(p => ReferenceEquals(p.Column, scene.BColumn));
 
         // Only the Y changes: the layer before it already had "t" as X.
-        var swapped = domained with
-        {
-            Layers = [domained.Layers[0], xOnly with { Y = t.Col<float>("c") }],
-        };
+        var swapped = domained with { Layers = [domained.Layers[0], xOnly with { Y = t.Col<float>("c") }] };
         Step(swapped, (1, 1, 1));
         Assert.True(b.IsDisposed);
         var added = swapped with { Layers = [.. swapped.Layers, second with { Y = t.Col<float>("d") }] };

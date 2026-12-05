@@ -328,15 +328,11 @@ public sealed class ResidentMarkerTests
             .Add("c", Column.Categorical(Enumerable.Range(0, count).Select(i => (string?)names[i % parts]).ToArray()))
             .Build();
         var spec = Plot.Create(table)
-            .Point(
-                table.Col<double>("x"),
-                table.Col<double>("y"),
-                p =>
-                {
-                    _ = p.Size(3).Opacity(0.6);
-                    _ = parts > 1 ? p.ColorBy(table.Cat("c")) : p;
-                }
-            )
+            .Point(table.Col<double>("x"), table.Col<double>("y"), p =>
+            {
+                _ = p.Size(3).Opacity(0.6);
+                _ = parts > 1 ? p.ColorBy(table.Cat("c")) : p;
+            })
             .ScaleX(Scale.Linear().WithDomain(5, 20))
             .ScaleY(Scale.Linear().WithDomain(5, 20))
             .Build();
@@ -435,15 +431,11 @@ public sealed class ResidentMarkerTests
             DataTable.Create().Add("x", x).Add("y", y).Add("c", Column.Categorical(rows.Select(i => (string?)names[i % parts]).ToArray())).Build();
         PlotSpec SpecOf(DataTable table, double x0, double x1, double y0, double y1) =>
             Plot.Create(table)
-                .Point(
-                    table.Col<double>("x"),
-                    table.Col<double>("y"),
-                    p =>
-                    {
-                        _ = p.Size(8);
-                        _ = parts > 1 ? p.ColorBy(table.Cat("c")) : p;
-                    }
-                )
+                .Point(table.Col<double>("x"), table.Col<double>("y"), p =>
+                {
+                    _ = p.Size(8);
+                    _ = parts > 1 ? p.ColorBy(table.Cat("c")) : p;
+                })
                 .ScaleX(Scale.Linear().WithDomain(x0, x1))
                 .ScaleY(Scale.Linear().WithDomain(y0, y1))
                 .Build();

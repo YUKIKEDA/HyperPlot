@@ -430,32 +430,29 @@ internal sealed class StatPlan : LayerPlan
 
         var weights = StatWork.SpreadOnGrids(x, groups, transform, origin, lo, delta, m, pool, Rows);
         var values = new double[nk * points];
-        pool.RunChunks(
-                nk,
-                k =>
+        pool.RunChunks(nk, k =>
+            {
+                var row = weights.AsSpan(k * m, m);
+                var n = spread?.Count[k] ?? Sum(row);
+                if (!drawn[k] || n == 0)
                 {
-                    var row = weights.AsSpan(k * m, m);
-                    var n = spread?.Count[k] ?? Sum(row);
-                    if (!drawn[k] || n == 0)
-                    {
-                        drawn[k] = false;
-                        return;
-                    }
-
-                    for (var i = 0; i < m; i++)
-                    {
-                        row[i] /= n;
-                    }
-
-                    var grid = StatWork.Convolve(row, delta[k], h[k]);
-                    var up = to + (4 * h[k]);
-                    for (var t = 0; t < points; t++)
-                    {
-                        var at = from + (t * (to - from) / (points - 1));
-                        values[(k * points) + t] = Interpolate(grid, lo[k], up, at) * (density.Output == StatOutput.Count ? n : 1);
-                    }
+                    drawn[k] = false;
+                    return;
                 }
-            )
+
+                for (var i = 0; i < m; i++)
+                {
+                    row[i] /= n;
+                }
+
+                var grid = StatWork.Convolve(row, delta[k], h[k]);
+                var up = to + (4 * h[k]);
+                for (var t = 0; t < points; t++)
+                {
+                    var at = from + (t * (to - from) / (points - 1));
+                    values[(k * points) + t] = Interpolate(grid, lo[k], up, at) * (density.Output == StatOutput.Count ? n : 1);
+                }
+            })
             .GetAwaiter()
             .GetResult();
 

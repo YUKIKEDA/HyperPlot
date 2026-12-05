@@ -1998,11 +1998,7 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
         }
 
         // A cross's lines are as wide as an annotation's: a DIP, in whole pixels (design §5.1).
-        var scaled = style with
-        {
-            Size = style.Size * Scale,
-            Stroke = MathF.Max(1, MathF.Round(Scale)),
-        };
+        var scaled = style with { Size = style.Size * Scale, Stroke = MathF.Max(1, MathF.Round(Scale)) };
         if (!sizes.IsEmpty || !shapes.IsEmpty)
         {
             list.DrawMarkers(points, colors, sizes, shapes, scaled);

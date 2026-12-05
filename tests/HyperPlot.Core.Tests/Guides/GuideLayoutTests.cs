@@ -425,10 +425,8 @@ public sealed class GuideLayoutTests : IDisposable
 
         // Row R4: every interval and the offset scale; the join, the cap, and the miter limit (a ratio) do not.
         var patterned = Plot.Create(_table)
-            .Line(
-                _table.Col<double>("t"),
-                _table.Col<float>("a"),
-                l => l.Width(2).Dash(LineDash.Of(4, 2, 1, 2, 3, 1, 1, 1) with { Offset = 2 }).Join(LineJoin.Miter).Cap(LineCap.Square).MiterLimit(3)
+            .Line(_table.Col<double>("t"), _table.Col<float>("a"), l =>
+                l.Width(2).Dash(LineDash.Of(4, 2, 1, 2, 3, 1, 1, 1) with { Offset = 2 }).Join(LineJoin.Miter).Cap(LineCap.Square).MiterLimit(3)
             )
             .Theme(TestPlans.Bare)
             .Build();
@@ -686,10 +684,8 @@ public sealed class GuideLayoutTests : IDisposable
     private PlotSpec Full() =>
         Plot.Create(_table)
             .Line(_table.Col<double>("t"), _table.Col<float>("a"), l => l.Color(new Color(31, 119, 180, 255)).Label("ch1"))
-            .Line(
-                _table.Col<double>("t"),
-                _table.Col<float>("b"),
-                l => l.Color(new Color(255, 127, 14, 255)).Width(2).Dash(new LineDash(6, 3)).Label("ch2")
+            .Line(_table.Col<double>("t"), _table.Col<float>("b"), l =>
+                l.Color(new Color(255, 127, 14, 255)).Width(2).Dash(new LineDash(6, 3)).Label("ch2")
             )
             .ScaleX(Scale.Linear().WithTitle("X"))
             .ScaleY(Scale.Linear().WithTitle("Y"))

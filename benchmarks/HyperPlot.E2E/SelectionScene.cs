@@ -51,14 +51,10 @@ internal static class SelectionScene
         using var y = Column.Wrap(ys);
         var table = DataTable.Create().Add("x", x).Add("y", y).Build();
         var plot = Plot.Create(table)
-            .Point(
-                table.Col<double>("x"),
-                table.Col<double>("y"),
-                p =>
-                {
-                    _ = p.Draw(draw).Size(2);
-                }
-            )
+            .Point(table.Col<double>("x"), table.Col<double>("y"), p =>
+            {
+                _ = p.Draw(draw).Size(2);
+            })
             .ScaleX(Scale.Linear().WithDomain(0, 100))
             .ScaleY(Scale.Linear().WithDomain(0, 100))
             .Build();

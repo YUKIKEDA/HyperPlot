@@ -458,9 +458,8 @@ public sealed class SizeShapeTests
         foreach (var circle in circles)
         {
             Assert.Equal(ink, circle.Color);
-            Assert.Contains(
-                labels,
-                label => Math.Abs(size.Diameter(double.Parse(label, System.Globalization.CultureInfo.InvariantCulture)) - circle.Size) < 1e-3
+            Assert.Contains(labels, label =>
+                Math.Abs(size.Diameter(double.Parse(label, System.Globalization.CultureInfo.InvariantCulture)) - circle.Size) < 1e-3
             );
         }
 

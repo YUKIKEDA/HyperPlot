@@ -98,10 +98,8 @@ public sealed class PointRenderTests
             for (var layer = 0; layer < shapes.Length * sizes.Length * 2; layer++)
             {
                 var (shape, row) = (shapes[layer % shapes.Length], layer / shapes.Length);
-                plot = plot.Point(
-                    table.Col<double>($"x{layer}"),
-                    table.Col<double>($"y{layer}"),
-                    p => p.Shape(shape).Size(sizes[row / 2]).Opacity(row % 2 == 0 ? 1 : 0.5).Color(new Color(30, 90, 170, 255))
+                plot = plot.Point(table.Col<double>($"x{layer}"), table.Col<double>($"y{layer}"), p =>
+                    p.Shape(shape).Size(sizes[row / 2]).Opacity(row % 2 == 0 ? 1 : 0.5).Color(new Color(30, 90, 170, 255))
                 );
             }
 
@@ -192,10 +190,8 @@ public sealed class PointRenderTests
             .Add("species", Column.Categorical(Enumerable.Range(0, Count).Select(i => (string?)species[i % 3]).ToArray()))
             .Build();
         var spec = Plot.Create(table)
-            .Point(
-                table.Col<double>("x"),
-                table.Col<double>("y"),
-                p => p.Opacity(0.7).ColorBy(table.Cat("species")).ShapeBy(table.Cat("species")).SizeBy(table.Col<double>("mass"))
+            .Point(table.Col<double>("x"), table.Col<double>("y"), p =>
+                p.Opacity(0.7).ColorBy(table.Cat("species")).ShapeBy(table.Cat("species")).SizeBy(table.Col<double>("mass"))
             )
             .ScaleSize(Scale.Size(Scale.Linear().WithTitle("Mass")))
             .ScaleColor(Scale.Ordinal().WithTitle("Species"))

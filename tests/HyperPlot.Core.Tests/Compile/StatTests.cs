@@ -277,23 +277,21 @@ public sealed class StatTests
         {
             var many = DataTable.Create().Add("x", Column.Wrap(new double[] { 0, top })).Add("g", Column.Categorical(["g0", "g1"], groups)).Build();
             using var plan = TestPlans.Create(pool, Size, Size);
-            Check(
-                fits,
-                () =>
-                    plan.Render(
-                        Spec(
-                            many,
-                            new BarLayerSpec
-                            {
-                                X = many.Col<double>("x"),
-                                Stat = Stat.Bin(step: 1),
-                                ColorBy = many.Cat("g").ToColumnRef(),
-                            }
-                        ) with
+            Check(fits, () =>
+                plan.Render(
+                    Spec(
+                        many,
+                        new BarLayerSpec
                         {
-                            ScaleX = Scale.Linear(),
+                            X = many.Col<double>("x"),
+                            Stat = Stat.Bin(step: 1),
+                            ColorBy = many.Cat("g").ToColumnRef(),
                         }
-                    )
+                    ) with
+                    {
+                        ScaleX = Scale.Linear(),
+                    }
+                )
             );
         }
 
@@ -700,9 +698,8 @@ public sealed class StatTests
             (Column.Wrap(raw.Select(v => (float)v).ToArray()), v => (float)v),
             (Column.Wrap(raw.Select(v => double.IsNaN(v) ? 0L : (long)v).ToArray()), v => double.IsNaN(v) ? 0 : (long)v),
             (Column.Wrap(raw.Select(v => double.IsNaN(v) ? 0 : (int)v).ToArray()), v => double.IsNaN(v) ? 0 : (int)v),
-            (
-                Column.Wrap(raw.Select(v => double.IsNaN(v) ? (byte)0 : (byte)Math.Clamp(v + 50, 0, 255)).ToArray()),
-                v => double.IsNaN(v) ? 0 : (byte)Math.Clamp(v + 50, 0, 255)
+            (Column.Wrap(raw.Select(v => double.IsNaN(v) ? (byte)0 : (byte)Math.Clamp(v + 50, 0, 255)).ToArray()), v =>
+                double.IsNaN(v) ? 0 : (byte)Math.Clamp(v + 50, 0, 255)
             ),
         };
         foreach (var (column, round) in columns)

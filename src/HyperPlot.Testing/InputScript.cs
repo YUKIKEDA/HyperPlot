@@ -108,11 +108,8 @@ public sealed class InputScript
                 for (var i = 1; i <= steps; i++)
                 {
                     var at = Vector2.Lerp(a, b, i / (float)steps);
-                    Send(
-                        engine,
-                        advance,
-                        frame,
-                        () => engine.OnPointer(Make(engine, PointerEventKind.Move, at, PointerButtons.None, button, modifiers))
+                    Send(engine, advance, frame, () =>
+                        engine.OnPointer(Make(engine, PointerEventKind.Move, at, PointerButtons.None, button, modifiers))
                     );
                 }
 
@@ -143,11 +140,8 @@ public sealed class InputScript
     {
         _steps.Add(
             (engine, advance, frame) =>
-                Send(
-                    engine,
-                    advance,
-                    frame,
-                    () => engine.OnWheel(new WheelEvent(at.Resolve(engine), 0, notches, modifiers, engine.Time.GetTimestamp()))
+                Send(engine, advance, frame, () =>
+                    engine.OnWheel(new WheelEvent(at.Resolve(engine), 0, notches, modifiers, engine.Time.GetTimestamp()))
                 )
         );
         return this;
@@ -177,11 +171,8 @@ public sealed class InputScript
     {
         _steps.Add(
             (engine, advance, frame) =>
-                Send(
-                    engine,
-                    advance,
-                    frame,
-                    () => engine.OnGesture(new GestureEvent(GestureKind.Pinch, at.Resolve(engine), scale, Vector2.Zero, engine.Time.GetTimestamp()))
+                Send(engine, advance, frame, () =>
+                    engine.OnGesture(new GestureEvent(GestureKind.Pinch, at.Resolve(engine), scale, Vector2.Zero, engine.Time.GetTimestamp()))
                 )
         );
         return this;
@@ -195,11 +186,8 @@ public sealed class InputScript
     {
         _steps.Add(
             (engine, advance, frame) =>
-                Send(
-                    engine,
-                    advance,
-                    frame,
-                    () => engine.OnGesture(new GestureEvent(GestureKind.Scroll, at.Resolve(engine), 1, delta, engine.Time.GetTimestamp()))
+                Send(engine, advance, frame, () =>
+                    engine.OnGesture(new GestureEvent(GestureKind.Scroll, at.Resolve(engine), 1, delta, engine.Time.GetTimestamp()))
                 )
         );
         return this;

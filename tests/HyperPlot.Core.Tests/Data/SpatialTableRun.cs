@@ -41,28 +41,25 @@ internal sealed class SpatialTableRun : IDisposable
         var copy = codes.Length > 0 ? SpatialCopy.Allocate(codes.Length, values.Select(_ => sizeof(double)).ToArray()) : null;
         Copy = copy;
         var places = (ulong[])codes.Clone();
-        Visit(
-            shuffle,
-            (group, first, count) =>
+        Visit(shuffle, (group, first, count) =>
+        {
+            var unit = places.AsSpan(first, count);
+            builder.Place(group, unit);
+            for (var axis = 0; axis < values.Length; axis++)
             {
-                var unit = places.AsSpan(first, count);
-                builder.Place(group, unit);
-                for (var axis = 0; axis < values.Length; axis++)
-                {
-                    var region = copy!.GetRegion<double>(axis);
-                    for (var i = 0; i < unit.Length; i++)
-                    {
-                        region.TryWrite(unit[i], values[axis][first + i]);
-                    }
-                }
-
-                var positions = copy!.GetRegion<uint>(values.Length);
+                var region = copy!.GetRegion<double>(axis);
                 for (var i = 0; i < unit.Length; i++)
                 {
-                    positions.TryWrite(unit[i], (uint)(first + i));
+                    region.TryWrite(unit[i], values[axis][first + i]);
                 }
             }
-        );
+
+            var positions = copy!.GetRegion<uint>(values.Length);
+            for (var i = 0; i < unit.Length; i++)
+            {
+                positions.TryWrite(unit[i], (uint)(first + i));
+            }
+        });
         builder.FinishWrite(copy);
         Rows = builder.Rows().ToArray();
     }

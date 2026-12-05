@@ -76,9 +76,8 @@ public sealed class RasterTests : IDisposable
         using var longColumn = Column.Wrap(longs);
         using var byteColumn = Column.Wrap(rgba);
 
-        Check(
-            Raster.Of(floatColumn, Width),
-            static a => (float)a.Where(v => !float.IsNaN(v)).Select(v => (double)v).DefaultIfEmpty(double.NaN).Average()
+        Check(Raster.Of(floatColumn, Width), static a =>
+            (float)a.Where(v => !float.IsNaN(v)).Select(v => (double)v).DefaultIfEmpty(double.NaN).Average()
         );
         Check(Raster.Of(intColumn, Width), static a => (int)Rounded([.. a.Select(v => (Int128)v)]));
         Check(Raster.Of(longColumn, Width), static a => (long)Rounded([.. a.Select(v => (Int128)v)]));

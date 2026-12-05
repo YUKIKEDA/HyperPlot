@@ -248,9 +248,8 @@ public sealed class DensityTests
         Assert.NotEqual(0, list.Images.Length);
         var plan = (IndexedPointPlan)engine.Plan!.Layers[0];
         Assert.True(plan.Panel.Top > 0);
-        Assert.All(
-            list.Images.ToArray(),
-            image => Assert.Equal(ImageInstance.ZeroTransparent | (2u << 2), image.Flags & (ImageInstance.ZeroTransparent | (3u << 2)))
+        Assert.All(list.Images.ToArray(), image =>
+            Assert.Equal(ImageInstance.ZeroTransparent | (2u << 2), image.Flags & (ImageInstance.ZeroTransparent | (3u << 2)))
         );
     }
 

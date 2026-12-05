@@ -102,14 +102,10 @@ internal static class HitTestScene
 
         PlotSpec Make(PointDraw draw, float size) =>
             Plot.Create(table)
-                .Point(
-                    table.Col<float>("x"),
-                    table.Col<float>("y"),
-                    p =>
-                    {
-                        _ = p.Draw(draw).Size(size);
-                    }
-                )
+                .Point(table.Col<float>("x"), table.Col<float>("y"), p =>
+                {
+                    _ = p.Draw(draw).Size(size);
+                })
                 .ScaleX(Scale.Linear().WithDomain(lo, hi))
                 .ScaleY(Scale.Linear().WithDomain(lo, hi))
                 .Build();
@@ -298,14 +294,10 @@ internal static class HitTestScene
 
         PlotSpec Make(PointDraw draw) =>
             Plot.Create(table)
-                .Point(
-                    table.Col<float>("x"),
-                    table.Col<float>("y"),
-                    p =>
-                    {
-                        _ = p.Draw(draw).Size(2);
-                    }
-                )
+                .Point(table.Col<float>("x"), table.Col<float>("y"), p =>
+                {
+                    _ = p.Draw(draw).Size(2);
+                })
                 .ScaleX(Scale.Linear().WithDomain(0, lines))
                 .ScaleY(Scale.Linear().WithDomain(0, 1))
                 .Build();

@@ -314,10 +314,7 @@ public sealed class FigureTests : IDisposable
         Assert.Equal(0, tiny.Drawn);
 
         // A figure too small after one drawn leaves no cell nor title of the first, and still checks its plots.
-        var rows = Figure.Grid(400, 1, Figure.Cell(Line("wave"), 0, 0)) with
-        {
-            Title = "Rows",
-        };
+        var rows = Figure.Grid(400, 1, Figure.Cell(Line("wave"), 0, 0)) with { Title = "Rows" };
         plan.Render(rows);
         Assert.Equal(0, plan.Drawn);
         Assert.Equal(0, plan.List.Commands.Length);
@@ -407,11 +404,7 @@ public sealed class FigureTests : IDisposable
         Assert.Equal((layouts, recordings), (second.Layouts, second.Recordings));
 
         // The figure's colors alone record the figure's list again: the cells keep their plots' backgrounds.
-        var titled = Figure.HConcat(a, b, a) with
-        {
-            Spacing = 5,
-            Title = "T",
-        };
+        var titled = Figure.HConcat(a, b, a) with { Spacing = 5, Title = "T" };
         plan.Render(titled);
         (layouts, recordings) = (second.Layouts, second.Recordings);
         var rects = plan.List.Rects.ToArray();

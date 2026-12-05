@@ -77,10 +77,8 @@ internal sealed class SeriesStack : IDisposable
             var bounds = Segments(series, integer, origin, pool);
             var segments = bounds.Length - 1;
             var counts = new Pass[segments];
-            Run(
-                segments,
-                pool,
-                j => (counts[j] = new Pass(stack, series, area, fill, integer, origin, bounds[j], bounds[j + 1], write: false, at: 0)).Run()
+            Run(segments, pool, j =>
+                (counts[j] = new Pass(stack, series, area, fill, integer, origin, bounds[j], bounds[j + 1], write: false, at: 0)).Run()
             );
 
             // The groups' sides come from every segment's count; the offsets from the counts before each.
@@ -98,10 +96,8 @@ internal sealed class SeriesStack : IDisposable
             stack.AnyNegative = stack.HasNegative.AsSpan().Contains(true);
             stack.Allocate(offsets[^1], integer);
             var writes = new Pass[segments];
-            Run(
-                segments,
-                pool,
-                j => (writes[j] = new Pass(stack, series, area, fill, integer, origin, bounds[j], bounds[j + 1], write: true, at: offsets[j])).Run()
+            Run(segments, pool, j =>
+                (writes[j] = new Pass(stack, series, area, fill, integer, origin, bounds[j], bounds[j + 1], write: true, at: offsets[j])).Run()
             );
             var (min, max) = (double.PositiveInfinity, double.NegativeInfinity);
             foreach (var pass in writes)

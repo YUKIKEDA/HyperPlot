@@ -146,15 +146,12 @@ public sealed class SpatialTableBuilderTests
         Assert.Equal(2, run.Builder.PassCount);
         Assert.Equal(129, run.Rows.Length);
         Assert.Equal(4, leaves.Length);
-        Assert.All(
-            leaves,
-            leaf =>
-            {
-                Assert.Equal(32, leaf.Level);
-                Assert.Equal(100, leaf.Count);
-                Assert.Equal((byte)SpatialCellKind.CoincidentLeaf, leaf.Kind);
-            }
-        );
+        Assert.All(leaves, leaf =>
+        {
+            Assert.Equal(32, leaf.Level);
+            Assert.Equal(100, leaf.Count);
+            Assert.Equal((byte)SpatialCellKind.CoincidentLeaf, leaf.Kind);
+        });
     }
 
     /// <summary>The counting takes 25 passes, the most that the design allows, when one point parts from a pile at every level.</summary>
@@ -221,9 +218,8 @@ public sealed class SpatialTableBuilderTests
 
         var leaves = run.Check();
         Assert.InRange(run.Builder.PassCount, 3, 25);
-        Assert.Contains(
-            leaves,
-            leaf => leaf.Kind == (byte)SpatialCellKind.CoincidentLeaf && leaf.Count > 5_000 && leaf.Code == Plane.CellOf(centre, leaf.Level)
+        Assert.Contains(leaves, leaf =>
+            leaf.Kind == (byte)SpatialCellKind.CoincidentLeaf && leaf.Count > 5_000 && leaf.Code == Plane.CellOf(centre, leaf.Level)
         );
     }
 
@@ -262,15 +258,12 @@ public sealed class SpatialTableBuilderTests
         Assert.Equal(rows, run.RowsAfterPass);
         Assert.Equal(8L * ((256 * 4) + 16), run.FirstPassBytes);
         Assert.Equal(2, leaves.Length);
-        Assert.All(
-            leaves,
-            leaf =>
-            {
-                Assert.Equal(24, leaf.Level);
-                Assert.Equal(1_000, leaf.Count);
-                Assert.Equal((byte)SpatialCellKind.CoincidentLeaf, leaf.Kind);
-            }
-        );
+        Assert.All(leaves, leaf =>
+        {
+            Assert.Equal(24, leaf.Level);
+            Assert.Equal(1_000, leaf.Count);
+            Assert.Equal((byte)SpatialCellKind.CoincidentLeaf, leaf.Kind);
+        });
     }
 
     /// <summary>Points at one grid cell only are one coincident leaf at the root, after the first count alone.</summary>

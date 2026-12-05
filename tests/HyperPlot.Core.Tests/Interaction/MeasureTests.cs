@@ -429,9 +429,8 @@ public sealed class MeasureTests
         f.Engine.RenderFrame();
         var end = f.Engine.ViewToPixel(Panel, P(300, 5).Item1, P(300, 5).Item2);
         Assert.False(Vector2.Distance(end, b) < 1);
-        Assert.Contains(
-            f.Backend.LastList!.Rects.ToArray(),
-            r => r.Width > 20 && (Math.Abs(r.X - (MathF.Round(end.X) + 12)) <= 1.5f || Math.Abs(r.X + r.Width - (MathF.Round(end.X) - 12)) <= 1.5f)
+        Assert.Contains(f.Backend.LastList!.Rects.ToArray(), r =>
+            r.Width > 20 && (Math.Abs(r.X - (MathF.Round(end.X) + 12)) <= 1.5f || Math.Abs(r.X + r.Width - (MathF.Round(end.X) - 12)) <= 1.5f)
         );
         f.Engine.Views.ResetAll();
         f.Engine.RenderFrame();
@@ -454,9 +453,8 @@ public sealed class MeasureTests
         var (left, top, _, height) = f.Rect;
         var x100 = f.Engine.ViewToPixel(Panel, ViewRange.FromValues(100.0, 100.0), ViewRange.FromValues(0.0, 0.0)).X;
         var x300 = f.Engine.ViewToPixel(Panel, ViewRange.FromValues(300.0, 300.0), ViewRange.FromValues(0.0, 0.0)).X;
-        Assert.Contains(
-            list.Rects.ToArray(),
-            r => Math.Abs(r.X - x100) < 0.5f && Math.Abs(r.Width - (x300 - x100)) < 0.5f && r.Y == top && r.Height == height
+        Assert.Contains(list.Rects.ToArray(), r =>
+            Math.Abs(r.X - x100) < 0.5f && Math.Abs(r.Width - (x300 - x100)) < 0.5f && r.Y == top && r.Height == height
         );
         Assert.StartsWith("line: n=201", Assert.Single(list.Texts.ToArray()).Text);
 

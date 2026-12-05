@@ -339,19 +339,15 @@ public sealed class IndexedPointTests
         engine.RenderFrame();
         var zoomed = backend.LastList!.ResidentRuns.ToArray();
         Assert.InRange(zoomed.Sum(r => r.Count), 1, Count - 1);
-        Assert.All(
-            zoomed,
-            r =>
-            {
-                var page = Assert.Single(runs, whole => whole.Slot == r.Slot);
-                Assert.Equal(0, r.First % PointPages.MaxBlockPoints);
-                Assert.True(r.Count % PointPages.MaxBlockPoints == 0 || r.First + r.Count == page.Count);
-                Assert.DoesNotContain(
-                    zoomed,
-                    other => other != r && other.Slot == r.Slot && other.First < r.First + r.Count && r.First < other.First + other.Count
-                );
-            }
-        );
+        Assert.All(zoomed, r =>
+        {
+            var page = Assert.Single(runs, whole => whole.Slot == r.Slot);
+            Assert.Equal(0, r.First % PointPages.MaxBlockPoints);
+            Assert.True(r.Count % PointPages.MaxBlockPoints == 0 || r.First + r.Count == page.Count);
+            Assert.DoesNotContain(zoomed, other =>
+                other != r && other.Slot == r.Slot && other.First < r.First + r.Count && r.First < other.First + other.Count
+            );
+        });
     }
 
     /// <summary>

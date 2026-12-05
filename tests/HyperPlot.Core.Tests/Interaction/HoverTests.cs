@@ -441,9 +441,8 @@ public sealed class HoverTests
         Assert.Equal("speed: 41, 10.25\nline: 41, 1", text.Text);
         Assert.Equal(foreground, text.Style.Color);
         Assert.True(text.Position.X > at.X && text.Position.Y > at.Y);
-        Assert.Contains(
-            list.Rects.ToArray(),
-            r => r.Color == Premultiplied(Theme.Light.Background) && r.X < text.Position.X && r.Y < text.Position.Y && r.X > at.X
+        Assert.Contains(list.Rects.ToArray(), r =>
+            r.Color == Premultiplied(Theme.Light.Background) && r.X < text.Position.X && r.Y < text.Position.Y && r.X > at.X
         );
     }
 
@@ -1124,28 +1123,24 @@ public sealed class HoverTests
                 .ScaleY(Scale.Linear().WithDomain(-20, 20))
                 .ScaleX(Scale.Linear() with { Title = "the x axis title, long" })
                 .Title("a title of the plot, kept")
-                .Text(
-                    x,
-                    y,
-                    y,
-                    t =>
-                        t.Format(
-                            static (v, d, out w) =>
+                .Text(x, y, y, t =>
+                    t.Format(
+                        static (v, d, out w) =>
+                        {
+                            const string Prefix = "a data label of ";
+                            w = 0;
+                            if (
+                                !Prefix.AsSpan().TryCopyTo(d)
+                                || !v.TryFormat(d[Prefix.Length..], out var n, "F3", System.Globalization.CultureInfo.InvariantCulture)
+                            )
                             {
-                                const string Prefix = "a data label of ";
-                                w = 0;
-                                if (
-                                    !Prefix.AsSpan().TryCopyTo(d)
-                                    || !v.TryFormat(d[Prefix.Length..], out var n, "F3", System.Globalization.CultureInfo.InvariantCulture)
-                                )
-                                {
-                                    return false;
-                                }
-
-                                w = Prefix.Length + n;
-                                return true;
+                                return false;
                             }
-                        )
+
+                            w = Prefix.Length + n;
+                            return true;
+                        }
+                    )
                 )
                 .Build()
         );
