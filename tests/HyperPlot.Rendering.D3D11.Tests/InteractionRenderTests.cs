@@ -47,7 +47,7 @@ public sealed class InteractionRenderTests
         using var backend = D3D11Backend.CreateForTest(useWarp: true, createDevice: null, new TextEngine(new FakeTextBackend()));
         using var engine = new PlotEngine(backend, Width, Height, 1, pool) { WaitsForIndexes = true };
         engine.SetPlot(spec);
-        engine.RenderFrame();
+        EngineFrames.Draw(engine);
         engine.OnPointer(
             new PointerEvent(
                 PointerEventKind.Down,
@@ -70,7 +70,7 @@ public sealed class InteractionRenderTests
                 1
             )
         );
-        engine.RenderFrame();
+        EngineFrames.Draw(engine);
 
         var pixels = new byte[Width * Height * 4];
         engine.ReadPixels(pixels);
@@ -122,21 +122,21 @@ public sealed class InteractionRenderTests
         using var backend = D3D11Backend.CreateForTest(useWarp: true, createDevice: null, new TextEngine(new FakeTextBackend()));
         using var engine = new PlotEngine(backend, Width, Height, 1, pool) { WaitsForIndexes = true };
         engine.SetPlot(spec);
-        engine.RenderFrame();
+        EngineFrames.Draw(engine);
         var alone = new byte[Width * Height * 4];
         engine.ReadPixels(alone);
 
         engine.OnPointer(Move(new Vector2(200, 150)));
-        engine.RenderFrame();
+        EngineFrames.Draw(engine);
         var recorded = engine.Plan!.Recordings;
         engine.OnPointer(Move(new Vector2(320, 180)));
-        engine.RenderFrame();
+        EngineFrames.Draw(engine);
         Assert.Equal(recorded, engine.Plan.Recordings);
         var copied = new byte[Width * Height * 4];
         engine.ReadPixels(copied);
 
         engine.SetPlot(spec);
-        engine.RenderFrame();
+        EngineFrames.Draw(engine);
         var whole = new byte[Width * Height * 4];
         engine.ReadPixels(whole);
         Assert.Equal(whole, copied);
@@ -153,7 +153,7 @@ public sealed class InteractionRenderTests
                 2
             )
         );
-        engine.RenderFrame();
+        EngineFrames.Draw(engine);
         var left = new byte[Width * Height * 4];
         engine.ReadPixels(left);
         Assert.Equal(alone, left);

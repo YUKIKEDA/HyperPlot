@@ -838,6 +838,9 @@ internal static partial class PointsScene
 
         public GpuFrameTime? LastFrameTime => inner.LastFrameTime;
 
+        // The hardware's count, so that the scene's engine skips a tick as it would on the hardware (design §7.1).
+        public int FramesInFlight => inner.FramesInFlight;
+
         public TextEngine Text => inner.Text;
 
         public ResidencyCache Images => inner.Images;

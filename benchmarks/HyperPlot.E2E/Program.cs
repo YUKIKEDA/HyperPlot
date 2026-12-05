@@ -36,6 +36,8 @@ using HyperPlot.Samples;
 //   <dir>/HyperPlot.E2E.exe views <points|auto> [figure] <uniform|cluster:sigma|tiny> [<uniform|cluster:sigma|tiny>]: the
 //     scene of two engines on one GPU, or a figure of two plots, of row R3b2 (Issue #680) instead, with no data file
 //     (ViewsScene).
+//   <dir>/HyperPlot.E2E.exe lead <engine|shared> <ticks> <uniform[@count]|cluster:sigma[@count]> [<layer>]: the scene of the
+//     GPU's lead of row R3b2 (Issue #677, #686) instead, with no data file (LeadScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
 {
@@ -63,6 +65,13 @@ if (args.Length > 0 && args[0] == "views")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.ViewsScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "lead")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.LeadScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "budget")
