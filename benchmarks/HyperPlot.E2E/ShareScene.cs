@@ -761,7 +761,7 @@ internal static class ShareScene
         var left = Period - Stopwatch.GetElapsedTime(start);
         if (pace && left > TimeSpan.Zero)
         {
-            Thread.Sleep(left);
+            TickTimer.Sleep(left);
         }
 
         if (pace)

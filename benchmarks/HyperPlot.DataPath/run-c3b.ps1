@@ -16,13 +16,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $outRuns = 0
 
-# A run of the scene that queries a frame every 16.7 ms during the build. A run whose tick interval was out of bounds
+# A run of the scene that queries a frame every 16.7 ms during the build. A run whose sleeps woke too late
 # (benchmarks/Shared/TickTimer.cs, Issue #702) does not count: it is counted and run again, two times at most.
 function Invoke-Paced([scriptblock] $run) {
     for ($again = 0; $again -le 2; $again++) {
         $marked = $false
         & $run | ForEach-Object {
-            $marked = $marked -or "$_" -like 'tick interval out of bounds*'
+            $marked = $marked -or "$_" -like 'sleep lateness out of bounds*'
             $_
         }
         if (-not $marked) {
@@ -72,5 +72,5 @@ finally {
         }
     }
 
-    Write-Output "runs marked out by their tick interval: $outRuns"
+    Write-Output "runs marked out by their sleep lateness: $outRuns"
 }

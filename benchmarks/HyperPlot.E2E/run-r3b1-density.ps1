@@ -27,7 +27,7 @@ function Write-Out([string] $text) {
 }
 
 # One run of the scene; a run that fails is written and counted, and the next runs (.cursor/rules/bench.mdc). A run whose
-# tick interval was out of bounds (benchmarks/Shared/TickTimer.cs, Issue #702) does not count: it is counted and run
+# sleeps woke too late (benchmarks/Shared/TickTimer.cs, Issue #702) does not count: it is counted and run
 # again, two times at most, each time after $prepare (the removal of the files that a run on files not in the page cache
 # needs).
 function Invoke-Scene([string] $name, [string[]] $arguments, [scriptblock] $prepare = {}) {
@@ -39,7 +39,7 @@ function Invoke-Scene([string] $name, [string[]] $arguments, [scriptblock] $prep
         $marked = $false
         & $exe density @arguments 2>&1 | ForEach-Object {
             $line = "$_"
-            $marked = $marked -or $line -like 'tick interval out of bounds*'
+            $marked = $marked -or $line -like 'sleep lateness out of bounds*'
             $line
         } | Out-File -FilePath $Out -Append -Encoding utf8
         $code = $LASTEXITCODE
@@ -137,6 +137,6 @@ finally {
         }
     }
 
-    Write-Out "## runs that failed: $failed; runs marked out by their tick interval: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data9, $data8, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
+    Write-Out "## runs that failed: $failed; runs marked out by their sleep lateness: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data9, $data8, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
     Write-Out "DONE $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 }

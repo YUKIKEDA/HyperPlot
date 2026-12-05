@@ -204,7 +204,7 @@ internal static class LeadScene
                 // Sleep out the tick, in steps of a millisecond at most.
                 while (Period - Stopwatch.GetElapsedTime(start) is var left && left > TimeSpan.Zero)
                 {
-                    Thread.Sleep(left > TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : left);
+                    TickTimer.Sleep(left > TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : left);
                 }
 
                 TickTimer.Record(start);

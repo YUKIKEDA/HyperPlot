@@ -168,7 +168,7 @@ internal static class WheelAfterHoverScene
     {
         if (left > TimeSpan.Zero)
         {
-            Thread.Sleep(left);
+            TickTimer.Sleep(left);
         }
     }
 

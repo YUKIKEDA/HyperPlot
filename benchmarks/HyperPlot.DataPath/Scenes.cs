@@ -96,7 +96,7 @@ internal static class Scenes
                 var next = FramePeriod * frames;
                 while (clock.Elapsed < next)
                 {
-                    Thread.Sleep(1);
+                    TickTimer.Sleep(TimeSpan.FromMilliseconds(1));
                 }
 
                 TickTimer.Record(tick);

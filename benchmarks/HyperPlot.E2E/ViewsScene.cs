@@ -194,7 +194,7 @@ internal static class ViewsScene
                 var left = Period - Stopwatch.GetElapsedTime(start);
                 if (left > TimeSpan.Zero)
                 {
-                    Thread.Sleep(left);
+                    TickTimer.Sleep(left);
                 }
 
                 TickTimer.Record(start);

@@ -271,7 +271,7 @@ internal static class SpatialScenes
             var next = FramePeriod * frame;
             while (clock.Elapsed < next && !index.Completion.IsCompleted)
             {
-                Thread.Sleep(1);
+                TickTimer.Sleep(TimeSpan.FromMilliseconds(1));
             }
 
             // The wait that the build's end cut short is no whole tick.

@@ -402,7 +402,7 @@ internal static partial class PointsScene
             var left = period - Stopwatch.GetElapsedTime(start);
             if (left > TimeSpan.Zero)
             {
-                Thread.Sleep(left);
+                TickTimer.Sleep(left);
             }
 
             TickTimer.Record(start);
@@ -748,7 +748,7 @@ internal static partial class PointsScene
             var left = TimeSpan.FromMilliseconds(1000.0 / 60) - Stopwatch.GetElapsedTime(start);
             if (left > TimeSpan.Zero)
             {
-                Thread.Sleep(left);
+                TickTimer.Sleep(left);
             }
 
             TickTimer.Record(start);

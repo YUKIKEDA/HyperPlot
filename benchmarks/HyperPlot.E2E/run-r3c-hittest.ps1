@@ -42,7 +42,7 @@ function Write-Out([string] $text) {
 }
 
 # One step: the scene with a time limit. A step that fails, or that is stopped at its limit (no result), stops the steps after it.
-# A run whose tick interval was out of bounds (benchmarks/Shared/TickTimer.cs, Issue #702) does not count: it is counted
+# A run whose sleeps woke too late (benchmarks/Shared/TickTimer.cs, Issue #702) does not count: it is counted
 # and run again, two times at most.
 function Invoke-Step([string] $name, [int] $minutes, [string[]] $arguments) {
     if ($Only.Count -gt 0 -and $name -notin $Only) {
@@ -56,7 +56,7 @@ function Invoke-Step([string] $name, [int] $minutes, [string[]] $arguments) {
         }
 
         $lines = Invoke-StepOnce $(if ($again -gt 0) { "$name, again $again" } else { $name }) $minutes $arguments
-        if (-not ($lines -like 'tick interval out of bounds*')) {
+        if (-not ($lines -like 'sleep lateness out of bounds*')) {
             return
         }
 
@@ -161,6 +161,6 @@ finally {
         }
     }
 
-    Write-Out "## stopped early: $stopped; runs marked out by their tick interval: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
+    Write-Out "## stopped early: $stopped; runs marked out by their sleep lateness: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
     Write-Out "DONE $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 }

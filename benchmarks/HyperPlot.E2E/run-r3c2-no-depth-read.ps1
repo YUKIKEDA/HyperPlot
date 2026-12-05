@@ -64,12 +64,12 @@ function Write-Clocks([string] $name, [string[]] $lines) {
     }
 }
 
-# One run of the scene. A run whose tick interval was out of bounds (benchmarks/Shared/TickTimer.cs, Issue #702) does not
+# One run of the scene. A run whose sleeps woke too late (benchmarks/Shared/TickTimer.cs, Issue #702) does not
 # count: it is counted and run again, two times at most. The base's build has no such check.
 function Invoke-Scene([string] $name, [string] $program, [string[]] $arguments) {
     for ($again = 0; $again -le 2; $again++) {
         $lines = Invoke-SceneOnce $(if ($again -gt 0) { "$name, again $again" } else { $name }) $program $arguments
-        if (-not ($lines -like 'tick interval out of bounds*')) {
+        if (-not ($lines -like 'sleep lateness out of bounds*')) {
             return
         }
 
@@ -192,7 +192,7 @@ finally {
     }
 
     $left = @($publishes.Values) + @($baseTree) | Where-Object { Test-Path $_ }
-    Write-Out "## runs that failed: $failed; runs marked out by their tick interval: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $($left -join ', ')"
+    Write-Out "## runs that failed: $failed; runs marked out by their sleep lateness: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $($left -join ', ')"
     Write-Out "DONE $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 }
 
