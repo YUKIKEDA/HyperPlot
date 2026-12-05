@@ -28,6 +28,8 @@ Before writing XML docs or comments, read `.agents/skills/english-writing/SKILL.
 
 Japanese documents use plain form (常体), keep identifiers and code in English, and are checked with `.agents/skills/natural-japanese/` by someone other than their author when they are published.
 
+The skill's `scripts/lint.py` runs on this machine. Run it from the skill's folder as `uv run scripts/lint.py --genre tech <file>` with `PYTHONUTF8=1` set: `uv` installs `sudachipy` from the script's own header, and without UTF-8 the cp932 console stops the output with `UnicodeEncodeError`. "`sudachipy` is not installed" is not a reason to skip the lint. PRs #714 and #729 first left it unchecked for that reason, and #729's review asked for it.
+
 ```text
 # BAD — /// <summary>列のチャンクを返す。</summary>
 # GOOD — /// <summary>Returns the chunk of the column that holds the row.</summary>
