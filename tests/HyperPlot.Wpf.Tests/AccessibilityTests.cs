@@ -205,36 +205,11 @@ public sealed class AccessibilityTests(WpfThread wpf)
         {
             var drawn = View.FramesDrawn;
             var clock = Stopwatch.StartNew();
-            var raced = false;
             for (var i = 0; View.Engine.LastFrameSkipped || (View.FramesDrawn == drawn && i < 100); i++)
             {
                 Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), "The engine skipped the view's ticks for 60 s.");
                 View.Render();
-
-                // Temporary (Issue #732): once a frame is drawn, the GPU's frames are held at two unfinished, and the engine
-                // asks for a frame, so that WPF's tick in the pump skips; a tick of the view's own stands for it, in case the
-                // pump runs none.
-                var race = !raced && View.FramesDrawn != drawn;
-                if (race)
-                {
-                    raced = true;
-                    var backend = View.Backend;
-                    backend.Timer.TestHold = _ => true;
-                    for (var k = 0; k < 10 && backend.FramesInFlight < 2; k++)
-                    {
-                        View.Engine.RequestFrame();
-                        View.Render();
-                    }
-
-                    View.Engine.RequestFrame();
-                    View.Tick();
-                }
-
                 WpfThread.Pump();
-                if (race)
-                {
-                    View.Backend.Timer.TestHold = null;
-                }
             }
 
             Assert.False(View.Engine.LastFrameSkipped, "The engine skipped the view's last tick.");
