@@ -15,7 +15,7 @@ BannedSymbols.txt            エンジン側で禁止する API（実時間・�
 .editorconfig                命名・スタイル・解析ルールの重大度
 .csharpierrc.json            フォーマッタ（CSharpier）の設定
 .config/dotnet-tools.json    ローカルツール（CSharpier）
-build.ps1                    ローカルのゲート（CI も同じスクリプトを実行する）
+build.ps1                    CI のゲート（ローカルでも実行できる）
 src/                         ライブラリ（HyperPlot.*、NuGet パッケージになる）
 tests/                       テスト（src/ の各プロジェクトに対応する *.Tests）
 samples/                     サンプル（NativeAOT の検査に使う、WPF を使わないサンプルを含む）
@@ -52,7 +52,8 @@ docs/                        要件・設計・判断・ロードマップ・規
 
 ## ビルドとゲート
 
-- PR を出す前に `./build.ps1` を通す。ツールの復元、CSharpier の検査、復元、Release と Debug のビルド、全テストプロジェクトの実行を行う。CI も同じスクリプトを Windows と Linux で回す（Windows がマージの条件）
+- `./build.ps1` は、ツールの復元、CSharpier の検査、復元、Release と Debug のビルド、全テストプロジェクトの実行を行う。CI がこれを Windows と Linux で回す（Windows がマージの条件）
+- PR を出す前に手元で通すのは、CSharpier の検査、警告をエラーにしたビルド、変えたコードにかかわるテストのクラスだけ。選び方は `.cursor/rules/engineering.mdc` の「Gate」にある
 - 警告は最初からすべてエラー（`TreatWarningsAsErrors`）。ビルドを通すために `NoWarn` や `#pragma warning disable` を足さない。ルールがこのリポジトリに合わない場合は、理由をコメントに書いて `.editorconfig` を変え、PR でそう明記する
 - `src/` のライブラリは `IsAotCompatible`。trim / AOT の警告もエラーになる。例外は `HyperPlot.Wpf` だけで、WPF 自体が NativeAOT で発行できないため、自身のプロジェクトファイルで `IsAotCompatible` を `false` にする。それでも自前のリフレクションは使わない。NativeAOT の検査は、WPF を使わずに Core と `HyperPlot.Rendering.D3D11` を使うサンプルで行う
 - エンジン側（`src/` のうち `HyperPlot.Wpf` と `HyperPlot.Testing` 以外）では `BannedSymbols.txt` の API がビルドエラーになる。時刻は `TimeProvider` から取る（設計書 §8.3）
