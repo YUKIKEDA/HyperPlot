@@ -11,6 +11,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $outRuns = 0
+$keptOut = @()
 
 # A run of a scene that queries a frame every 16.7 ms. A run whose sleeps woke too late
 # (benchmarks/Shared/TickTimer.cs, Issue #702) does not count: it is counted and run again, two times at most.
@@ -27,6 +28,9 @@ function Invoke-Paced([scriptblock] $run) {
 
         $script:outRuns++
     }
+
+    # Out in all three runs: named in the last line, apart from the runs that passed when run again.
+    $script:keptOut += $ExecutionContext.InvokeCommand.ExpandString("$run".Trim())
 }
 
 try {
@@ -57,5 +61,5 @@ finally {
         Remove-Item $File
     }
 
-    Write-Output "runs marked out by their sleep lateness: $outRuns"
+    Write-Output "runs marked out by their sleep lateness: $outRuns; out in all three runs: $(if ($keptOut) { $keptOut -join ', ' } else { 'none' })"
 }

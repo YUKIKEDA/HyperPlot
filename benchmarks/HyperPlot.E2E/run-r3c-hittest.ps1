@@ -36,6 +36,7 @@ $clockLog = "$Out.clocks.csv"
 $exe = Join-Path $publish 'HyperPlot.E2E.exe'
 $stopped = $false
 $outRuns = 0
+$keptOut = @()
 
 function Write-Out([string] $text) {
     $text | Out-File -FilePath $Out -Append -Encoding utf8
@@ -62,6 +63,9 @@ function Invoke-Step([string] $name, [int] $minutes, [string[]] $arguments) {
 
         $script:outRuns++
     }
+
+    # Out in all three runs: named in the last line, apart from the runs that passed when run again.
+    $script:keptOut += $name
 }
 
 # One run of a step; returns the lines the scene printed.
@@ -161,6 +165,6 @@ finally {
         }
     }
 
-    Write-Out "## stopped early: $stopped; runs marked out by their sleep lateness: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
+    Write-Out "## stopped early: $stopped; runs marked out by their sleep lateness: $outRuns; out in all three runs: $(if ($keptOut) { $keptOut -join ', ' } else { 'none' }); cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
     Write-Out "DONE $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 }
