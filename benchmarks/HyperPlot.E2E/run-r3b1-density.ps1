@@ -21,6 +21,7 @@ $clockLog = "$Out.clocks.csv"
 $exe = Join-Path $publish 'HyperPlot.E2E.exe'
 $failed = 0
 $outRuns = 0
+$keptOut = @()
 
 function Write-Out([string] $text) {
     $text | Out-File -FilePath $Out -Append -Encoding utf8
@@ -54,6 +55,9 @@ function Invoke-Scene([string] $name, [string[]] $arguments, [scriptblock] $prep
 
         $script:outRuns++
     }
+
+    # Out in all three runs: named in the last line, apart from the runs that passed when run again.
+    $script:keptOut += $name
 }
 
 # Deletes the 1e9 files of a distribution, so that the scene writes them again unbuffered: not in the page cache.
@@ -137,6 +141,6 @@ finally {
         }
     }
 
-    Write-Out "## runs that failed: $failed; runs marked out by their sleep lateness: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data9, $data8, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
+    Write-Out "## runs that failed: $failed; runs marked out by their sleep lateness: $outRuns; out in all three runs: $(if ($keptOut) { $keptOut -join ', ' } else { 'none' }); cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $(@($data9, $data8, $publish) | Where-Object { Test-Path $_ } | Join-String -Separator ', ')"
     Write-Out "DONE $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 }

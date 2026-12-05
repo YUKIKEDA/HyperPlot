@@ -25,6 +25,7 @@ $machineLog = "$Out.machine.log"
 $clockLog = "$Out.clocks.csv"
 $failed = 0
 $outRuns = 0
+$keptOut = @()
 $ran =[System.Collections.Generic.List[object]]::new()
 
 function Write-Out([string] $text) {
@@ -75,6 +76,9 @@ function Invoke-Scene([string] $name, [string] $program, [string[]] $arguments) 
 
         $script:outRuns++
     }
+
+    # Out in all three runs: named in the last line, apart from the runs that passed when run again.
+    $script:keptOut += $name
 }
 
 # One run of the scene; a run that fails or passes its time limit is written and counted, and the next runs. Returns the
@@ -192,7 +196,7 @@ finally {
     }
 
     $left = @($publishes.Values) + @($baseTree) | Where-Object { Test-Path $_ }
-    Write-Out "## runs that failed: $failed; runs marked out by their sleep lateness: $outRuns; cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $($left -join ', ')"
+    Write-Out "## runs that failed: $failed; runs marked out by their sleep lateness: $outRuns; out in all three runs: $(if ($keptOut) { $keptOut -join ', ' } else { 'none' }); cleaned up $(Get-Date -Format 'HH:mm:ss'); left: $($left -join ', ')"
     Write-Out "DONE $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 }
 
