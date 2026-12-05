@@ -301,8 +301,10 @@ internal sealed partial class PlotPlan : IDisposable
 
     /// <summary>
     /// Gets a value indicating whether the last Render was provisional (row W1b1): a layer drew results older than its
-    /// columns or nothing yet, a domain learned without every chunk's statistics, or M4 read a pyramid not built. A layer
-    /// that failed does not make it provisional. Always false for a render that waits.
+    /// columns or nothing yet, a domain learned without every chunk's statistics, M4 read a pyramid not built, or the last
+    /// recording drew a stand-in for what the budget left out (<see cref="LayerPlan.RecordedProvisional"/>). A layer that
+    /// failed does not make it provisional. For a render that waits, only the stand-in counts, and
+    /// <see cref="MarkRounds"/> sets it once after the last round (design §5.5.2 "待つ `Render` の印").
     /// </summary>
     internal bool IsProvisional { get; private set; }
 
@@ -817,8 +819,10 @@ internal sealed partial class PlotPlan : IDisposable
         }
 
         // While a frame is provisional, the next one learns and extracts again (row W1b1): the statistics, the pyramids, and
-        // the workers' results fill in between frames.
-        var learn = ranges || scales || ValuesChanged() || IsProvisional;
+        // the workers' results fill in between frames. A render that waits has them all, and its mark says only that pages
+        // were left out, which the next round records again (design §5.5.2 "ヘッドレス"): learning again in each round would
+        // record in each, and the safety valve would never end the rounds.
+        var learn = ranges || scales || ValuesChanged() || (IsProvisional && !Waits);
         var extract = learn || _viewChanged;
         _viewChanged = false;
         if (learn)
@@ -1112,6 +1116,20 @@ internal sealed partial class PlotPlan : IDisposable
 
         _spec = _pendingSpec;
         (_pendingSpec, _pendingExtract, _pendingRecord, _pendingKeep) = (null, false, false, false);
+    }
+
+    /// <summary>
+    /// Sets <see cref="IsProvisional"/> once after the last round of a render that waits, the round at the cap included
+    /// (design §5.5.2 "待つ `Render` の印"), by the display's test of the last recording: a page with no slot, a density tile
+    /// not sent, or a page that holds fewer points than the layer's step draws. Nothing for a render that does not wait, whose
+    /// <see cref="Finish"/> sets it.
+    /// </summary>
+    internal void MarkRounds()
+    {
+        if (Waits)
+        {
+            IsProvisional = RecordedProvisional();
+        }
     }
 
     /// <summary>Releases the pyramids, and gives up the makings without waiting for them (Issue #297 Decision 8).</summary>
@@ -2748,7 +2766,11 @@ internal sealed partial class PlotPlan : IDisposable
         return false;
     }
 
-    /// <summary>Returns whether a layer of the last recording drew a stand-in, an image's tile from an ancestor (Issue #319).</summary>
+    /// <summary>
+    /// Returns whether a layer of the last recording drew a stand-in for what the budget left out
+    /// (<see cref="LayerPlan.RecordedProvisional"/>): an image's tile from an ancestor (Issue #319), a page of points with no
+    /// slot or that holds fewer points than the layer's step draws, or a density tile not sent.
+    /// </summary>
     private bool RecordedProvisional()
     {
         foreach (var panel in _panels)

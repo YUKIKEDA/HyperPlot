@@ -965,6 +965,169 @@ public sealed class SharedCacheTests : IDisposable
     }
 
     /// <summary>
+    /// A waiting Render that ends with pages left outside the budget is provisional (design §5.5.2 "待つ `Render` の印", Issue
+    /// #739): the mark is set after its last round, by the display's test; the next Render, whose pages all come, clears it
+    /// and does not learn again for the mark.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 7 pages. Engine P: a Points layer of 7 pages, which fill the budget at step 0, drawn alone until it is
+    ///   not provisional and holds them all. Renderer Q, which waits: a Points layer of 2 other pages.
+    ///
+    /// Steps:
+    /// - In one tick, draw P and render Q. In the next tick, render Q alone.
+    ///
+    /// Expected:
+    /// - The first Render: the tick is known full, so Q's 2 pages get no slot; its rounds end under the cap, its layer missed
+    ///   pages, and both its plan and Q are provisional.
+    /// - The second Render: every run of Q's list is on a page on the GPU, Q and its plan are not provisional, and the plan
+    ///   learned no more times than in the first Render.
+    /// </remarks>
+    [Fact]
+    public void IsProvisional_WaitingRenderLeavingPagesOutsideTheBudget_IsSetAndTheNextRenderClearsIt()
+    {
+        var table = Table(7, 2);
+        var backend = new NullBackend { Images = new ResidencyCache(7 * Page) };
+        using var p = Engine(backend, Spec(table, Points(table, 0)));
+        Until(() => Settled(p, backend) && backend.Images.Points.PagesInUse == 7, () => Draw(backend, p), "P did not fill the budget");
+        using var q = new HeadlessRenderer(backend, 640, 360, _pool);
+        var spec = Spec(table, Points(table, 1));
+
+        Draw(backend, p);
+        q.Render(spec);
+        Assert.True(backend.Images.FullThisFrame, "the tick of Q's first Render is known full");
+        Assert.False(q.Capped, $"Q's first Render took {q.Rounds} rounds and was capped.");
+        Assert.True(Layer(q).MissedPages, "Q's layer missed pages in its first Render");
+        Assert.True(q.Plan!.IsProvisional, "Q's plan is provisional after a Render that left pages out");
+        Assert.True(q.IsProvisional, "Q is provisional after a Render that left pages out");
+        var learnings = q.Plan.Learnings;
+
+        q.Render(spec);
+        Assert.All(q.Plan.List.ResidentRuns.ToArray(), run => Assert.True(run.Slot >= 0, "every run of Q's second Render is on a page on the GPU"));
+        Assert.False(q.Plan.IsProvisional, "Q's plan is not provisional after a Render whose pages all came");
+        Assert.False(q.IsProvisional, "Q is not provisional after a Render whose pages all came");
+        Assert.Equal(learnings, q.Plan.Learnings);
+    }
+
+    /// <summary>
+    /// A waiting Render that ends at the cap on its rounds is provisional when its last round left pages out (design §5.5.2
+    /// "待つ `Render` の印", Issue #742's Decision 12).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 7 pages, and nothing else on the backend. Renderer Q, which waits, its cap set to 1 round: a Points
+    ///   layer of 3 pages (above 131,072 rows, so on the index path). The first round asks for the 3 pages, which no round
+    ///   has sent yet.
+    ///
+    /// Steps:
+    /// - Render Q. Render it again with the cap no longer set.
+    ///
+    /// Expected:
+    /// - The first Render: 1 round, at the cap; the runs of its list on no page; Q is provisional.
+    /// - The second Render: not at the cap; every run on a page on the GPU; Q is not provisional.
+    /// </remarks>
+    [Fact]
+    public void IsProvisional_WaitingRenderAtTheCap_IsSet()
+    {
+        var table = Table(3);
+        var backend = new NullBackend { Images = new ResidencyCache(7 * Page) };
+        using var q = new HeadlessRenderer(backend, 640, 360, _pool) { MaxRounds = 1 };
+        var spec = Spec(table, Points(table, 0));
+
+        q.Render(spec);
+        Assert.Equal((1, true), (q.Rounds, q.Capped));
+        Assert.All(q.Plan!.List.ResidentRuns.ToArray(), run => Assert.True(run.Slot < 0, "no run of the Render at the cap is on a page"));
+        Assert.True(q.IsProvisional, "Q is provisional after a Render that ended at the cap with pages left out");
+
+        q.MaxRounds = null;
+        q.Render(spec);
+        Assert.False(q.Capped, "the second Render did not end at the cap");
+        Assert.All(q.Plan.List.ResidentRuns.ToArray(), run => Assert.True(run.Slot >= 0, "every run of the second Render is on a page on the GPU"));
+        Assert.False(q.IsProvisional, "Q is not provisional after a Render whose pages all came");
+    }
+
+    /// <summary>
+    /// After a waiting Render of a figure, the renderer is provisional when any plot's plan is (design §5.5.2 "待つ `Render`
+    /// の印", Issue #742's Decision 7): the same OR as the engine's, whichever cell holds the plot that left pages out.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 7 pages. Engine P: a Points layer of 7 pages, which fill the budget at step 0, drawn alone until it is
+    ///   not provisional and holds them all. Renderer Q, which waits. A plot of a Points layer of 2 other pages, and a plot
+    ///   of a line of 1,000 points, which draws no page.
+    ///
+    /// Steps:
+    /// - In one tick, draw P and render Q's figure of the points' plot and the line's, side by side. In the next tick, draw
+    ///   P and render the figure of the line's plot and the points', side by side.
+    ///
+    /// Expected:
+    /// - Each time: the tick is known full; the points' plan is provisional and the line's is not; Q is provisional.
+    /// </remarks>
+    [Fact]
+    public void IsProvisional_FigureOfOnePlotLeavingPagesOut_IsSet()
+    {
+        var table = Table(7, 2);
+        var backend = new NullBackend { Images = new ResidencyCache(7 * Page) };
+        using var p = Engine(backend, Spec(table, Points(table, 0)));
+        Until(() => Settled(p, backend) && backend.Images.Points.PagesInUse == 7, () => Draw(backend, p), "P did not fill the budget");
+        using var q = new HeadlessRenderer(backend, 640, 360, _pool);
+        var (points, line) = (Spec(table, Points(table, 1)), Line());
+
+        foreach (var (figure, at) in new[] { (Figure.HConcat(points, line), 0), (Figure.HConcat(line, points), 1) })
+        {
+            Draw(backend, p);
+            q.Render(figure);
+            Assert.True(backend.Images.FullThisFrame, "the tick of Q's Render is known full");
+            var plans = q.Figure!.Plans;
+            Assert.True(plans[at].IsProvisional, $"the points' plan in cell {at} is provisional");
+            Assert.False(plans[1 - at].IsProvisional, $"the line's plan in cell {1 - at} is not provisional");
+            Assert.True(q.IsProvisional, $"Q is provisional with the points' plot in cell {at}");
+        }
+    }
+
+    /// <summary>
+    /// The renderer's mark keeps the value of the last Render of a plot or a figure (design §5.5.2 "待つ `Render` の印", Issue
+    /// #742's Decision 10): false before the first; a Render that throws, a Render of a list, and a clear leave it.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A budget of 7 pages. Engine P: a Points layer of 7 pages, which fill the budget at step 0, drawn alone until it is
+    ///   not provisional and holds them all. Renderer Q, which waits: a Points layer of 2 other pages.
+    ///
+    /// Steps:
+    /// - Read Q's mark. In one tick, draw P and render Q's plot. Then render, in turn: the plot with a theme whose color bar
+    ///   is -1 pixel thick, a figure of the plot with a spacing of -1, an empty list; and clear Q's image.
+    ///
+    /// Expected:
+    /// - False before the first Render; true after it, a Render that left pages out. Each Render that throws throws
+    ///   <see cref="ArgumentException"/>, and after each, after the list, and after the clear, Q is still provisional.
+    /// </remarks>
+    [Fact]
+    public void IsProvisional_RendersThatDoNotDrawAPlot_KeepTheLastRendersValue()
+    {
+        var table = Table(7, 2);
+        var backend = new NullBackend { Images = new ResidencyCache(7 * Page) };
+        using var p = Engine(backend, Spec(table, Points(table, 0)));
+        Until(() => Settled(p, backend) && backend.Images.Points.PagesInUse == 7, () => Draw(backend, p), "P did not fill the budget");
+        using var q = new HeadlessRenderer(backend, 640, 360, _pool);
+        var spec = Spec(table, Points(table, 1));
+        Assert.False(q.IsProvisional, "Q is not provisional before its first Render");
+
+        Draw(backend, p);
+        q.Render(spec);
+        Assert.True(q.IsProvisional, "Q is provisional after a Render that left pages out");
+
+        _ = Assert.Throws<ArgumentException>(() => q.Render(spec with { Theme = spec.Theme with { ColorBarThickness = -1 } }));
+        Assert.True(q.IsProvisional, "a Render of a plot that throws leaves the mark");
+        _ = Assert.Throws<ArgumentException>(() => q.Render(Figure.HConcat(spec) with { Spacing = -1 }));
+        Assert.True(q.IsProvisional, "a Render of a figure that throws leaves the mark");
+        q.Render(new RenderList());
+        Assert.True(q.IsProvisional, "a Render of a list leaves the mark");
+        q.Clear(new Color(255, 255, 255, 255));
+        Assert.True(q.IsProvisional, "a clear leaves the mark");
+    }
+
+    /// <summary>
     /// The LRU order counts by the cache's frame, not by the stage (design §5.5.2 "1 つの LRU", §8.4 "段の見分け方と段の番号"):
     /// pages last used in an earlier frame are let go of for another plan's, however many stages that frame had.
     /// </summary>

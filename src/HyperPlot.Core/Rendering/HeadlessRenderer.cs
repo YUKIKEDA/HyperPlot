@@ -60,6 +60,17 @@ public sealed class HeadlessRenderer : IDisposable
     /// </summary>
     public double PointFraction { get; private set; } = 1;
 
+    /// <summary>
+    /// Gets a value indicating whether the last <see cref="Render(PlotSpec)"/> or <see cref="Render(FigureSpec)"/> was
+    /// provisional (design §5.5.2 "待つ `Render` の印"): true when its last round, the round at the cap on the rounds
+    /// included, drew a stand-in for what the budget left out, such as a page of points with no slot on the GPU; for a
+    /// figure, when that holds for any of its plots. The image then lacks some points in view. It is the result of the last
+    /// render: the pages read already are sent by the next render, which goes on from them. There is no event; an
+    /// application that wants to tell the user reads it. False before the first render; a render that throws leaves it,
+    /// and <see cref="Render(RenderList)"/> and <see cref="Clear"/> do not change it.
+    /// </summary>
+    public bool IsProvisional { get; private set; }
+
     /// <summary>Gets the render target the renderer draws to: <see cref="Interaction.PlotEngine.Target"/>.</summary>
     internal IRenderTarget Target => _target;
 
@@ -195,6 +206,8 @@ public sealed class HeadlessRenderer : IDisposable
 
             (Rounds, Capped) = (rounds, capped);
             PointFraction = _plan.PointFraction;
+            _plan.MarkRounds();
+            IsProvisional = _plan.IsProvisional;
             if (overlay is { Commands.Length: > 0 })
             {
                 _backend.Draw(_target, overlay);
@@ -425,6 +438,7 @@ public sealed class HeadlessRenderer : IDisposable
 
             (Rounds, Capped) = (rounds, capped);
             PointFraction = DrawnFraction(_figure);
+            IsProvisional = MarkRounds(_figure);
             if (overlay is { Commands.Length: > 0 })
             {
                 _backend.Draw(_target, overlay);
@@ -498,6 +512,20 @@ public sealed class HeadlessRenderer : IDisposable
         }
 
         return least;
+    }
+
+    // Marks each drawn plot after the last round and returns whether any is provisional (design §5.5.2 "待つ `Render` の
+    // 印"): the same OR as the engine's. A cell under a pixel draws no plot, and so marks none.
+    private static bool MarkRounds(FigurePlan figure)
+    {
+        var (plans, provisional) = (figure.Plans, false);
+        for (var i = 0; i < figure.Drawn; i++)
+        {
+            plans[i].MarkRounds();
+            provisional |= plans[i].IsProvisional;
+        }
+
+        return provisional;
     }
 
     private void DrawFigure(FigureSpec figure)
