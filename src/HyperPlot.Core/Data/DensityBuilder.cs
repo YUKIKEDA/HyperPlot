@@ -73,7 +73,7 @@ internal sealed unsafe class DensityBuilder : IDisposable
             for (var tile = from; tile < to; tile++)
             {
                 var bound = LargestBinBound(rows, tiles[tile], rows[tiles[tile]].Level + DensityTiles.BinLevels);
-                level += DensityTiles.EntryBytes + ((long)DensityTiles.BinCount * DensityTiles.BytesPerBinFor(bound));
+                level += DensityTiles.EntryBytes + ((long)DensityTiles.BinCount * DensityTiles.BytesPerBinFor(bound)) + DensityTiles.BlockBytes;
             }
 
             if (estimated + level > budget)
@@ -384,18 +384,37 @@ internal sealed unsafe class DensityBuilder : IDisposable
         }
     }
 
-    // Writes the work tile at the width of its largest bin, keeps the largest for the directory, and empties the work tile
-    // for the group's next tile.
+    // Writes the work tile at the width of its largest bin, then the largest bin of each block of 16 × 16 bins (design
+    // §5.5.2 "最大のビン", Issue #572), keeps the largest for the directory, and empties the work tile for the group's next tile.
     private void Pack(int tile, Span<ulong> bins)
     {
-        ulong largest = 0;
-        foreach (var bin in bins)
+        Span<ulong> blocks = stackalloc ulong[DensityTiles.BlockCount];
+        blocks.Clear();
+        for (var y = 0; y < DensityTiles.Side; y++)
         {
-            largest = Math.Max(largest, bin);
+            var row = bins.Slice(y * DensityTiles.Side, DensityTiles.Side);
+            var blockRow = blocks.Slice(y / DensityTiles.BlockSide * DensityTiles.BlocksPerSide, DensityTiles.BlocksPerSide);
+            for (var bx = 0; bx < DensityTiles.BlocksPerSide; bx++)
+            {
+                var most = blockRow[bx];
+                foreach (var bin in row.Slice(bx * DensityTiles.BlockSide, DensityTiles.BlockSide))
+                {
+                    most = Math.Max(most, bin);
+                }
+
+                blockRow[bx] = most;
+            }
+        }
+
+        ulong largest = 0;
+        foreach (var most in blocks)
+        {
+            largest = Math.Max(largest, most);
         }
 
         var width = DensityTiles.BytesPerBinFor(largest);
-        var block = NativeMemory.AlignedAlloc((nuint)(DensityTiles.BinCount * width), Alignment);
+        var block = NativeMemory.AlignedAlloc((nuint)((DensityTiles.BinCount * width) + DensityTiles.BlockBytes), Alignment);
+        blocks.CopyTo(new Span<ulong>((byte*)block + (DensityTiles.BinCount * width), DensityTiles.BlockCount));
 
         // The block holds BinCount bins of the width.
         var packed = new Span<byte>(block, DensityTiles.BinCount * width);

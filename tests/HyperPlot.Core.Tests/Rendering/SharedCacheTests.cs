@@ -16,9 +16,12 @@ namespace HyperPlot.Tests;
 /// The engines and renderers draw on one null backend. A layer of k pages holds k × 65,536 seeded uniform points over [0,
 /// 100]², drawn whole on 640 × 360 without guides at markers of 1 DIP, so that its predicted time and count stay far under
 /// their thresholds and only the budget decides; it needs k × 786,432 bytes. An engine's frame is followed by the wait for
-/// the reads, so that the ticks a page takes do not depend on the workers' speed. The tests do not run in parallel: their
-/// tables hold up to 31 pages a layer, and the engines' frames wait for the shared pool. The waits that draw until a state
-/// comes end at <see cref="Deadline"/>, 60 s: a watchdog, far above the time they take (the whole class ran in 48 s in a
+/// the reads, so that the ticks a page takes do not depend on the workers' speed. That wait is for the reads only: an
+/// index that published its full snapshot still builds its density tiles on the pool, a layer stays provisional until they
+/// are done, and the pool decides in which tick each index publishes its full snapshot. A test that counts ticks to the
+/// first frame that is not provisional waits for the builds before it counts (<see
+/// cref="Reads_TwoEnginesInTurn_KeptThroughTheTick"/>). The tests do not run in parallel: their tables hold up to 31 pages
+/// a layer, and the engines' frames wait for the shared pool. The waits that draw until a state comes end at <see cref="Deadline"/>, 60 s: a watchdog, far above the time they take (the whole class ran in 48 s in a
 /// Debug build); a test that reaches it fails, so a slow machine fails it, never passes it. The upload of the rasters ends
 /// once 20 ticks in a row send nothing after something was sent (every tile in view is there), or at 30 s.
 /// </remarks>
@@ -212,7 +215,8 @@ public sealed class SharedCacheTests : IDisposable
     /// <summary>
     /// The reads of a view drawn in turn with another on the same backend are kept through the tick (design §5.5.2 "読みの
     /// 場所"; the spike's ReadCancellation_TwoEnginesInTurn of Issue #656, in the form the design asks for): the view's
-    /// provisional mark goes in as many ticks as when it is drawn alone, and its pages are read once each.
+    /// provisional mark goes in as many ticks as when it is drawn alone, the other view's a tick later only when the tick's
+    /// upload cannot hold both views' pages, and the pages are read once each.
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -221,22 +225,29 @@ public sealed class SharedCacheTests : IDisposable
     ///   still. The cache's hook counts the reads.
     ///
     /// Steps:
-    /// - Draw ticks until each Points layer has scanned its full snapshot and is no longer provisional, at most 200 ticks
-    ///   after its first full scan. Count the ticks from the first full scan to the first tick that is not provisional.
+    /// - Draw one tick, which starts the indexes' builds, and wait until every build is complete, its density tiles
+    ///   included: each Points layer then scans its full snapshot in the first tick counted, whenever the pool ends the
+    ///   builds. Draw ticks until each Points layer is no longer provisional, at most 200 ticks after its first full scan.
+    ///   Count the ticks from the first full scan to the first tick that is not provisional.
+    /// - Without the wait, the pool decided the count (PR #703, Issue #702): a layer is provisional until its index has
+    ///   built its density tiles, after its full snapshot; and A and B scanned their full snapshots in one tick or in two.
     ///
     /// Expected:
-    /// - A takes as many ticks with B as alone, and so does B's Points layer; the reads are 3 alone and with the line, and
-    ///   6 with B's Points layer.
+    /// - A takes as many ticks with the line and with B's Points layer as alone. B's Points layer takes one tick more: the
+    ///   upload of a tick, <see cref="ResidencyCache.FrameUpload"/> (4,194,304 bytes), holds 5 of the 6 pages of 786,432
+    ///   bytes that A and then B ask for in the same tick, and B's last page is sent in the next tick (design §5.5.2 "1
+    ///   tick に送る量").
+    /// - The reads are 3 alone and with the line, and 6 with B's Points layer: each page is read once.
     /// </remarks>
     [Fact]
-    public void Reads_TwoEnginesInTurn_ClearAsAlone()
+    public void Reads_TwoEnginesInTurn_KeptThroughTheTick()
     {
         var alone = Clear(mode: 0);
         var line = Clear(mode: 1);
         var points = Clear(mode: 2);
         Assert.Equal(3, alone.Reads);
         Assert.Equal((alone.A, 3), (line.A, line.Reads));
-        Assert.Equal((alone.A, alone.A, 6), (points.A, points.B, points.Reads));
+        Assert.Equal((alone.A, alone.A + 1, 6), (points.A, points.B, points.Reads));
     }
 
     /// <summary>
@@ -1152,9 +1163,10 @@ public sealed class SharedCacheTests : IDisposable
     }
 
     /// <summary>
-    /// Draws engine A of a Points layer of 3 pages alone or before an engine B, as <see cref="Reads_TwoEnginesInTurn_ClearAsAlone"/>
-    /// says, and returns the ticks each Points layer took from its first full scan to its first tick not provisional, and
-    /// the reads.
+    /// Draws engine A of a Points layer of 3 pages alone or before an engine B, as <see
+    /// cref="Reads_TwoEnginesInTurn_KeptThroughTheTick"/> says: one tick, the wait until every index is complete, then the
+    /// counted ticks. Returns the ticks each Points layer took from its first full scan to its first tick not provisional,
+    /// and the reads.
     /// </summary>
     private (int A, int B, int Reads) Clear(int mode)
     {
@@ -1165,6 +1177,24 @@ public sealed class SharedCacheTests : IDisposable
         using var a = Engine(backend, Spec(table, Points(table, 0)));
         using var b = mode == 0 ? null : Engine(backend, mode == 1 ? Line() : Spec(table, Points(table, 1)));
         var (full, cleared) = (new[] { -1, -1 }, new[] { -1, -1 });
+
+        // The first tick starts the indexes' builds; the counted ticks begin once every build is complete, so that each
+        // Points layer scans its full snapshot in the first counted tick, whenever the pool ends the builds.
+        Draw(backend, a);
+        if (b is not null)
+        {
+            Draw(backend, b);
+        }
+
+        foreach (var engine in new[] { a, b })
+        {
+            if (engine?.Plan?.Panels[0].Layers is [IndexedPointPlan part, ..])
+            {
+                Assert.False(Scanned(engine, backend), "A Points layer scanned its full snapshot in the tick that started its build.");
+                Eventually.Completes(part.SpatialIndex!.WhenComplete());
+            }
+        }
+
         var clock = Stopwatch.StartNew();
         for (var tick = 0; cleared[0] < 0 || (mode == 2 && cleared[1] < 0); tick++)
         {
