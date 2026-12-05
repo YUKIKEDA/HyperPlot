@@ -79,7 +79,7 @@ public sealed class RenderingMarkTests(WpfThread wpf)
         Assert.True(record.Full, $"Only {record.Count} Rendering events came within {Bound.TotalSeconds} s ({Events + 1} expected).");
         AssertOneTickAnEvent(record, 0, record.Count - 1);
         Assert.True(
-            record.Samples[^1].Drawn > record.Samples[0].Drawn,
+            record.Last.Drawn > record.Samples[0].Drawn,
             $"The view drew no frame during the {Events} events ({record.Samples[0].Drawn} drawn before them)."
         );
     }
@@ -121,8 +121,8 @@ public sealed class RenderingMarkTests(WpfThread wpf)
         Assert.True(record.Full, $"Only {record.Count} Rendering events came within {Bound.TotalSeconds} s ({InARow + 1} expected).");
         AssertOneTickAnEvent(record, 0, record.Count - 1);
         Assert.True(
-            record.Samples[^1].Drawn > record.Samples[0].Drawn && record.Samples[^1].OtherDrawn > record.Samples[0].OtherDrawn,
-            $"A view drew no frame during the {InARow} events: {record.Samples[0].Drawn} → {record.Samples[^1].Drawn} and {record.Samples[0].OtherDrawn} → {record.Samples[^1].OtherDrawn}."
+            record.Last.Drawn > record.Samples[0].Drawn && record.Last.OtherDrawn > record.Samples[0].OtherDrawn,
+            $"A view drew no frame during the {InARow} events: {record.Samples[0].Drawn} → {record.Last.Drawn} and {record.Samples[0].OtherDrawn} → {record.Last.OtherDrawn}."
         );
     }
 
@@ -201,7 +201,7 @@ public sealed class RenderingMarkTests(WpfThread wpf)
         );
         AssertOneTickAnEvent(record, 0, InARow);
         AssertOneTickAnEvent(record, again + 1, record.Count - 1);
-        var (hooked, last) = (record.Samples[again + 1], record.Samples[^1]);
+        var (hooked, last) = (record.Samples[again + 1], record.Last);
         Assert.True(
             last.Drawn > hooked.Drawn && last.OtherDrawn > hooked.OtherDrawn,
             $"A view drew no frame after the views hooked again: {hooked.Drawn} → {last.Drawn} and {hooked.OtherDrawn} → {last.OtherDrawn}."
@@ -325,6 +325,9 @@ public sealed class RenderingMarkTests(WpfThread wpf)
         public int Count { get; private set; }
 
         public bool Full => Count == Samples.Length;
+
+        /// <summary>Gets the last event recorded, not the last element of <see cref="Samples"/>, which a test that stops early leaves empty.</summary>
+        public Sample Last => Samples[Count - 1];
 
         public void Add(Sample sample) => Samples[Count++] = sample;
 
