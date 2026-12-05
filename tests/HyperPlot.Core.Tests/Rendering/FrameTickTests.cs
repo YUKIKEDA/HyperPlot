@@ -399,15 +399,16 @@ public sealed class FrameTickTests : IDisposable
     /// Preconditions:
     /// - An inner engine of a line, on the outer engine's backend or on another. The outer engine of a line whose y scale
     ///   is a user's identity scale that, at its first call once the specs are set, draws the inner engine and keeps what it
-    ///   throws. A reference engine of the same line and the same scale with no inner call, on a backend of its own.
+    ///   throws. A reference engine of the same line and the same scale with no inner call, on a backend of its own. The
+    ///   outer engine and the reference wait for their indexes.
     ///
     /// Steps:
     /// - Draw the outer engine and the reference.
     ///
     /// Expected:
-    /// - On the same backend: the inner frame threw <see cref="InvalidOperationException"/>, the inner engine drew nothing,
-    ///   and the outer list's segments are the reference's. On another: nothing was thrown, and the inner engine drew.
-    ///   Either way the outer engine recorded once, and no plan's frame is open.
+    /// - On the same backend: the inner frame threw <see cref="InvalidOperationException"/>, and the inner engine drew
+    ///   nothing. On another: nothing was thrown, and the inner engine drew. Either way the outer list's segments are the
+    ///   reference's, the outer engine recorded once, and no plan's frame is open.
     /// </remarks>
     [Theory]
     [InlineData(true)]
@@ -419,18 +420,18 @@ public sealed class FrameTickTests : IDisposable
         var scale = new Reentering(inner);
         using var outer = Engine(backend, Line() with { ScaleY = Scale.Transform(scale).WithDomain(-2, 2) });
         using var reference = Engine(new NullBackend(), Line() with { ScaleY = Scale.Transform(new Reentering(null)).WithDomain(-2, 2) });
+
+        // Both frames wait for the indexes: a frame that does not may learn the x domain before every chunk's statistics,
+        // and draw other ticks than the reference's.
+        (outer.WaitsForIndexes, reference.WaitsForIndexes) = (true, true);
         scale.Armed = true;
         outer.RenderFrame();
         reference.RenderFrame();
 
         Assert.Equal(sameBackend, scale.Caught is InvalidOperationException);
         Assert.Equal(sameBackend ? 0 : 1, inner.Plan!.Recordings);
-        if (sameBackend)
-        {
-            Assert.Equal(reference.Plan!.List.Segments.ToArray(), outer.Plan!.List.Segments.ToArray());
-        }
-
-        Assert.Equal(1, outer.Plan!.Recordings);
+        Assert.Equal(reference.Plan!.List.Segments.ToArray(), outer.Plan!.List.Segments.ToArray());
+        Assert.Equal(1, outer.Plan.Recordings);
         Assert.False(backend.Tick.PlanFrameOpen);
     }
 
@@ -471,6 +472,44 @@ public sealed class FrameTickTests : IDisposable
         Assert.Equal(scale.Before, scale.After);
         Assert.Equal(1234, scale.Before.Bytes);
         Assert.Equal((1, false), (a.Plan!.Recordings, backend.Tick.PlanFrameOpen));
+    }
+
+    /// <summary>
+    /// A user's <see cref="IScale"/> that draws its own engine in the engine's scan gets an
+    /// <see cref="InvalidOperationException"/> from the inner frame (design §8.4 "再入", PR #737's review, the owner's
+    /// decision of 2026-12-05): the inner call changes nothing of the open frame, its tick, or its recording.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - On one null backend, engine A of a line whose y scale is a user's identity scale that, at its first call once the
+    ///   spec is set, reads the tick, draws A with no mark, keeps what it throws, and reads the tick again; 1,234 bytes
+    ///   counted as staged in the tick, after A's first frame.
+    ///
+    /// Steps:
+    /// - Move A's view, so that its next frame records; draw A with no mark.
+    ///
+    /// Expected:
+    /// - The inner frame threw <see cref="InvalidOperationException"/>. Inside the outer frame, the tick's number, its upload
+    ///   count, and the cache's frame are the same after the throw as before it. A's frame recorded once; no plan's frame
+    ///   is open after.
+    /// </remarks>
+    [Fact]
+    public void Reentry_IScaleDrawsItsOwnEngine_ThrowsAndChangesNothing()
+    {
+        var backend = new NullBackend();
+        var scale = new Reentering(null, backend);
+        using var a = Engine(backend, Line() with { ScaleY = Scale.Transform(scale).WithDomain(-2, 2) });
+        a.RenderFrame();
+        backend.Images.Count(1234);
+        var recordings = a.Plan!.Recordings;
+        a.Views.SetView(new PanelId(0, 0), new PanelView2D(ViewRange.FromValues(1, 998), ViewRange.FromValues(-2, 2)));
+        (scale.Inner, scale.Armed) = (a, true);
+        a.RenderFrame();
+
+        _ = Assert.IsType<InvalidOperationException>(scale.Caught);
+        Assert.Equal(scale.Before, scale.After);
+        Assert.Equal(recordings + 1, a.Plan.Recordings);
+        Assert.False(backend.Tick.PlanFrameOpen);
     }
 
     /// <summary>
@@ -699,6 +738,9 @@ public sealed class FrameTickTests : IDisposable
     {
         private bool _drawn;
 
+        /// <summary>Gets or sets the engine drawn at the first call: the scale's own engine too.</summary>
+        public PlotEngine? Inner { get; set; } = inner;
+
         public bool Armed { get; set; }
 
         public Exception? Caught { get; private set; }
@@ -711,13 +753,13 @@ public sealed class FrameTickTests : IDisposable
 
         public void Forward(ReadOnlySpan<double> values, Span<double> destination)
         {
-            if (Armed && !_drawn && inner is not null)
+            if (Armed && !_drawn && Inner is { } engine)
             {
                 _drawn = true;
                 Before = Read();
                 try
                 {
-                    inner.RenderFrame();
+                    engine.RenderFrame();
                 }
                 catch (InvalidOperationException e)
                 {

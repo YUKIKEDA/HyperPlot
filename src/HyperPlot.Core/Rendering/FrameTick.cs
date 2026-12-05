@@ -109,14 +109,15 @@ public sealed class FrameTick
     /// </summary>
     /// <param name="tick">The user's last tick, 0 before its first; set to the tick it is in.</param>
     /// <param name="stamp">The host's mark of its display tick, compared for equality only; null for none.</param>
-    /// <param name="plan">The user's plan, null before it has one: a user whose plan's frame is open may enter again.</param>
     /// <exception cref="InvalidOperationException">
-    /// Another plan's frame is open (design §8.4 "再入"): the user's Render would be inside that plan's, on the same thread.
-    /// The check comes before the entry, so that the open plan's tick, its choice, and its upload count stay as they are.
+    /// A plan's frame is open, the user's own or another's (design §8.4 "再入"): the user's Render would be inside a Render
+    /// on the same thread, as from a user's <see cref="HyperPlot.IScale"/>. The check comes before the entry, so that the
+    /// open plan's tick, its choice, and its upload count stay as they are. The rounds of a render that waits do not enter
+    /// again: they are stages of the frame they opened.
     /// </exception>
-    internal void Enter(ref long tick, TimeSpan? stamp, ResidencyCache.SharingPlan? plan = null)
+    internal void Enter(ref long tick, TimeSpan? stamp)
     {
-        if (_open is not null && !ReferenceEquals(_open, plan))
+        if (_open is not null)
         {
             throw Reentered();
         }
@@ -224,7 +225,7 @@ public sealed class FrameTick
 
     private static InvalidOperationException Reentered() =>
         new(
-            "A plan of the backend started its frame while another plan's frame was open on the same thread: a Render inside another's Render, as from a user's IScale (design §8.4)."
+            "A Render of the backend started while a plan's frame was open on the same thread: a Render inside a Render, its own or another's, as from a user's IScale (design §8.4)."
         );
 
     // A new tick: its mark, no choice yet, and nothing staged (design §8.4 "1 tick の送り"). The cache's frame moves only when
