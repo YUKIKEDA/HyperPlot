@@ -19,7 +19,7 @@ internal sealed unsafe class D3D11FrameTimer
     /// (2026-11-28). Since an engine skips a tick at two unfinished frames (row R3b2, Issue #677), the sets stay for frames
     /// that do not skip, a headless render called back to back among them.
     /// </summary>
-    internal const int Sets = 128;
+    internal const int Sets = 4;
 
     private readonly D3D11Backend _backend;
     private readonly QuerySet[] _sets = new QuerySet[Sets];
