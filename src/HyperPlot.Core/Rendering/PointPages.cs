@@ -41,6 +41,12 @@ internal sealed class PointPages
     internal const int ReadPages = 10;
 
     /// <summary>
+    /// The bytes the reads' destinations hold at once (design §5.5.2 "同時に読む数とステージング"): <see cref="ReadPages"/>
+    /// whole pages, 7,864,320, the most a round of a render that waits sends.
+    /// </summary>
+    internal const long ReadBytes = (long)ReadPages * PagePoints * PointBytes;
+
+    /// <summary>
     /// The points a read's destination is counted in (design §5.5.2 "送り先"): those of a page at the least step, 1/512 of a
     /// page; a read takes a power of two of them.
     /// </summary>
@@ -193,10 +199,9 @@ internal sealed class PointPages
 
     /// <summary>
     /// Gets the bytes of the destinations the reads asked for, being read, or read and not yet sent hold, at most
-    /// <see cref="ReadPages"/> whole pages (design §5.5.2 "送り先"). Tests and measurements only.
+    /// <see cref="ReadBytes"/> (design §5.5.2 "送り先"). Tests and measurements only.
     /// </summary>
-    internal long ReadBytesInUse =>
-        _destinations is null ? 0 : ((long)ReadPages * PagePoints * PointBytes) - ((long)_destinations.FreeUnits * ReadUnit * PointBytes);
+    internal long ReadBytesInUse => _destinations is null ? 0 : ReadBytes - ((long)_destinations.FreeUnits * ReadUnit * PointBytes);
 
     /// <summary>
     /// Gets the number of reads a look over them sees: up to the last one held (design §5.5.2 "読みの記録"), none once every
@@ -233,6 +238,24 @@ internal sealed class PointPages
 
     /// <summary>Gets the number of pages put on the GPU again in their slots at another step so far (design §5.5.2 "送り直し"). Tests and measurements only.</summary>
     internal int Rebuilt { get; private set; }
+
+    /// <summary>
+    /// Gets the number of reads asked for that a frame's start withdrew so far, as the frame before did not ask for them
+    /// again (design §5.5.2 "要らなくなった読み"). Measurements only (Issue #697).
+    /// </summary>
+    internal int WithdrawnUnasked { get; private set; }
+
+    /// <summary>
+    /// Gets the number of reads asked for that a request withdrew so far to make room in the destinations for its own
+    /// (design §5.5.2 "取り下げ", Issue #682). Measurements only (Issue #697).
+    /// </summary>
+    internal int WithdrawnForRoom { get; private set; }
+
+    /// <summary>
+    /// Gets the number of pages read and let go of unsent so far: at a frame's start (not asked for again, stale, or failed)
+    /// or for the room of a shorter page put again (design §5.5.2 "要らなくなった読み"). Measurements only (Issue #697).
+    /// </summary>
+    internal int LetGoUnsent { get; private set; }
 
     /// <summary>
     /// Gets or sets a value indicating whether a recording draws every block of each page it draws a block of, in view or
@@ -533,7 +556,7 @@ internal sealed class PointPages
             var state = Volatile.Read(ref read.State);
             if (state == Asked && read.Wanted < last)
             {
-                _ = Withdraw(read);
+                WithdrawnUnasked += Withdraw(read) ? 1 : 0;
             }
             else if (state == Free && read.Held)
             {
@@ -546,6 +569,7 @@ internal sealed class PointPages
                 && (read.Wanted < last || read.Failure is not null || read.Lost || read.Generation != read.AskedGeneration)
             )
             {
+                LetGoUnsent++;
                 Release(read);
             }
         }
@@ -933,6 +957,7 @@ internal sealed class PointPages
             var yields = kind == ReadKind.New ? read.Kind == ReadKind.Grow : read.Kind != ReadKind.Shrink;
             if (read.Held && yields && read.Units > 0 && Volatile.Read(ref read.State) == Asked && Withdraw(read))
             {
+                WithdrawnForRoom++;
                 unit = _destinations.Take(units);
             }
         }
@@ -942,6 +967,7 @@ internal sealed class PointPages
             var read = _reads[r];
             if (read.Held && read.Kind == ReadKind.New && read.Units > 0 && !read.Scheduled && Volatile.Read(ref read.State) == Read)
             {
+                LetGoUnsent++;
                 Release(read);
                 unit = _destinations.Take(units);
             }

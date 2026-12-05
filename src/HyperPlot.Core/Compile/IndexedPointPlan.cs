@@ -156,6 +156,12 @@ internal sealed class IndexedPointPlan : LayerPlan
     private int _pieceCount;
     private int _tileLevel;
     private double _top;
+
+    // The coarse snapshot whose blocks of 16 × 16 bins have their largest counts made, those counts, and the largest of them
+    // (design §5.5.2 "最大のビン", Issue #572): made once a coarse snapshot, the array once a part.
+    private SpatialSnapshot? _coarseBlocksOf;
+    private ulong[]? _coarseBlocks;
+    private ulong _coarseLargest;
     private bool _drawsDensity;
 
     // What the scan before the recording found (design §5.5.2 "`Auto` の切り替え", Issue #472's decision of 2026-11-22): the
@@ -802,6 +808,9 @@ internal sealed class IndexedPointPlan : LayerPlan
             coarse.Release();
             _coarse = null;
         }
+
+        // The blocks' largest counts stay for the next coarse snapshot; the reference to the released one does not.
+        _coarseBlocksOf = null;
     }
 
     /// <summary>
@@ -971,17 +980,51 @@ internal sealed class IndexedPointPlan : LayerPlan
 
     /// <summary>
     /// Plans the coarse snapshot's one piece (design §5.5.2 "索引ができるまで"): the level-8 counts, drawn as the root's tile.
-    /// Returns its largest normalized count.
+    /// Returns the largest normalized count of the blocks of 16 × 16 of its bins that the view touches (design §5.5.2 "最大の
+    /// ビン", Issue #572), from the blocks' largest counts, made once a coarse snapshot.
     /// </summary>
     private double PlanCoarse(SpatialSnapshot snapshot, in AxisMap x, in AxisMap y, double rangeX, double rangeY)
     {
         Add(new DensityPiece(0, 0, 0, 0, 0));
-        long largest = 0;
-        foreach (var bin in snapshot.CoarseDensity)
+        if (!ReferenceEquals(_coarseBlocksOf, snapshot))
         {
-            largest = Math.Max(largest, bin);
+            // Row by row, a block's 16 bins of the row at a time, as DensityBuilder.Pack makes a tile's.
+            _coarseBlocks ??= new ulong[DensityTiles.BlockCount];
+            Array.Clear(_coarseBlocks);
+            var counts = snapshot.CoarseDensity;
+            for (var binY = 0; binY < DensityTiles.Side; binY++)
+            {
+                var row = counts.Slice(binY * DensityTiles.Side, DensityTiles.Side);
+                var blockRow = _coarseBlocks.AsSpan(binY / DensityTiles.BlockSide * DensityTiles.BlocksPerSide, DensityTiles.BlocksPerSide);
+                for (var bx = 0; bx < DensityTiles.BlocksPerSide; bx++)
+                {
+                    var most = blockRow[bx];
+                    foreach (var count in row.Slice(bx * DensityTiles.BlockSide, DensityTiles.BlockSide))
+                    {
+                        most = Math.Max(most, (ulong)Math.Max(0, count));
+                    }
+
+                    blockRow[bx] = most;
+                }
+            }
+
+            _coarseLargest = 0;
+            foreach (var most in _coarseBlocks)
+            {
+                _coarseLargest = Math.Max(_coarseLargest, most);
+            }
+
+            _coarseBlocksOf = snapshot;
         }
 
+        var (cornerX, cornerY, _, _) = snapshot.CellBox(0, 0);
+        var largest = new DensityTile(default, sizeof(ulong), _coarseLargest, _coarseBlocks).LargestInBox(
+            cornerX,
+            cornerY,
+            rangeX,
+            rangeY,
+            new SpatialRect(x.Low, x.High, y.Low, y.High)
+        );
         return DensityMath.Normalized(largest, DensityMath.BinArea(rangeX, rangeY, x.PerUnit, y.PerUnit));
     }
 
@@ -1011,9 +1054,20 @@ internal sealed class IndexedPointPlan : LayerPlan
                 var code = cell.Code >> (2 * (cell.Level - at));
                 if (tiles.TryGetTile(code, at, out var tile))
                 {
+                    // The largest bin of the part of the tile the piece draws in view: the cell's box (a part of an
+                    // ancestor's tile) cut to the view, widened to blocks of 16 bins (design §5.5.2 "最大のビン", Issue #572).
+                    // The view's ends are ordered whatever the axis's direction (AxisMap.Low and High).
                     Add(new DensityPiece(cell.Code, cell.Level, code, at, 0));
-                    var (_, _, tileX, tileY) = snapshot.CellBox(code, at);
-                    top = Math.Max(top, DensityMath.Normalized(tile.Largest, DensityMath.BinArea(tileX, tileY, x.PerUnit, y.PerUnit)));
+                    var (tileCornerX, tileCornerY, tileX, tileY) = snapshot.CellBox(code, at);
+                    var (cellX, cellY, cellExtentX, cellExtentY) = snapshot.CellBox(cell.Code, cell.Level);
+                    var part = new SpatialRect(
+                        Math.Max(rect.XMin, cellX),
+                        Math.Min(rect.XMax, cellX + cellExtentX),
+                        Math.Max(rect.YMin, cellY),
+                        Math.Min(rect.YMax, cellY + cellExtentY)
+                    );
+                    var largest = tile.LargestInBox(tileCornerX, tileCornerY, tileX, tileY, part);
+                    top = Math.Max(top, DensityMath.Normalized(largest, DensityMath.BinArea(tileX, tileY, x.PerUnit, y.PerUnit)));
                     drawn = true;
                     break;
                 }

@@ -1,5 +1,7 @@
 using System.Numerics;
+using HyperPlot.Interaction;
 using HyperPlot.Testing;
+using HyperPlot.Tests;
 using TerraFX.Interop.DirectX;
 
 namespace HyperPlot.Rendering.D3D11.Tests;
@@ -361,6 +363,583 @@ public sealed class FrameTests
             backend.Draw(target, list);
             sink += backend.LastFrameTime?.Frame ?? 0;
         }
+    }
+
+    /// <summary>
+    /// <see cref="D3D11Backend.FramesInFlight"/> counts each closed outermost frame the GPU is not known to have finished, and
+    /// falls back to 0 without waiting once they are done, their times arriving in the order of the frames (design §5.2
+    /// "終わっていないフレーム", §5.3 "GPU の先行" "数え方").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A WARP backend and a target (frame 0); a read back (frame 1) and reads of the count until it is 0; then the timer
+    ///   reads the sets of frames 2 and above as not ready; every time read is recorded.
+    ///
+    /// Steps:
+    /// - Read the count; draw a frame and read it, three times. Let the sets be read; read the count until it is 0.
+    ///
+    /// Expected:
+    /// - The count is 0, 1, 2, 3. It comes back to 0, and the times of frames 2, 3, and 4 arrive, in that order, after those of
+    ///   frames 0 and 1.
+    /// </remarks>
+    [Fact]
+    public void FramesInFlight_HeldFrames_CountsEachAndFallsBackWhenDone()
+    {
+        using var backend = D3D11Backend.Create(useWarp: true);
+        using var target = backend.CreateRenderTarget(new RenderTargetDescription(8, 8));
+        var times = new List<GpuFrameTime>();
+        backend.Timer.TestTimed = times.Add;
+        Settle(backend, target);
+        backend.Timer.TestHold = frame => frame >= 2;
+        var list = Line();
+
+        var counts = new List<int> { backend.FramesInFlight };
+        for (var i = 0; i < 3; i++)
+        {
+            backend.Draw(target, list);
+            counts.Add(backend.FramesInFlight);
+        }
+
+        Assert.Equal([0, 1, 2, 3], counts.ToArray());
+        backend.Timer.TestHold = null;
+        Assert.True(SpinWait.SpinUntil(() => backend.FramesInFlight == 0, 30_000), "The count did not come back to 0.");
+        Assert.Equal([0L, 1, 2, 3, 4], times.Select(t => t.Frame).ToArray());
+    }
+
+    /// <summary>
+    /// An outermost frame that calls nothing that sends commands is not counted, keeps the last time, and leaves its query
+    /// set to the next frame that sends (design §5.2 "終わっていないフレーム", §5.3 "何も送らないフレーム").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A WARP backend and a target, settled to no unfinished frame as in the test above (frames 0 and 1); the timer reads
+    ///   the sets of frames 2 and above as not ready.
+    ///
+    /// Steps:
+    /// - Note the set the next frame takes and the last time; open and close an outermost frame (frame 2) with nothing in
+    ///   it, and one with a frame inside it that sends nothing either (frame 3); then draw (frame 4). Let the sets be read.
+    ///
+    /// Expected:
+    /// - After the empty frames the count is 0, the set the next frame takes and the last time are as noted. After the draw
+    ///   the count is 1, and the next set is the one after the noted set. The times that arrive are of frames 0, 1, and 4:
+    ///   the empty frames have none.
+    /// </remarks>
+    [Fact]
+    public void FramesInFlight_FrameThatSendsNothing_IsNotCountedAndTakesNoSet()
+    {
+        using var backend = D3D11Backend.Create(useWarp: true);
+        using var target = backend.CreateRenderTarget(new RenderTargetDescription(8, 8));
+        var times = new List<GpuFrameTime>();
+        backend.Timer.TestTimed = times.Add;
+        Settle(backend, target);
+        backend.Timer.TestHold = frame => frame >= 2;
+        var (set, last) = (backend.Timer.NextSet, backend.LastFrameTime);
+
+        using (backend.BeginFrame()) { }
+
+        using (backend.BeginFrame())
+        {
+            using var inner = backend.BeginFrame();
+        }
+
+        Assert.Equal((0, set, last), (backend.FramesInFlight, backend.Timer.NextSet, backend.LastFrameTime));
+        backend.Draw(target, Line());
+        Assert.Equal((1, (set + 1) % D3D11FrameTimer.Sets), (backend.FramesInFlight, backend.Timer.NextSet));
+        backend.Timer.TestHold = null;
+        Assert.True(SpinWait.SpinUntil(() => backend.FramesInFlight == 0, 30_000), "The count did not come back to 0.");
+        Assert.Equal([0L, 1, 4], times.Select(t => t.Frame).ToArray());
+    }
+
+    /// <summary>
+    /// An outermost frame's query set starts at the frame's first call that sends commands, not when it opens, and the frame
+    /// still has a GPU time above 0 (design §5.2 "フレームと GPU 時間", §5.3 "何も送らないフレーム").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A WARP backend and a target (frame 0); every time read is recorded.
+    ///
+    /// Steps:
+    /// - Open an outermost frame (frame 1) and look whether its set started; open and close a frame inside it, and look
+    ///   again; clear the target and look again; draw a line and close the frame. Read the count until it is 0.
+    ///
+    /// Expected:
+    /// - The set has not started after the opening and after the inner frame, and has after the clear. Frame 1's time
+    ///   arrives, above 0.
+    /// </remarks>
+    [Fact]
+    public void OutermostFrame_StartsTimingAtItsFirstSend()
+    {
+        using var backend = D3D11Backend.Create(useWarp: true);
+        using var target = backend.CreateRenderTarget(new RenderTargetDescription(8, 8));
+        var times = new List<GpuFrameTime>();
+        backend.Timer.TestTimed = times.Add;
+        var started = new List<bool>();
+        using (backend.BeginFrame())
+        {
+            started.Add(backend.Timer.Timing);
+            using (backend.BeginFrame())
+            {
+                started.Add(backend.Timer.Timing);
+            }
+
+            started.Add(backend.Timer.Timing);
+            target.Clear(new Color(255, 255, 255, 255));
+            started.Add(backend.Timer.Timing);
+            backend.Draw(target, Line());
+        }
+
+        Assert.Equal([false, false, false, true], started.ToArray());
+        Assert.True(SpinWait.SpinUntil(() => backend.FramesInFlight == 0, 30_000), "The count did not come back to 0.");
+        var time = Assert.Single(times, t => t.Frame == 1);
+        Assert.True(time.Duration > TimeSpan.Zero, $"Frame 1 took {time.Duration}.");
+    }
+
+    /// <summary>
+    /// Each call that sends commands, alone in an outermost frame, starts the frame's set, and the frame is counted (design
+    /// §5.3 "何も送らないフレーム": <c>CreateRenderTarget</c>, <c>Clear</c>, <c>ReadPixels</c>, <c>Draw</c>, <c>Copy</c>, and
+    /// the making and the <c>Present</c> of the host's two surfaces).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A backend on adapter 0 (a shared texture opens on its own adapter only), two 16 × 16 targets and a shared and a
+    ///   read-back surface of that size, settled to no unfinished frame; the timer reads the sets of the frames that follow
+    ///   as not ready. Cases: each of the nine calls.
+    ///
+    /// Steps:
+    /// - Open an outermost frame; look whether its set started; make the call; look again; close the frame; read the count.
+    ///
+    /// Expected:
+    /// - Not started before the call, started after it; the count is 1.
+    /// </remarks>
+    [Theory]
+    [InlineData("CreateRenderTarget")]
+    [InlineData("Clear")]
+    [InlineData("ReadPixels")]
+    [InlineData("Draw")]
+    [InlineData("Copy")]
+    [InlineData("SharedSurface")]
+    [InlineData("SharedPresent")]
+    [InlineData("ReadbackSurface")]
+    [InlineData("ReadbackPresent")]
+    public void OutermostFrame_EachSendingCall_StartsItsSet(string call)
+    {
+        using var d3d9 = new D3D9Reader();
+        using var backend = D3D11Backend.Create(adapterLuid: d3d9.AdapterLuid);
+        using var target = backend.CreateRenderTarget(new RenderTargetDescription(16, 16));
+        using var other = backend.CreateRenderTarget(new RenderTargetDescription(16, 16));
+        using var shared = new D3D11SharedSurface(backend, 16, 16);
+        using var readback = new D3D11ReadbackSurface(backend, 16, 16);
+        Settle(backend, target);
+
+        // Frames 0 to 4 were the targets', the surfaces', and the read back's.
+        backend.Timer.TestHold = frame => frame >= 5;
+        var made = new List<IDisposable>();
+        bool before;
+        bool after;
+        using (backend.BeginFrame())
+        {
+            before = backend.Timer.Timing;
+            switch (call)
+            {
+                case "CreateRenderTarget":
+                    made.Add(backend.CreateRenderTarget(new RenderTargetDescription(16, 16)));
+                    break;
+                case "Clear":
+                    target.Clear(new Color(1, 2, 3, 255));
+                    break;
+                case "ReadPixels":
+                    target.ReadPixels(new byte[16 * 16 * 4]);
+                    break;
+                case "Draw":
+                    backend.Draw(target, Line());
+                    break;
+                case "Copy":
+                    backend.Copy(target, other);
+                    break;
+                case "SharedSurface":
+                    made.Add(new D3D11SharedSurface(backend, 16, 16));
+                    break;
+                case "SharedPresent":
+                    shared.Present(target);
+                    break;
+                case "ReadbackSurface":
+                    made.Add(new D3D11ReadbackSurface(backend, 16, 16));
+                    break;
+                default:
+                    readback.Present(target);
+                    break;
+            }
+
+            after = backend.Timer.Timing;
+        }
+
+        var count = backend.FramesInFlight;
+        foreach (var item in made)
+        {
+            item.Dispose();
+        }
+
+        Assert.Equal((false, true, 1), (before, after, count));
+    }
+
+    /// <summary>
+    /// A frame of the WPF host's shape, a draw and a copy to a shared surface in one outermost frame, sends twice and is
+    /// counted once (design §5.3 "WPF の道の 2 回の送り", §7.2).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A backend on adapter 0 (a shared texture opens on its own adapter only), a 64 × 48 target and a shared surface of
+    ///   that size, settled to no unfinished frame; the timer reads the sets of the frames that follow as not ready.
+    ///
+    /// Steps:
+    /// - In one outermost frame, draw a line and present the target to the surface; read the count. Do it again.
+    ///
+    /// Expected:
+    /// - The count is 1, then 2.
+    /// </remarks>
+    [Fact]
+    public void FramesInFlight_DrawAndSharedCopyInOneFrame_CountsOne()
+    {
+        using var d3d9 = new D3D9Reader();
+        using var backend = D3D11Backend.Create(adapterLuid: d3d9.AdapterLuid);
+        using var target = backend.CreateRenderTarget(new RenderTargetDescription(64, 48));
+        using var surface = new D3D11SharedSurface(backend, 64, 48);
+        Settle(backend, target);
+
+        // Frames 0 to 2 were the target's, the surface's, and the read back's.
+        backend.Timer.TestHold = frame => frame >= 3;
+        var counts = new List<int>();
+        for (var i = 0; i < 2; i++)
+        {
+            using (backend.BeginFrame())
+            {
+                backend.Draw(target, Line());
+                surface.Present(target);
+            }
+
+            counts.Add(backend.FramesInFlight);
+        }
+
+        Assert.Equal([1, 2], counts.ToArray());
+    }
+
+    /// <summary>
+    /// With every set pending the count is the ring's size, and a frame that finds the ring full is not counted (design §5.3
+    /// "数えないフレーム").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A WARP backend whose timer reads every set as not ready, and a target (frame 0, held too).
+    ///
+    /// Steps:
+    /// - draw 127 frames and read the count; draw 5 more and read it; let the sets be read; read it until it is 0.
+    ///
+    /// Expected:
+    /// - 128, then still 128; then 0.
+    /// </remarks>
+    [Fact]
+    public void FramesInFlight_RingFull_IsTheRingAndCountsNoMore()
+    {
+        using var backend = D3D11Backend.Create(useWarp: true);
+        backend.Timer.TestHold = _ => true;
+        using var target = backend.CreateRenderTarget(new RenderTargetDescription(8, 8));
+        var list = Line();
+        for (var i = 0; i < D3D11FrameTimer.Sets - 1; i++)
+        {
+            backend.Draw(target, list);
+        }
+
+        var full = backend.FramesInFlight;
+        for (var i = 0; i < 5; i++)
+        {
+            backend.Draw(target, list);
+        }
+
+        Assert.Equal((D3D11FrameTimer.Sets, D3D11FrameTimer.Sets), (full, backend.FramesInFlight));
+        backend.Timer.TestHold = null;
+        Assert.True(SpinWait.SpinUntil(() => backend.FramesInFlight == 0, 30_000), "The count did not come back to 0.");
+    }
+
+    /// <summary>
+    /// The count is 0 while the device is lost and after the backend is disposed, and reading it does not throw (design §5.2
+    /// "終わっていないフレーム").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A WARP backend whose timer reads every set as not ready, a target, and three frames drawn.
+    ///
+    /// Steps:
+    /// - Read the count; lose the device through Map in a read back and read it; open a frame (which makes the device again)
+    ///   and read it; draw a frame; dispose the backend and read it.
+    ///
+    /// Expected:
+    /// - 4 (the target's frame and the three); 0 while lost; 0 inside the frame that made the device again, which counts 1
+    ///   once closed (making the targets again cleared them, so it sent); 2 after the draw; 0 after the disposal, with no
+    ///   exception.
+    /// </remarks>
+    [Fact]
+    public void FramesInFlight_LostAndDisposed_IsZero()
+    {
+        var backend = D3D11Backend.Create(useWarp: true);
+        backend.Timer.TestHold = _ => true;
+        var target = backend.CreateRenderTarget(new RenderTargetDescription(8, 8));
+        var list = Line();
+        for (var i = 0; i < 3; i++)
+        {
+            backend.Draw(target, list);
+        }
+
+        var counts = new List<int> { backend.FramesInFlight };
+        backend.CheckResult = (call, result) => call == "Map" ? DXGI.DXGI_ERROR_DEVICE_REMOVED : result;
+        _ = Assert.Throws<GpuDeviceLostException>(() => target.ReadPixels(new byte[8 * 8 * 4]));
+        backend.CheckResult = null;
+        counts.Add(backend.FramesInFlight);
+        using (backend.BeginFrame())
+        {
+            counts.Add(backend.FramesInFlight);
+        }
+
+        counts.Add(backend.FramesInFlight);
+        backend.Draw(target, list);
+        counts.Add(backend.FramesInFlight);
+        target.Dispose();
+        backend.Dispose();
+        counts.Add(backend.FramesInFlight);
+
+        Assert.Equal([4, 0, 0, 1, 2, 0], counts.ToArray());
+    }
+
+    /// <summary>Reading the count allocates nothing, with frames pending and with frames read (design §5.2, invariant 3).</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A WARP backend and a target; 20 frames drawn with their sets read as not ready.
+    ///
+    /// Steps:
+    /// - Count the bytes of 100 reads of the count while the sets are held; let them be read, and count the bytes of the
+    ///   reads until the count is 0.
+    ///
+    /// Expected:
+    /// - 0 bytes on this thread each time; the first reads saw 21 frames.
+    /// </remarks>
+    [Fact]
+    public void FramesInFlight_Read_AllocatesNothing()
+    {
+        using var backend = D3D11Backend.Create(useWarp: true);
+        backend.Timer.TestHold = _ => true;
+        using var target = backend.CreateRenderTarget(new RenderTargetDescription(8, 8));
+        var list = Line();
+        for (var i = 0; i < 20; i++)
+        {
+            backend.Draw(target, list);
+        }
+
+        long sink = 0;
+        PerformanceAssert.DoesNotAllocate(() =>
+        {
+            for (var i = 0; i < 100; i++)
+            {
+                sink += backend.FramesInFlight;
+            }
+        });
+        Assert.Equal(21, backend.FramesInFlight);
+        backend.Timer.TestHold = null;
+        var bytes = 0L;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var count = -1;
+        while (count != 0 && watch.Elapsed < TimeSpan.FromSeconds(30))
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            count = backend.FramesInFlight;
+            bytes += GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        Assert.Equal((0, 0L), (count, bytes));
+        Assert.True(sink > 0);
+    }
+
+    /// <summary>
+    /// A device lost while an engine skips its ticks is reported by the count's read, which the skipping frame still makes:
+    /// the frame throws, the count is 0, and the next frame makes the device again and draws (design §5.2 "終わっていないフレー
+    /// ム", §7.1 "tick を飛ばす"). Cases: the event's read returns DEVICE_REMOVED, or it keeps answering not done while the
+    /// device's removed reason is DEVICE_REMOVED.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine of a line, 64 × 48, on a WARP backend, drawn once; then the timer reads every event as not done, and the
+    ///   engine draws, moving its view each time, until a frame skips (at most 10 frames).
+    ///
+    /// Steps:
+    /// - Make the device lost as the case says (the GetData seam, or the removed reason's); draw; remove the seam and the
+    ///   hold; read the count; draw.
+    ///
+    /// Expected:
+    /// - A frame skipped before the loss. The frame drawn with the loss throws GpuDeviceLostException; the count is 0 after;
+    ///   the next frame draws (it does not skip).
+    /// </remarks>
+    [Theory]
+    [InlineData("GetData")]
+    [InlineData("RemovedReason")]
+    public void FramesInFlight_DeviceLostWhileTicksSkip_ThrowsAndTheNextFrameDraws(string seen)
+    {
+        using var pool = new PlotWorkerPool(2);
+        using var backend = D3D11Backend.CreateForTest(useWarp: true, createDevice: null, new TextEngine(new FakeTextBackend()));
+        using var y = LineY();
+        using var engine = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
+        engine.SetPlot(LinePlot(y));
+        EngineFrames.Draw(engine);
+        backend.Timer.TestHold = _ => true;
+        var skipped = SkipATick(engine);
+
+        if (seen == "GetData")
+        {
+            backend.CheckResult = (call, result) => call == "GetData" ? DXGI.DXGI_ERROR_DEVICE_REMOVED : result;
+        }
+        else
+        {
+            backend.RemovedReason = () => DXGI.DXGI_ERROR_DEVICE_REMOVED;
+        }
+
+        _ = Assert.Throws<GpuDeviceLostException>(engine.RenderFrame);
+        (backend.CheckResult, backend.RemovedReason, backend.Timer.TestHold) = (null, null, null);
+        var count = backend.FramesInFlight;
+        engine.RenderFrame();
+
+        Assert.Equal((true, 0, false), (skipped, count, engine.LastFrameSkipped));
+    }
+
+    /// <summary>
+    /// On the D3D11 backend's real count, an engine made while the GPU has two unfinished outermost frames or more draws its
+    /// first frame, in the tick the other engine chose to skip, and skips its next one (design §7.1 "tick を飛ばす", the
+    /// owner's decision on PR #705, 2026-12-05).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Engine A of a line, 64 × 48, on a WARP backend, drawn once; then the timer reads every event as not done, and A
+    ///   draws, moving its view each time, until a frame skips (at most 10 frames). Engine B of the same line, 64 × 48, on
+    ///   the same backend, made after that.
+    ///
+    /// Steps:
+    /// - Read the count. Draw B; read its skip flag and the count; ask for its summary and a hit test at the middle of
+    ///   its panel. Draw B again; read its skip flag.
+    ///
+    /// Expected:
+    /// - A frame of A skipped, and the count is 2 or more before B draws. B's first frame draws (the flag false) and is
+    ///   counted: the count grows by one. The summary starts with "Plot: line layer.", and the hit test answers one series.
+    ///   B's second frame skips.
+    /// </remarks>
+    [Fact]
+    public void FramesInFlight_NewEngineWhileTwoUnfinished_DrawsItsFirstFrame()
+    {
+        using var pool = new PlotWorkerPool(2);
+        using var backend = D3D11Backend.CreateForTest(useWarp: true, createDevice: null, new TextEngine(new FakeTextBackend()));
+        using var y = LineY();
+        using var a = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
+        a.SetPlot(LinePlot(y));
+        EngineFrames.Draw(a);
+        backend.Timer.TestHold = _ => true;
+        try
+        {
+            var skippedA = SkipATick(a);
+            using var b = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
+            b.SetPlot(LinePlot(y));
+            var before = backend.FramesInFlight;
+            b.RenderFrame();
+            var first = (b.LastFrameSkipped, backend.FramesInFlight - before);
+            var summary = b.Describe();
+            var (left, top, width, height) = b.PanelRectangle(new PanelId(0, 0));
+            var found = b.HitTest(new Vector2(left + (width / 2f), top + (height / 2f)), 2, HitMode.X, new SeriesHit[4]);
+            b.RenderFrame();
+
+            Assert.True(skippedA, "No frame of A skipped with every event held.");
+            Assert.True(before >= 2, $"The count was {before} before B drew.");
+            Assert.Equal((false, 1), first);
+            Assert.StartsWith("Plot: line layer.", summary, StringComparison.Ordinal);
+            Assert.Equal(1, found);
+            Assert.True(b.LastFrameSkipped, "B's second frame did not skip.");
+        }
+        finally
+        {
+            backend.Timer.TestHold = null;
+        }
+    }
+
+    /// <summary>
+    /// Skipped ticks allocate nothing on the D3D11 backend, where the count's read reads the oldest query set and asks the
+    /// device each tick, for two engines that move the tick and join it in turn (design §7.1 "飛ばした tick", invariant 3).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Two engines of a line, 64 × 48, on one WARP backend, each drawn once; then the timer reads every event as not done,
+    ///   and the first engine draws, moving its view each time, until a frame skips (at most 10 frames).
+    ///
+    /// Steps:
+    /// - Count the bytes of 50 ticks of both engines, after one warm-up run.
+    ///
+    /// Expected:
+    /// - 0 bytes; every tick of both engines skipped.
+    /// </remarks>
+    [Fact]
+    public void SkippedTicks_D3D11Count_AllocateNothing()
+    {
+        using var pool = new PlotWorkerPool(2);
+        using var backend = D3D11Backend.CreateForTest(useWarp: true, createDevice: null, new TextEngine(new FakeTextBackend()));
+        using var y = LineY();
+        using var a = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
+        using var b = new PlotEngine(backend, 64, 48, 1, pool) { WaitsForIndexes = true };
+        a.SetPlot(LinePlot(y));
+        b.SetPlot(LinePlot(y));
+        EngineFrames.Draw(a);
+        EngineFrames.Draw(b);
+        backend.Timer.TestHold = _ => true;
+        Assert.True(SkipATick(a), "No frame skipped with every event held.");
+
+        var drawn = 0;
+        PerformanceAssert.DoesNotAllocate(() =>
+        {
+            for (var tick = 0; tick < 50; tick++)
+            {
+                a.RenderFrame();
+                drawn += a.LastFrameSkipped ? 0 : 1;
+                b.RenderFrame();
+                drawn += b.LastFrameSkipped ? 0 : 1;
+            }
+        });
+        backend.Timer.TestHold = null;
+        Assert.Equal(0, drawn);
+    }
+
+    /// <summary>Draws the engine, moving its view between two each time, until a frame skips; at most 10 frames.</summary>
+    private static bool SkipATick(PlotEngine engine)
+    {
+        var panel = new PanelId(0, 0);
+        for (var i = 0; i < 10; i++)
+        {
+            engine.Views.SetView(panel, new PanelView2D(ViewRange.FromValues(i % 2, 99), ViewRange.FromValues(0, 99)));
+            engine.RenderFrame();
+            if (engine.LastFrameSkipped)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Returns a column of 100 values, y = x, for <see cref="LinePlot"/>.</summary>
+    private static Column<float> LineY() => Column.Wrap(Enumerable.Range(0, 100).Select(i => (float)i).ToArray());
+
+    /// <summary>Returns a plot of a line of 100 points over x = 0, 1, … and the given y.</summary>
+    private static PlotSpec LinePlot(Column<float> y)
+    {
+        var table = DataTable.Create().Add("x", Column.Uniform(0, 1, 100)).Add("y", y).Build();
+        return Plot.Create(table).Line(table.Col<double>("x"), table.Col<float>("y")).Build();
+    }
+
+    /// <summary>Reads back (which waits for the GPU) and reads the count until no frame is unfinished.</summary>
+    private static void Settle(D3D11Backend backend, IRenderTarget target)
+    {
+        target.ReadPixels(new byte[target.Description.Width * target.Description.Height * 4]);
+        Assert.True(SpinWait.SpinUntil(() => backend.FramesInFlight == 0, 30_000), "The frames before the test did not end.");
     }
 
     private static RenderList Line()

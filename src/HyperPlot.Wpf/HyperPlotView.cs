@@ -148,6 +148,9 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
     /// <summary>Gets the shared surface the frames are copied to, or null. Tests only (Issue #299).</summary>
     internal D3D11SharedSurface? SharedSurface => _shared;
 
+    /// <summary>Gets the surface the frames are read back through, or null. Tests only.</summary>
+    internal D3D11ReadbackSurface? ReadbackSurface => _readback;
+
     /// <summary>Gets the shared texture <c>D3DImage</c> shows, or 0. Tests only.</summary>
     internal nint ShownHandle => _shown;
 
@@ -240,6 +243,7 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
             if (_wanted)
             {
                 _wanted = false;
+                bool skipped;
                 using (_backend.BeginFrame())
                 {
                     if (_resizing)
@@ -251,21 +255,33 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
 
                     Engine.RenderFrame();
 
-                    if (shared)
+                    // A skipped tick (design §7.2 "飛ばした tick") sends no copy, so that the outer frame sends nothing; the
+                    // engine asked for the frame again, which stays wanted for the next tick.
+                    skipped = Engine.LastFrameSkipped;
+                    if (!skipped && shared)
                     {
                         Shared().Present(Engine.Target);
                     }
-                    else
+                    else if (!skipped)
                     {
                         Readback().Present(Engine.Target);
                     }
                 }
 
-                // Counted once drawn and copied: a frame that a device loss stopped is not one.
-                FramesDrawn++;
-                FrameDrawnForSummary();
+                if (!skipped)
+                {
+                    // Counted once drawn and copied: a frame that a device loss stopped is not one.
+                    FramesDrawn++;
+                    FrameDrawnForSummary();
 
-                (_polling, _pollingShared) = (true, shared);
+                    (_polling, _pollingShared) = (true, shared);
+                }
+                else if (shared == _pollingShared)
+                {
+                    // A skipped tick goes on taking copies (design §7.2): a wanted frame that is not drawn does not stand in
+                    // for the copy still being made, which would stay unshown until the next tick that draws.
+                    _polling = shared ? _shared is { HasUnread: true } : _readback is { HasUnread: true };
+                }
             }
 
             if (_polling)

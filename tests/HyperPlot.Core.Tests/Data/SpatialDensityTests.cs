@@ -11,6 +11,41 @@ namespace HyperPlot.Tests;
 public sealed class SpatialDensityTests
 {
     /// <summary>
+    /// A tile's largest bin in a part is the largest of the blocks of 16 × 16 bins the part touches: a part one bin short
+    /// of a block leaves it out, one that reaches a bin of it takes it, and a box maps to bins rounded outward (design
+    /// §5.5.2 "最大のビン", Issue #572).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A tile whose blocks hold 1 each, but block (12, 3) 1,000 and block (0, 0) 7; its whole largest 1,000.
+    ///
+    /// Steps:
+    /// - Ask for the columns [0, 192) and rows [0, 256); [0, 193); the whole tile; columns [190, 200) by rows [40, 50);
+    ///   [176, 192) by [32, 48); an empty part; a box of 256 units cut to [0, 191.9] × [0, 256] and to [0, 192.1].
+    ///
+    /// Expected:
+    /// - 7, 1,000, 1,000, 1,000 (blocks (11, 2) to (12, 3)), 1 (block (11, 2) alone), 0, 7, and 1,000.
+    /// </remarks>
+    [Fact]
+    public void LargestIn_IsTheLargestOfTheBlocksThePartTouches()
+    {
+        var blocks = new ulong[DensityTiles.BlockCount];
+        Array.Fill(blocks, 1UL);
+        blocks[(3 * DensityTiles.BlocksPerSide) + 12] = 1_000;
+        blocks[0] = 7;
+        var tile = new DensityTile(new byte[DensityTiles.BinCount], 1, 1_000, blocks);
+
+        Assert.Equal(7UL, tile.LargestIn(0, 192, 0, 256));
+        Assert.Equal(1_000UL, tile.LargestIn(0, 193, 0, 256));
+        Assert.Equal(1_000UL, tile.LargestIn(0, 256, 0, 256));
+        Assert.Equal(1_000UL, tile.LargestIn(190, 200, 40, 50));
+        Assert.Equal(1UL, tile.LargestIn(176, 192, 32, 48));
+        Assert.Equal(0UL, tile.LargestIn(10, 10, 0, 256));
+        Assert.Equal(7UL, tile.LargestInBox(0, 0, 256, 256, new SpatialRect(0, 191.9, 0, 256)));
+        Assert.Equal(1_000UL, tile.LargestInBox(0, 0, 256, 256, new SpatialRect(0, 192.1, 0, 256)));
+    }
+
+    /// <summary>
     /// Every bin of every tile is the number of points of the copy in it, and each tile holds its largest bin, for each shape
     /// of data.
     /// </summary>
@@ -39,7 +74,10 @@ public sealed class SpatialDensityTests
     ///   cell at level L + 8 has x and y as its lower 8 bits on each axis.
     /// - The tile's Largest is the most points of a bin of the loop (row R3b1), and the width of a tile is the least of 1,
     ///   2, 4, and 8 bytes that holds it.
-    /// - ByteCount is the bins of every tile and 32 bytes a tile, the size of a line of the directory.
+    /// - The tile's Blocks are the most points of a bin of the loop in each block of 16 × 16 bins, the row of the least y
+    ///   first (design §5.5.2 "最大のビン", Issue #572).
+    /// - ByteCount is the bins of every tile, 32 bytes a tile, the size of a line of the directory, and its blocks' 256 × 8
+    ///   bytes.
     /// </remarks>
     [Theory]
     [InlineData("uniform", 64)]
@@ -83,7 +121,17 @@ public sealed class SpatialDensityTests
             Assert.Equal(largest, tile.Largest);
             Assert.Equal(DensityTiles.BytesPerBinFor(largest), tile.BytesPerBin);
             Assert.Equal(DensityTiles.BinCount * tile.BytesPerBin, tile.Bins.Length);
-            bytes += tile.Bins.Length + 32;
+            bytes += tile.Bins.Length + 32 + (256 * 8);
+
+            // The largest bin of each block of 16 × 16 bins, the row of the least y first (Issue #572).
+            Assert.Equal(256, tile.Blocks.Length);
+            for (var block = 0; block < 256; block++)
+            {
+                var (bx, by) = (block % 16, block / 16);
+                var most = Enumerable.Range(0, 256).Max(i => bins[(((by * 16) + (i / 16)) * DensityTiles.Side) + (bx * 16) + (i % 16)]);
+                Assert.Equal(most, tile.Blocks[block]);
+            }
+
             for (var bin = 0; bin < bins.Length; bin++)
             {
                 var (x, y) = (bin % DensityTiles.Side, bin / DensityTiles.Side);
@@ -225,8 +273,9 @@ public sealed class SpatialDensityTests
     /// Expected:
     /// - A level from 1 on was left out. Every cell above it that is split and holds more than 1,000 points has a
     ///   tile, and no cell at or below it has one, although some hold more than 1,000 points.
-    /// - The estimate is, for each tile, 32 B and 65,536 bins at the width of the most points one bin can hold by the
-    ///   table: the points of a cell 8 levels below the tile's, or of a leaf that ends above that level.
+    /// - The estimate is, for each tile, 32 B, 65,536 bins at the width of the most points one bin can hold by the table
+    ///   (the points of a cell 8 levels below the tile's, or of a leaf that ends above that level), and the 256 largest
+    ///   bins of its blocks of 16 × 16 bins at 8 B each (design §5.5.2 "最大のビン", Issue #572).
     /// - The bytes of the tiles are no more than the estimate, and the table and the tiles together are no more than
     ///   10 % of the source.
     /// </remarks>
@@ -283,7 +332,7 @@ public sealed class SpatialDensityTests
                 }
             }
 
-            estimate += 32 + (65_536L * DensityTiles.BytesPerBinFor((ulong)most));
+            estimate += 32 + (65_536L * DensityTiles.BytesPerBinFor((ulong)most)) + (256 * 8);
         }
 
         Assert.Equal(estimate, plan.EstimatedBytes);
