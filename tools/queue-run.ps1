@@ -24,8 +24,9 @@
     error, else 0.
 
     The run is bounded in time (.cursor/rules/bench.mdc): when the block is still running after -Timeout, the script
-    ends the child process and every process it started, writes "exit timeout", and returns 124. The time counts from
-    the start line, not from the wait.
+    ends the child process and the processes in its tree, writes "exit timeout", and returns 124. A process that left
+    the tree (a grandchild whose parent ended first) is not ended. The time counts from the start line, not from the
+    wait. A block that returns 124 itself is told apart only by the exit line.
 
 .EXAMPLE
     ./tools/queue-run.ps1 -Prefix p705 -Label tests -Timeout 00:20:00 -Command { dotnet test --project ... }
@@ -194,8 +195,20 @@ exit `$code
             Start-Sleep -Milliseconds 500
         }
 
-        if (Test-Path -LiteralPath $pidFile) {
-            $child = Get-Process -Id ([int] (Get-Content -LiteralPath $pidFile)) -ErrorAction SilentlyContinue
+        # The child may still be writing its id at this instant: read it until it is a number, for a few seconds.
+        $id = 0
+        for ($try = 0; $try -lt 20 -and $id -le 0; $try++) {
+            if (Test-Path -LiteralPath $pidFile) {
+                [void] [int]::TryParse((Get-Content -LiteralPath $pidFile -Raw), [ref] $id)
+            }
+
+            if ($id -le 0) {
+                Start-Sleep -Milliseconds 250
+            }
+        }
+
+        if ($id -gt 0) {
+            $child = Get-Process -Id $id -ErrorAction SilentlyContinue
             if ($child) {
                 Set-Content -LiteralPath $flagFile -Value 1
                 $child.Kill($true)
