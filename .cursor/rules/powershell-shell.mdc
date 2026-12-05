@@ -53,6 +53,8 @@ body
 
 Write files with the editor tools, not with shell redirection. A Python script sent through the Bash tool loses the backslashes of `\f`, `\r`, `\t`, and `\v` in its string literals: a path such as `static\file.lib` does not match, and a carriage return is written into a path that held `\r`. Edit text that holds backslashes with the editor tool. A script that another script writes is written with the editor tool too: nested quoting fails in ways that only show after a long run, such as the byte 0 itself written in place of a C# escape, which builds and then makes `grep` take the file for a binary.
 
+Do not build the text of a file or of a GitHub comment inside a double-quoted PowerShell string or here-string (`"..."`, `@"..."@`), and do not pass a script as `python -c "..."` from PowerShell. PowerShell reads a backtick in double quotes as an escape: text that quotes a code span such as `` `t `` or `` `e `` gets a TAB or an ESC in its place. In PR #723, a line of `bench.mdc` and then the reply that explained its fix were both written this way and both lost their code spans. Write the text with the editor tool, or a script file that writes it, and send a comment with `--body-file`.
+
 After an edit by a script, count the control bytes in the files it wrote with `tr -cd '\000-\010\013\014\016-\037' < <file> | wc -c`; the count is 0. `grep -cP '[\x00-\x08\x0B\x0C\x0E-\x1F]'` counts no byte 0, so it misses the worst case.
 
 The Edit tool does not match a line that holds a `\uXXXX` escape in a C# string, in either form, and a Python script sent through Bash loses the backslash of `\\u` and does not run. Edit the ranges before and after the line, and write a script that holds such text to a file first.

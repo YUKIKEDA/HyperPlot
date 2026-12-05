@@ -23,13 +23,19 @@
     code of an `exit` in the block, else the last native command's exit code, else 1 when the block threw or stopped on an
     error, else 0.
 
+    The run is bounded in time (.cursor/rules/bench.mdc): when the block is still running after -Timeout, the script
+    ends the child process and the processes in its tree, writes "exit timeout", and returns 124. A process that left
+    the tree (a grandchild whose parent ended first) is not ended. The time counts from the start line, not from the
+    wait. A block that returns 124 itself is told apart only by the exit line.
+
 .EXAMPLE
-    ./tools/queue-run.ps1 -Prefix p705 -Label gate -Command { ./build.ps1 }
+    ./tools/queue-run.ps1 -Prefix p705 -Label tests -Timeout 00:20:00 -Command { dotnet test --project ... }
 #>
 param(
     [Parameter(Mandatory)] [ValidatePattern('^\S+$')] [string] $Prefix,
     [Parameter(Mandatory)] [ValidatePattern('^\S+$')] [string] $Label,
     [Parameter(Mandatory)] [scriptblock] $Command,
+    [ValidateScript({ $_ -gt [TimeSpan]::Zero })] [TimeSpan] $Timeout = [TimeSpan]::FromMinutes(60),
     [string] $Log = (
         Join-Path (git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir) '..' |
             Join-Path -ChildPath '.dev' | Join-Path -ChildPath 'out' | Join-Path -ChildPath 'queue.log'
@@ -136,6 +142,7 @@ New-Item -ItemType Directory -Force (Split-Path $Log) | Out-Null
 if (-not (Test-Path $Log)) { New-Item -ItemType File $Log | Out-Null }
 
 $started = $false
+$timedOut = $false
 $code = $null
 try {
     Write-Line $key 'wait' | Out-Null
@@ -162,7 +169,12 @@ try {
 
     # The block runs in a child process, so that an `exit` in it ends the child with its code instead of this script.
     $location = (Get-Location).ProviderPath.Replace("'", "''")
+    # The child writes its id to a file, so that a watch on another thread can end it and its tree at the time limit;
+    # the block's output still streams through this script, which a caller may redirect.
+    $pidFile = Join-Path ([IO.Path]::GetTempPath()) "queue-run-$PID-$([Guid]::NewGuid().ToString('N')).pid"
+    $flagFile = "$pidFile.timeout"
     $body = @"
+Set-Content -LiteralPath '$($pidFile.Replace("'", "''"))' -Value `$PID
 Set-Location -LiteralPath '$location'
 `$ErrorActionPreference = 'Stop'
 `$global:LASTEXITCODE = 0
@@ -176,8 +188,47 @@ exit `$code
 "@
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
     $pwsh = Join-Path $PSHOME 'pwsh'
-    & $pwsh -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $encoded
-    $code = $LASTEXITCODE
+    $watch = Start-ThreadJob -ArgumentList $pidFile, $flagFile, $Timeout -ScriptBlock {
+        param($pidFile, $flagFile, $limit)
+        $end = [DateTime]::UtcNow + $limit
+        while ([DateTime]::UtcNow -lt $end) {
+            Start-Sleep -Milliseconds 500
+        }
+
+        # The child may still be writing its id at this instant: read it until it is a number, for a few seconds.
+        $id = 0
+        for ($try = 0; $try -lt 20 -and $id -le 0; $try++) {
+            if (Test-Path -LiteralPath $pidFile) {
+                [void] [int]::TryParse((Get-Content -LiteralPath $pidFile -Raw), [ref] $id)
+            }
+
+            if ($id -le 0) {
+                Start-Sleep -Milliseconds 250
+            }
+        }
+
+        if ($id -gt 0) {
+            $child = Get-Process -Id $id -ErrorAction SilentlyContinue
+            if ($child) {
+                Set-Content -LiteralPath $flagFile -Value 1
+                $child.Kill($true)
+            }
+        }
+    }
+    try {
+        & $pwsh -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $encoded
+        $code = $LASTEXITCODE
+    }
+    finally {
+        Remove-Job $watch -Force
+        if (Test-Path -LiteralPath $flagFile) {
+            $timedOut = $true
+            $code = 124
+            Write-Warning "$key ran past its time limit of $Timeout and was ended with every process it started."
+        }
+
+        Remove-Item -LiteralPath $pidFile, $flagFile -ErrorAction SilentlyContinue
+    }
 }
 catch {
     Write-Error $_ -ErrorAction Continue
@@ -185,7 +236,7 @@ catch {
 }
 finally {
     if ($started) {
-        Write-Line $key 'exit' "$(if ($null -eq $code) { 'stopped' } else { $code })" | Out-Null
+        Write-Line $key 'exit' "$(if ($timedOut) { 'timeout' } elseif ($null -eq $code) { 'stopped' } else { $code })" | Out-Null
     }
     else {
         Write-Line $key 'exit' 'not-started' | Out-Null
