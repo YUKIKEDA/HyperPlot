@@ -955,14 +955,11 @@ public sealed class FrameTests
             var (left, top, width, height) = engine.PanelRectangle(new PanelId(0, 0));
             var script = new InputScript().Wheel(ScriptPoint.Pixel(left + (width / 2f), top + (height / 2f)), 2).Wait(TimeSpan.FromMilliseconds(500));
             var skipped = false;
-            script.Run(
-                engine,
-                by =>
-                {
-                    skipped |= engine.LastFrameSkipped;
-                    time.Advance(by);
-                }
-            );
+            script.Run(engine, by =>
+            {
+                skipped |= engine.LastFrameSkipped;
+                time.Advance(by);
+            });
             skipped |= engine.LastFrameSkipped;
             var count = backend.FramesInFlight;
             var pixels = new byte[64 * 48 * 4];

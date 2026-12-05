@@ -970,8 +970,9 @@ public sealed class SharedCacheTests : IDisposable
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - A budget of 9 pages. Engine P: a Points layer of 7 pages, drawn alone until it is not provisional. A waiting
-    ///   renderer Q: a Points layer of 6 other pages, more than the 2 pages of room left.
+    /// - A budget of 9 pages. Engine P: a Points layer of 7 pages, drawn twice with one mark (a stage, so that the stage's
+    ///   number is past the frame's), then alone until it is not provisional. A waiting renderer Q: a Points layer of 6 other
+    ///   pages, more than the 2 pages of room left.
     ///
     /// Steps:
     /// - In one tick, draw P and render Q.
@@ -987,10 +988,16 @@ public sealed class SharedCacheTests : IDisposable
         var backend = new NullBackend { Images = new ResidencyCache(9 * Page) };
         var pages = backend.Images.Points;
         using var p = Engine(backend, Spec(table, Points(table, 0)));
+
+        // A frame drawn again with its tick's mark is a stage: from then on the stage's number is past the frame's, so that a
+        // page used is marked by the frame and not by the stage it was used in.
+        p.RenderFrame(TimeSpan.FromTicks(1));
+        p.RenderFrame(TimeSpan.FromTicks(1));
         Until(() => Settled(p, backend) && pages.PagesInUse == 7, () => Draw(backend, p), "P did not settle");
         using var q = new HeadlessRenderer(backend, 640, 360, _pool);
 
         Draw(backend, p);
+        Assert.True(backend.Images.Stage > backend.Images.Frame);
         var (frame, releases, slots) = (backend.Images.Frame, backend.Images.Releases, p.Plan!.List.ResidentRuns.ToArray());
         q.Render(Spec(table, Points(table, 1)));
         Assert.True(q.Rounds >= 2 && !q.Capped, $"The Render took {q.Rounds} rounds, capped {q.Capped}.");

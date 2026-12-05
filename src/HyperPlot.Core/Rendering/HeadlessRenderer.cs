@@ -262,11 +262,7 @@ public sealed class HeadlessRenderer : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         // The figure's plan goes only once the plot checks, as for a figure.
-        var plan = _plan
-            ?? new PlotPlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images)
-            {
-                Waits = Waits,
-            };
+        var plan = _plan ?? new PlotPlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images) { Waits = Waits };
         try
         {
             plan.Check(plot);
@@ -292,11 +288,7 @@ public sealed class HeadlessRenderer : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         // The plot's plan goes only once the figure checks: a figure that throws leaves what is drawn as it is.
-        var plan = _figure
-            ?? new FigurePlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images)
-            {
-                Waits = Waits,
-            };
+        var plan = _figure ?? new FigurePlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images) { Waits = Waits };
         try
         {
             _ = plan.Check(figure);
