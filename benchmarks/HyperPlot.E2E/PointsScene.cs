@@ -22,7 +22,7 @@ internal static partial class PointsScene
     private const int Warmup = 120;
 
     /// <summary>Runs the scene and prints its figures; returns the exit code.</summary>
-    /// <param name="args">The count, the diameter in DIPs, the opacity, "uniform" or "cluster", the frames measured (600 by default), the categories (0 by default), "whole" or "zoom", what the categories set ("color", "shape", "both"; "size" and "shapesize" size the points by a number too, row R3f), the layer's shape, "blocks" (the blocks in view, the product's form) or "pages" (every block of each page drawn, row R3b2), and "draw" or "record" (the measured frames record and do not draw, so that their CPU time is the recording's), a file to write one row a frame to (its times and allocations), the selection the frames are drawn under: "none" (by default), "rectangle" ([25, 75]²), or "lasso" (a circle of radius 30 around (50, 50)); then (Issue #624) the clump's σ (10 by default), the panels of a facet that wraps the rows (0 by default: no facet), the layer's drawing ("auto" by default, or "points"), and how the rows fall into the categories ("even" by default, or "uneven": nine rows in ten in the first); then (Issue #563) a second layer of the same count over the first in the same panel: "none" (by default), "uniform", or "cluster", with the first's diameter, opacity, and drawing; then (Issue #650) the layers' DensityThreshold (10,000,000 by default) and, with a second layer, the number of layers (2 by default), the two layers' columns in turn.</param>
+    /// <param name="args">The count, the diameter in DIPs, the opacity, "uniform" or "cluster", the frames measured (600 by default), the categories (0 by default), "whole" or "zoom", what the categories set ("color", "shape", "both"; "size" and "shapesize" size the points by a number too, row R3f), the layer's shape, "blocks" (the blocks in view, the product's form) or "pages" (every block of each page drawn, row R3b2), and "draw" or "record" (the measured frames record and do not draw, so that their CPU time is the recording's), a file to write one row a frame to (its times and allocations), the selection the frames are drawn under: "none" (by default), "rectangle" ([25, 75]²), or "lasso" (a circle of radius 30 around (50, 50)); then (Issue #624) the clump's σ (10 by default), the panels of a facet that wraps the rows (0 by default: no facet), the layer's drawing ("auto" by default, or "points"), and how the rows fall into the categories ("even" by default, or "uneven": nine rows in ten in the first; Issue #730 adds "uneven-big", "uneven-small", and "share126", and the distribution "far"); then (Issue #563) a second layer of the same count over the first in the same panel: "none" (by default), "uniform", or "cluster", with the first's diameter, opacity, and drawing; then (Issue #650) the layers' DensityThreshold (10,000,000 by default) and, with a second layer, the number of layers (2 by default), the two layers' columns in turn.</param>
     public static int Run(ReadOnlySpan<string> args)
     {
         // Row R3b2: a file of one row a frame, when named after the other arguments.
@@ -30,7 +30,7 @@ internal static partial class PointsScene
         if (args.Length < 4)
         {
             Console.Error.WriteLine(
-                "points <count> <diameter> <opacity> <uniform|cluster> [frames] [categories] [whole|zoom] [color|shape|both|size|shapesize] [shape] [blocks|pages] [draw|record] [file of one row a frame] [none|rectangle|lasso] [sigma] [panels] [auto|points] [even|uneven] [none|uniform|cluster] [density threshold] [layers]"
+                "points <count> <diameter> <opacity> <uniform|cluster|spot|far> [frames] [categories] [whole|zoom] [color|shape|both|size|shapesize] [shape] [blocks|pages] [draw|record] [file of one row a frame] [none|rectangle|lasso] [sigma] [panels] [auto|points] [even|uneven|uneven-big|uneven-small|share126] [none|uniform|cluster] [density threshold] [layers]"
             );
             return 2;
         }
@@ -43,6 +43,10 @@ internal static partial class PointsScene
         // the edge of the screen (design §5.5.2 "水準が替わるところ", Issue #572).
         var cluster = args[3] == "cluster";
         var spot = args[3] == "spot";
+
+        // Issue #730: "far", six clumps of σ apart on the screen, point i in clump i mod 6: the parts of 6 categories that
+        // take turns lie in places of their own (design §9 "大きさの不ぞろいな部分", the parts far apart).
+        var far = args[3] == "far";
         var frames = args.Length > 4 ? int.Parse(args[4], CultureInfo.InvariantCulture) : 600;
         var categories = args.Length > 5 ? int.Parse(args[5], CultureInfo.InvariantCulture) : 0;
         var whole = args.Length > 6 && args[6] == "whole";
@@ -75,7 +79,19 @@ internal static partial class PointsScene
         var sigma = args.Length > 13 ? double.Parse(args[13], CultureInfo.InvariantCulture) : 10;
         var panels = args.Length > 14 ? int.Parse(args[14], CultureInfo.InvariantCulture) : 0;
         var draw = args.Length > 15 && args[15] == "points" ? PointDraw.Points : PointDraw.Auto;
-        var uneven = args.Length > 16 && args[16] == "uneven";
+
+        // Issue #730 (row R3b3, design §9 "大きさの不ぞろいな部分"): "uneven-big" keeps the rows of the uneven layer's first
+        // category alone, as one part; "uneven-small" is the uneven layer with the first category's points moved 1,000 off
+        // the view, so that its small parts draw alone with the blocks of their share of all the rows; "share126" gives the
+        // first of the categories 12.6 % of the rows and the others the rest evenly, in runs.
+        var rowsMode = args.Length > 16 ? args[16] : "even";
+        if (rowsMode is not ("even" or "uneven" or "uneven-big" or "uneven-small" or "share126"))
+        {
+            Console.Error.WriteLine($"unknown rows {rowsMode}: even, uneven, uneven-big, uneven-small, or share126");
+            return 2;
+        }
+
+        var uneven = rowsMode is "uneven" or "uneven-small";
 
         // Issue #563: a second layer over the first in the same panel, of its own seeded points.
         var second = args.Length > 17 ? args[17] : "none";
@@ -104,11 +120,12 @@ internal static partial class PointsScene
                     var a = 2 * Math.PI * seeded.NextDouble();
                     (xs[i], ys[i]) = (80 + (r * Math.Cos(a)), 50 + (r * Math.Sin(a)));
                 }
-                else if (clumped)
+                else if (clumped || far)
                 {
                     var r = sigma * Math.Sqrt(-2 * Math.Log(1 - seeded.NextDouble()));
                     var a = 2 * Math.PI * seeded.NextDouble();
-                    (xs[i], ys[i]) = (50 + (r * Math.Cos(a)), 50 + (r * Math.Sin(a)));
+                    var (cx, cy) = far ? (20 + (30 * (i % 3)), 30 + (40 * ((i / 3) % 2))) : (50, 50);
+                    (xs[i], ys[i]) = (cx + (r * Math.Cos(a)), cy + (r * Math.Sin(a)));
                 }
                 else
                 {
@@ -120,6 +137,22 @@ internal static partial class PointsScene
         }
 
         var (firstXs, firstYs) = Points(random, cluster);
+
+        // Issue #730: the uneven layer's first category is rows 0 to 44 of every 50 (below).
+        static bool First(int row) => row % 50 < 45;
+        if (rowsMode == "uneven-big")
+        {
+            (firstXs, firstYs) = ([.. firstXs.Where((_, i) => First(i))], [.. firstYs.Where((_, i) => First(i))]);
+            count = firstXs.Length;
+        }
+        else if (rowsMode == "uneven-small")
+        {
+            for (var i = 0; i < count; i++)
+            {
+                (firstXs[i], firstYs[i]) = First(i) ? (firstXs[i] + 1_000, firstYs[i] + 1_000) : (firstXs[i], firstYs[i]);
+            }
+        }
+
         using var x = Column.Wrap(firstXs);
         using var y = Column.Wrap(firstYs);
         using var size = Column.Wrap(Enumerable.Range(0, count).Select(i => (double)(i % 101)).ToArray());
@@ -139,16 +172,29 @@ internal static partial class PointsScene
             var names = Enumerable.Range(0, categories).Select(i => $"k{i:D3}").ToArray();
 
             // Row i takes category i mod n; "uneven" puts rows 0 to 44 of every 50 in the first category and spreads the
-            // other 5 over the rest (Issue #624: 90 % of the points in one of 6 parts, 2 % in each other).
-            builder = builder.Add(
-                "c",
-                Column.Categorical(
-                    Enumerable
-                        .Range(0, count)
-                        .Select(i => (string?)names[uneven ? ((i % 50) < 45 ? 0 : 1 + ((i % 50) % (categories - 1))) : i % categories])
-                        .ToArray()
-                )
-            );
+            // other 5 over the rest (Issue #624: 90 % of the points in one of 6 parts, 2 % in each other); "share126" gives
+            // the first category the first 12.6 % of the rows and the others runs of the rest, the first ones a row more
+            // when it does not divide (Issue #730: 1,260,000, 3 of 1,248,572, and 4 of 1,248,571 rows for 1e7 and 8).
+            var firstRun = rowsMode == "share126" ? (int)Math.Round(count * 0.126) : 0;
+            var (run, extra) = Math.DivRem(count - firstRun, Math.Max(1, categories - 1));
+            int Shared(int i)
+            {
+                if (i < firstRun)
+                {
+                    return 0;
+                }
+
+                var rest = i - firstRun;
+                var longer = extra * (run + 1);
+                return rest < longer ? 1 + (rest / (run + 1)) : 1 + extra + ((rest - longer) / run);
+            }
+
+            int CategoryOf(int i) =>
+                uneven ? (First(i) ? 0 : 1 + ((i % 50) % (categories - 1)))
+                : rowsMode == "share126" ? Shared(i)
+                : i % categories;
+
+            builder = builder.Add("c", Column.Categorical(Enumerable.Range(0, count).Select(i => (string?)names[CategoryOf(i)]).ToArray()));
         }
 
         // Issue #624: a facet wraps row i into panel i mod n; the panels share their scales.
@@ -214,6 +260,7 @@ internal static partial class PointsScene
         for (var layer = 0; layer < engine.Plan!.Layers.Count; layer++)
         {
             PrintCells(engine.Plan!, layer);
+            PrintBlocks(engine.Plan!, layer);
         }
 
         // The script: zoom in to a tenth of the side around a point that drifts, and out again, 300 frames a round. The
@@ -787,6 +834,43 @@ internal static partial class PointsScene
                 )
         );
     }
+
+    /// <summary>
+    /// Issue #730: prints the points and the block of each part of one of the plot's layers on the index path, so that a
+    /// run shows the blocks it drew with (design §5.5.2 "ブロック"), and the counts of the parts that share each block.
+    /// </summary>
+    private static void PrintBlocks(PlotPlan plan, int which)
+    {
+        var layer = plan.Layers[which];
+        IEnumerable<LayerPlan> parts = layer is SplitPlan split ? split.Parts : [layer];
+        var blocks = new SortedDictionary<int, (int Parts, long Points)>();
+        foreach (var part in parts)
+        {
+            if (part is not IndexedPointPlan { SpatialIndex: { } index } indexed)
+            {
+                continue;
+            }
+
+            var snapshot = index.Acquire();
+            var block = BlockOf(indexed);
+            var (had, points) = blocks.GetValueOrDefault(block);
+            blocks[block] = (had + 1, points + snapshot.PointCount);
+            snapshot.Release();
+        }
+
+        if (blocks.Count > 0)
+        {
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"blocks{(which > 0 ? $" layer {which}" : string.Empty)}: {string.Join("; ", blocks.Select(b => $"{b.Key} for {b.Value.Parts} parts of {b.Value.Points} points"))}"
+                )
+            );
+        }
+    }
+
+    /// <summary>Returns the block a part draws with (row R3b3: by its share of the panel's rows).</summary>
+    private static int BlockOf(IndexedPointPlan part) => part.Block;
 
     /// <summary>Returns the first part of the plot's first layer on the index path, whose drawing is the layer's (row R3b2); null on the CPU path.</summary>
     private static IndexedPointPlan? FirstPart(PlotPlan plan)

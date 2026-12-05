@@ -84,6 +84,13 @@
 #   switch   the level script of the clump of 1e7 (σ 10), which crosses the switch's threshold: the frames around each
 #            change of the drawing; 3 runs
 #   opaque   refit's d6-s10 and d6-uniform drawn as raw points at opacities 0.6 and 1; 4 rounds, the even ones reversed
+#   Row R3b3 (Issue #730, design §9 "大きさの不ぞろいな部分"), each part's block from its share of the panel's rows:
+#   blockshare d6-s10-p6-uneven, d6-s10-p6, d6-s10, and 1e7 uniform points in 8 parts of which one has 12.6 % of the
+#            rows, against -Baseline (an executable of main before the fix, with this scene), alternated head, main and
+#            main, head
+#   rest     U-share, S32, U-big, and U-small (Issue #625's third decision 2), A, B, C, D, D, C, B, A in each round
+#   apart    two clumped layers of 5e6 points over one another, the same clump of 1e7 as one layer of 2 parts and of 1, and
+#            six clumps apart split into 6 parts and not; the even rounds reversed
 # Usage, from PowerShell 7: pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b2-overlap-budget.ps1 <output file> [sets]
 # The machine log and the GPU clock log go next to the output file (<output>.machine.log, <output>.clocks.csv), and so
 # does a file of one row a frame for each run (<output>.<run>.csv). The published build goes under .dev/ and is deleted at
@@ -797,6 +804,87 @@ try {
                     $program = if ($side -eq 'head') { $exe } else { $Baseline }
                     Invoke-Scene "auto $($s[0]) $side, round $round" (Get-Pair $s 'auto' "$Out.auto-$($s[0])-$side-r$round.csv") $program
                 }
+            }
+        }
+    }
+
+    # Row R3b3 (Issue #730, design §9 "大きさの不ぞろいな部分"): 1e7 points of 6 DIPs at an opacity of 0.6, the whole view,
+    # drawn as raw points (Draw = Points), each run printing its parts' blocks and what Auto reads (the predicted time).
+    function Get-Share([string] $count, [string] $distribution, [string] $categories, [string] $rows, [string] $file, [string] $sigma = '10', [string] $second = 'none') {
+        [string[]] $arguments = @(
+            $count, '6', '0.6', $distribution, '600', $categories, 'whole', 'color', 'Circle', 'blocks', 'draw',
+            $file, 'none', $sigma, '0', 'points', $rows, $second
+        )
+        $arguments
+    }
+
+    if ($Sets -contains 'blockshare') {
+        # Decision 3: the uneven 6 parts against main before the fix (-Baseline, an executable of main with this scene),
+        # with the even 6 parts and the one part as controls, and the 8 parts of which one has 12.6 % of the rows; head and
+        # main alternated, in the order head, main in the odd rounds and main, head in the even ones.
+        if (-not (Test-Path $Baseline)) {
+            throw "the blockshare set needs -Baseline, an executable of main with this scene"
+        }
+
+        $scenes = @(
+            @('d6-s10-p6-uneven', 'cluster', '6', 'uneven'),
+            @('d6-s10-p6', 'cluster', '6', 'even'),
+            @('d6-s10', 'cluster', '0', 'even'),
+            @('d6-uniform-p8-share126', 'uniform', '8', 'share126')
+        )
+        for ($round = $FirstRound; $round -le $Rounds; $round++) {
+            $order = if ($round % 2) { 0..3 } else { 3..0 }
+            $sides = if ($round % 2) { @('head', 'main') } else { @('main', 'head') }
+            foreach ($i in $order) {
+                $s = $scenes[$i]
+                foreach ($side in $sides) {
+                    $program = if ($side -eq 'head') { $exe } else { $Baseline }
+                    $file = "$Out.blockshare-$($s[0])-$side-r$round.csv"
+                    Invoke-Scene "blockshare $($s[0]) $side, round $round" (Get-Share '10000000' $s[1] $s[2] $s[3] $file) $program
+                }
+            }
+        }
+    }
+
+    if ($Sets -contains 'rest') {
+        # Decision 2: U-share, S32, U-big (the uneven layer's 9e6 rows of its first part alone), and U-small (the uneven
+        # layer with the first part's points moved off the view: its small parts draw alone with blocks of 1,024),
+        # alternated A, B, C, D, D, C, B, A in every round.
+        $scenes = @(
+            @('U-share', 'cluster', '6', 'uneven'),
+            @('S32', 'cluster', '0', 'even'),
+            @('U-big', 'cluster', '0', 'uneven-big'),
+            @('U-small', 'cluster', '6', 'uneven-small')
+        )
+        for ($round = $FirstRound; $round -le $Rounds; $round++) {
+            $run = 0
+            foreach ($i in @(0, 1, 2, 3, 3, 2, 1, 0)) {
+                $run++
+                $s = $scenes[$i]
+                $file = "$Out.rest-$($s[0])-r$round-$run.csv"
+                Invoke-Scene "rest $($s[0]), round $round, run $run" (Get-Share '10000000' $s[1] $s[2] $s[3] $file)
+            }
+        }
+    }
+
+    if ($Sets -contains 'apart') {
+        # Decision 4: two layers of 5e6 clumped points over one another in one panel (a part each, blocks of 32,768),
+        # against the same clump of 1e7 as one layer of 2 parts (16,384) and of 1 part (32,768); and 1e7 points in six
+        # clumps of σ 5 apart on the screen, split by the clumps into 6 parts (8,192) and not split (32,768). The even
+        # rounds in the reverse order.
+        $scenes = @(
+            @('pair-s10', '5000000', 'cluster', '0', '10', 'cluster'),
+            @('d6-s10-p2', '10000000', 'cluster', '2', '10', 'none'),
+            @('d6-s10', '10000000', 'cluster', '0', '10', 'none'),
+            @('far-s5-p6', '10000000', 'far', '6', '5', 'none'),
+            @('far-s5', '10000000', 'far', '0', '5', 'none')
+        )
+        for ($round = $FirstRound; $round -le $Rounds; $round++) {
+            $order = if ($round % 2) { 0..4 } else { 4..0 }
+            foreach ($i in $order) {
+                $s = $scenes[$i]
+                $file = "$Out.apart-$($s[0])-r$round.csv"
+                Invoke-Scene "apart $($s[0]), round $round" (Get-Share $s[1] $s[2] $s[3] 'even' $file $s[4] $s[5])
             }
         }
     }
