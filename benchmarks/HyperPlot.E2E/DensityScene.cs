@@ -520,7 +520,7 @@ internal static class DensityScene
     }
 
     /// <summary>Returns the points of the resident runs a list draws.</summary>
-    private static long Drawn(RenderList list)
+    internal static long Drawn(RenderList list)
     {
         long points = 0;
         foreach (ref readonly var run in list.ResidentRuns)
@@ -686,7 +686,7 @@ internal static class DensityScene
     /// 300 frames a round, toward the middle of the square the uniform points and the clusters' centers fill, the center
     /// drifting by a fifth and a tenth of that square's side as the view narrows.
     /// </summary>
-    private static (PanelView2D[] Views, double[] Spans) Script(string mode, double lo, double hi, int total)
+    internal static (PanelView2D[] Views, double[] Spans) Script(string mode, double lo, double hi, int total)
     {
         var whole = hi - lo;
         var middle = (lo + hi) / 2;
