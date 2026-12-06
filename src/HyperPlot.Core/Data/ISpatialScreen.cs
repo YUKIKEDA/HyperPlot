@@ -14,14 +14,14 @@ namespace HyperPlot;
 internal interface ISpatialScreen
 {
     /// <summary>Maps a difference of x from the snapshot's origin to the pixel along.</summary>
-    /// <param name="x">The difference, in units of the scale space.</param>
+    /// <param name="difference">The difference of x, in units of the scale space.</param>
     /// <returns>The pixel along, held where the axis clamps.</returns>
-    double Along(double x);
+    double Along(double difference);
 
     /// <summary>Maps a difference of y from the snapshot's origin to the pixel across.</summary>
-    /// <param name="y">The difference, in units of the scale space.</param>
+    /// <param name="difference">The difference of y, in units of the scale space.</param>
     /// <returns>The pixel across, held where the axis clamps.</returns>
-    double Across(double y);
+    double Across(double difference);
 
     /// <summary>Takes the resident cell whose points the next calls of <see cref="Place"/> place: its record of this frame.</summary>
     /// <param name="cell">The cell.</param>

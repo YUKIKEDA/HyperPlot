@@ -562,9 +562,9 @@ public sealed class SpatialNearestTests
     {
         private ResidentCell _cell;
 
-        public readonly double Along(double x) => (x - originX) * perUnitX;
+        public readonly double Along(double difference) => (difference - originX) * perUnitX;
 
-        public readonly double Across(double y) => (y - originY) * perUnitY;
+        public readonly double Across(double difference) => (difference - originY) * perUnitY;
 
         public void Enter(in ResidentCell cell) => _cell = cell;
 

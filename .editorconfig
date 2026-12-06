@@ -83,6 +83,9 @@ dotnet_diagnostic.SA1311.severity = none
 dotnet_diagnostic.SA1009.severity = none
 dotnet_diagnostic.SA1111.severity = none
 dotnet_diagnostic.SA1502.severity = none
+# SA1143 (new in StyleCop.Analyzers 1.3.180) rejects layouts that CSharpier gives a wrapped conditional expression, such as
+# a branch that is a multi-line call or tuple: 103 places in CSharpier-formatted code when the rule came in.
+dotnet_diagnostic.SA1143.severity = none
 # CSharpier puts an empty block on one line (`using (scope) { }`); SA1501 rejects that layout.
 dotnet_diagnostic.SA1501.severity = none
 dotnet_diagnostic.SA1201.severity = none

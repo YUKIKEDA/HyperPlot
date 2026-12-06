@@ -794,9 +794,9 @@ internal static class HitTestScene
     {
         private ResidentCell _cell;
 
-        public readonly double Along(double x) => alongOfZero + (x * perX);
+        public readonly double Along(double difference) => alongOfZero + (difference * perX);
 
-        public readonly double Across(double y) => acrossOfZero + (y * perY);
+        public readonly double Across(double difference) => acrossOfZero + (difference * perY);
 
         public void Enter(in ResidentCell cell) => _cell = cell;
 
