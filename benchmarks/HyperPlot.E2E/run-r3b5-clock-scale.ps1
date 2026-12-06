@@ -80,15 +80,15 @@ try {
         $engineOrder = if ($round % 2) { $Engines } else { @($Engines[($Engines.Count - 1)..0]) }
         foreach ($side in $sideOrder) {
             $label, $head, $clock = $side -split '=', 3
-            foreach ($engines in $engineOrder) {
+            foreach ($kind in $engineOrder) {
                 $env:HYPERPLOT_CLOCK = $clock
                 $env:HYPERPLOT_CLOCK_LIST = if ($Screen) { $Screen } else { $null }
                 $env:HYPERPLOT_CLOCK_ROUND = "$($round - 1)"
-                $file = "$Out.$label.$engines-r$round.csv"
+                $file = "$Out.$label.$kind-r$round.csv"
                 $passed = $false
                 for ($again = 0; $again -le 2; $again++) {
-                    $name = "estimate $Count $label $engines, round $round$(if ($again -gt 0) { ", again $again" })"
-                    $lines = Invoke-Once $name $head @('estimate', $Data, $Count, $engines, $file)
+                    $name = "estimate $Count $label $kind, round $round$(if ($again -gt 0) { ", again $again" })"
+                    $lines = Invoke-Once $name $head @('estimate', $Data, $Count, $kind, $file)
                     if (-not ($lines -like 'sleep lateness out of bounds*')) {
                         $passed = $true
                         break
@@ -98,7 +98,7 @@ try {
                 }
 
                 if (-not $passed) {
-                    $keptOut += "estimate $Count $label $engines, round $round"
+                    $keptOut += "estimate $Count $label $kind, round $round"
                 }
             }
         }
