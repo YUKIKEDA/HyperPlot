@@ -19,7 +19,7 @@
 | 項目 | 値 |
 | --- | --- |
 | 機械 | 参照機（要件 §5）: Intel Core i5-13400F（16 スレッド）、48 GB、GeForce RTX 3060 Ti（ドライバ 610.88）、Windows 11。電源の設定は既定のまま（Issue #759 の決定 2）、クロックは固定していない |
-| ビルド | `HyperPlot.E2E` の NativeAOT Release（win-x64）、プロセスの優先度は High。製品のコードは `main` の `17030d0` のまま（直す前の形）。場面はコミット `f438e26` |
+| ビルド | `HyperPlot.E2E` の NativeAOT Release（win-x64）、プロセスの優先度は High。製品のコードは `main` の `17030d0` のまま（直す前の形）。場面はコミット `f438e26`（タグ `r3b4-p3-estimate-measurement`） |
 | 場面 | `estimate`（`EstimateScene`）: 密度の場面の種（`DensityScene.Seed`）の一様な 1e9 点（`float` の x と y、メモリに写したファイル）の `Auto` の point の層 1 つを、1,920 × 1,080 の `PlotEngine` 1 つか 2 つで、1 つの `D3D11Backend` で描く。tick の印を渡し、16.7 ms ごとに 1 tick。`GpuTimeScale` は 1 |
 | 手順 | 各エンジンの索引ができてフレームが暫定でなくなるまで描いた後、(1) 行 R3b4 の `tick zoom` と同じ拡大の台本（全体から 1e-4 の幅まで拡大して戻る 300 tick の周、エンジン 1 は半周遅れ）を暖機 120 tick と 600 tick、(2) 台本の戻りの側の 5 つの表示（画面内の点 9.49e5・1.95e6・4.05e6・5.86e6・8.50e6）を、1 つずつ 3 回、台本の最も深い表示に 240 tick（クロックが下がる）、その表示に 300 tick（クロックが上がる）保つ。2 つのエンジンの回では、エンジン 1 は保つ間ずっと最も深い表示にいる。どの表示も 1 tick おきに幅の 100 万分の 1 だけずらし、毎 tick 描かせる |
 | 1 フレーム 1 行の記録 | フレームの始まりと終わりの時刻、GPU 時間（`D3D11FrameTimer.TestTimed`）、CPU 時間、層の選択が読んだ値（`LastCount`、`LastLargestBin`、`LastTime`、`Terms`）、計画の `LastTickTime` と `LastOthersTime`、`FrameTick.GpuTimeScale`、記録した常駐の点の数と、そのうちページが GPU にある点の数、そのフレームが積んだバイト（`BytesThisTick` の増え分）、暫定の印 |
