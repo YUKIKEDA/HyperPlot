@@ -17,7 +17,10 @@ namespace HyperPlot.E2E;
 /// Each engine frame's GPU time is read through the D3D11 frame timer's test hook of every time read (<c>TestTimed</c>),
 /// put on the frame's number; a tick counts when all its frames were timed. The layers draw as given (Points or Auto);
 /// after the measured ticks the layers are set to Auto, if they were not, and what each layer predicts over the same views
-/// is read: the terms of the tick's sum, whether a layer draws a density, and the time of the choice.
+/// is read: the terms of the tick's sum, whether a layer draws a density, and the time of the choice. "marked" (Issue #758)
+/// passes each measured tick's mark to <see cref="PlotEngine.RenderFrame"/>, as a host with a display tick does (design
+/// §8.4), so that a tick can be skipped; a skipped frame has no GPU time and is counted apart. Each tick's CPU time plus
+/// the GPU time of the frames it drew gives requirement P-4's sum (Issue #758).
 /// </summary>
 internal static class ViewsScene
 {
@@ -29,18 +32,20 @@ internal static class ViewsScene
     private static readonly PanelId Panel = new(0, 0);
 
     /// <summary>Runs the scene; returns the exit code.</summary>
-    /// <param name="args">The drawing ("points" or "auto"), then "figure" for one engine of two plots, or not; then each layer as "uniform", "cluster:σ", or "tiny", one or two of them.</param>
+    /// <param name="args">The drawing ("points" or "auto"), then "marked" to pass a tick's mark, or not; then "figure" for one engine of two plots, or not; then each layer as "uniform", "cluster:σ", or "tiny", one or two of them.</param>
     public static int Run(ReadOnlySpan<string> args)
     {
         if (args.Length < 2 || (args[0] != "points" && args[0] != "auto"))
         {
-            Console.Error.WriteLine("views <points|auto> [figure] <uniform|cluster:sigma|tiny> [<uniform|cluster:sigma|tiny>]");
+            Console.Error.WriteLine("views <points|auto> [marked] [figure] <uniform|cluster:sigma|tiny> [<uniform|cluster:sigma|tiny>]");
             return 2;
         }
 
         var drawing = args[0] == "auto" ? PointDraw.Auto : PointDraw.Points;
-        var figure = args[1] == "figure";
-        var kinds = args[(figure ? 2 : 1)..].ToArray();
+        var marked = args[1] == "marked";
+        var next = marked ? 2 : 1;
+        var figure = args.Length > next && args[next] == "figure";
+        var kinds = args[(next + (figure ? 1 : 0))..].ToArray();
         if (kinds.Length is < 1 or > 2 || (figure && kinds.Length != 2))
         {
             Console.Error.WriteLine("views: one or two layers; a figure of two");
@@ -142,6 +147,7 @@ internal static class ViewsScene
                 }
             };
             var (tickCpu, bytes) = (new double[total], new long[total]);
+            var (skipped, marks) = (new int[engineCount], 0L);
             var (decide, density) = (new double[total, engineCount], new bool[total, 2]);
 
             // The layers' parts stay the same through the measured ticks: listed once, so that the loop allocates nothing.
@@ -152,6 +158,7 @@ internal static class ViewsScene
             for (var f = 0; f < total; f++)
             {
                 var start = Stopwatch.GetTimestamp();
+                TimeSpan? mark = marked ? TimeSpan.FromTicks(++marks) : null;
                 var allocated = GC.GetAllocatedBytesForCurrentThread();
                 for (var k = 0; k < engineCount; k++)
                 {
@@ -162,7 +169,15 @@ internal static class ViewsScene
                         engines[k].Views.SetView(new PanelId(1, 0), views[f]);
                     }
 
-                    engines[k].RenderFrame();
+                    engines[k].RenderFrame(mark);
+
+                    // A skipped frame begins no frame on the GPU: the number read before it is the next frame's.
+                    if (engines[k].LastFrameSkipped)
+                    {
+                        frameOf[f, k] = -1;
+                        skipped[k] += f >= Warmup ? 1 : 0;
+                    }
+
                     decide[f, k] = Budget(engines[k]).DecideTicks * 1000.0 / Stopwatch.Frequency;
                 }
 
@@ -200,8 +215,9 @@ internal static class ViewsScene
 
             device.Timer.TestTimed = null;
 
-            // A tick counts when all its frames were timed: the sum of its frames' times.
-            var (sum, each) = (new List<double>(), new List<double>[engineCount]);
+            // A tick counts when all the frames it drew were timed: the sum of their times, and that sum plus the tick's CPU
+            // time (requirement P-4's sum). A tick that every engine skipped drew nothing and does not count.
+            var (sum, each, both) = (new List<double>(), new List<double>[engineCount], new List<double>());
             for (var k = 0; k < engineCount; k++)
             {
                 each[k] = [];
@@ -209,9 +225,15 @@ internal static class ViewsScene
 
             for (var f = Warmup; f < total; f++)
             {
-                var (summed, all) = (0.0, true);
+                var (summed, all, drew) = (0.0, true, false);
                 for (var k = 0; k < engineCount; k++)
                 {
+                    if (frameOf[f, k] < 0)
+                    {
+                        continue;
+                    }
+
+                    drew = true;
                     var ms = gpu[frameOf[f, k]];
                     all &= !double.IsNaN(ms);
                     if (!double.IsNaN(ms))
@@ -221,9 +243,10 @@ internal static class ViewsScene
                     }
                 }
 
-                if (all)
+                if (all && drew)
                 {
                     sum.Add(summed);
+                    both.Add(summed + tickCpu[f]);
                 }
             }
 
@@ -238,7 +261,7 @@ internal static class ViewsScene
             Console.WriteLine(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"views {args[0]} {(figure ? "figure " : string.Empty)}{string.Join(' ', kinds)}: ran {Clock(from)} to {Clock(to)} tick_period_ms={seconds * 1000 / total:F2} other_cores={others:F2} own_cores={ownCores:F2}"
+                    $"views {args[0]} {(marked ? "marked " : string.Empty)}{(figure ? "figure " : string.Empty)}{string.Join(' ', kinds)}: ran {Clock(from)} to {Clock(to)} tick_period_ms={seconds * 1000 / total:F2} other_cores={others:F2} own_cores={ownCores:F2}"
                 )
             );
             Console.WriteLine($"gpu_tick: {Stats(sum)} ms (ticks with every frame timed: {sum.Count} of {Measured})");
@@ -267,6 +290,8 @@ internal static class ViewsScene
             }
 
             Console.WriteLine($"cpu_tick: {Stats([.. tickCpu.AsSpan(Warmup).ToArray()])} ms");
+            Console.WriteLine($"cpu_plus_gpu_tick: {Stats(both)} ms (requirement P-4's sum, the ticks with every frame drawn timed)");
+            Console.WriteLine($"skipped_frames: {string.Join(' ', skipped)} (each engine's, of {Measured} ticks)");
             Console.WriteLine($"allocated after warm-up: {bytes.AsSpan(Warmup).ToArray().Sum()} bytes over {Measured} ticks");
 
             // What Auto reads of each layer over the same views: every 30th view of one round of the script. A Points run sets
