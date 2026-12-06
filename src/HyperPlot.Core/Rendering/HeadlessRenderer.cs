@@ -141,6 +141,7 @@ public sealed class HeadlessRenderer : IDisposable
         // A headless render is a user of the backend's tick with no mark (design §8.4 "tick の始め方"): it joins the tick
         // the engines draw in, or starts a new one when it drew in that tick already. It never skips.
         _backend.Tick.Enter(ref _tick, null);
+        _backend.Tick.Clocked = false;
         Render(plot, [], null);
     }
 
@@ -382,6 +383,7 @@ public sealed class HeadlessRenderer : IDisposable
 
         // A user of the tick with no mark, as for a plot.
         _backend.Tick.Enter(ref _tick, null);
+        _backend.Tick.Clocked = false;
         Render(figure, null, null);
     }
 

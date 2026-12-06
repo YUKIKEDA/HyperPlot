@@ -23,6 +23,16 @@ namespace HyperPlot.E2E;
 /// other plans' terms; the backend's time scale; the points of the resident runs recorded, and of those whose page is on the
 /// GPU (a run of a page not on the GPU yet draws nothing); the bytes the frame staged; and the provisional mark.
 /// </summary>
+/// <remarks>
+/// Spike Issue #767 (design §5.5.2 "クロックを追う比") adds: the candidate of the ratio that follows the GPU's clock from
+/// <c>HYPERPLOT_CLOCK</c> ("off", the form of main, or "floor:halving", the floor of a frame's estimate in ms and the
+/// seconds in which the ratio halves); with <c>HYPERPLOT_CLOCK_LIST</c> ("label=candidate;…"), only the zoom script, once
+/// for each candidate in turn, the list started at <c>HYPERPLOT_CLOCK_ROUND</c> modulo its length, each after
+/// <see cref="Rest"/> ticks at the script's first views with the ratio at 1, to a file of its own each; the engine count
+/// "lead", one engine whose frame and a copy of its target into a host's shared surface are one outermost frame, as WPF's
+/// view draws, at held views 3 and 4 in blocks with and without the copy; and the columns of the ratio the layer used, the
+/// ratio a time gave in the frame, the time and the bytes of the clock's stage, and the bytes the frame allocated.
+/// </remarks>
 internal static class EstimateScene
 {
     private const int Warmup = 120;
@@ -32,17 +42,19 @@ internal static class EstimateScene
     private const int Rest = 240;
     private const int Hold = 300;
     private const int Cycles = 3;
+    private const int LeadBlocks = 4;
     private static readonly double[] Targets = [1e6, 2e6, 4e6, 6e6, 8.5e6];
+    private static readonly int[] LeadViews = [3, 4];
     private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(1000.0 / 60);
     private static readonly PanelId Panel = new(0, 0);
 
     /// <summary>Runs the scene; returns the exit code.</summary>
-    /// <param name="args">The folder of the data files, the count, "one" or "two" engines, and the file for one row a frame.</param>
+    /// <param name="args">The folder of the data files, the count, "one", "two", or "lead", and the file for one row a frame.</param>
     public static int Run(ReadOnlySpan<string> args)
     {
-        if (args.Length < 4 || args[2] is not ("one" or "two"))
+        if (args.Length < 4 || args[2] is not ("one" or "two" or "lead"))
         {
-            Console.Error.WriteLine("estimate <dir> <count> <one|two> <frame file>");
+            Console.Error.WriteLine("estimate <dir> <count> <one|two|lead> <frame file>");
             return 2;
         }
 
@@ -50,7 +62,7 @@ internal static class EstimateScene
         TickTimer.Begin();
         try
         {
-            return Measure(args[0], count, args[2] == "two" ? 2 : 1, args[3]);
+            return Measure(args[0], count, args[2], args[3]);
         }
         finally
         {
@@ -59,8 +71,9 @@ internal static class EstimateScene
         }
     }
 
-    private static int Measure(string directory, long count, int engineCount, string file)
+    private static int Measure(string directory, long count, string mode, string file)
     {
+        var engineCount = mode == "two" ? 2 : 1;
         _ = Directory.CreateDirectory(directory);
         var made = Stopwatch.StartNew();
         var (xPath, yPath, written) = DensityScene.Ensure(directory, count, "uniform");
@@ -83,6 +96,7 @@ internal static class EstimateScene
 
         using var device = D3D11Backend.Create();
         var engines = new List<PlotEngine>();
+        D3D11SharedSurface? surface = null;
         try
         {
             _ = DensityScene.Warm(device);
@@ -114,6 +128,84 @@ internal static class EstimateScene
                 held[v] = best;
             }
 
+            for (var v = 0; v < Targets.Length; v++)
+            {
+                Console.WriteLine(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"held view {v}: script frame {held[v]}, width {spans[held[v]] / (hi - lo):E4} of the range, {count * Math.Pow(spans[held[v]] / (hi - lo), 2):E3} points in view at a uniform density"
+                    )
+                );
+            }
+
+            var candidate = Environment.GetEnvironmentVariable("HYPERPLOT_CLOCK") ?? "off";
+            Apply(device.Tick, candidate);
+            var list = Environment.GetEnvironmentVariable("HYPERPLOT_CLOCK_LIST");
+            if (mode == "lead")
+            {
+                surface = new D3D11SharedSurface(device, 1920, 1080);
+                var leadTotal = LeadViews.Length * (Rest + (LeadBlocks * Hold));
+                var (lv, lp, ln, copies) = (new PanelView2D[leadTotal, 1], new char[leadTotal], new int[leadTotal], new bool[leadTotal]);
+                var t = 0;
+                for (var i = 0; i < LeadViews.Length; i++)
+                {
+                    for (var j = 0; j < Rest + (LeadBlocks * Hold); j++, t++)
+                    {
+                        lv[t, 0] = Moved(script[held[LeadViews[i]]], t);
+                        var block = j < Rest ? -1 : (j - Rest) / Hold;
+                        copies[t] = block >= 0 && block % 2 == 0;
+                        (lp[t], ln[t]) = (
+                            block < 0 ? 'W'
+                            : copies[t] ? 'C'
+                            : 'N',
+                            LeadViews[i]
+                        );
+                    }
+                }
+
+                Console.WriteLine($"lead: clock {candidate}");
+                return Record(device, engines, lv, lp, ln, leadTotal, file, $"lead {count}", copies, surface);
+            }
+
+            if (list is not null)
+            {
+                // The zoom alone, once for each candidate, after a rest at the script's first views with the ratio at 1.
+                var entries = list.Split(';', StringSplitOptions.RemoveEmptyEntries);
+                var first = int.Parse(Environment.GetEnvironmentVariable("HYPERPLOT_CLOCK_ROUND") ?? "0", CultureInfo.InvariantCulture);
+                var screen = Rest + zoomTicks;
+                for (var e = 0; e < entries.Length; e++)
+                {
+                    var entry = entries[(first + e) % entries.Length];
+                    var (label, value) = (
+                        entry[..entry.IndexOf('=', StringComparison.Ordinal)],
+                        entry[(entry.IndexOf('=', StringComparison.Ordinal) + 1)..]
+                    );
+                    Apply(device.Tick, value);
+                    device.Tick.ResetClock();
+                    var (sv, sp, sn) = (new PanelView2D[screen, engineCount], new char[screen], new int[screen]);
+                    for (var t = 0; t < screen; t++)
+                    {
+                        var z = t - Rest;
+                        for (var k = 0; k < engineCount; k++)
+                        {
+                            var at = k == 0 ? Math.Max(z, 0) + (Round / 2) : Math.Max(z, 0);
+                            sv[t, k] = z < 0 ? Moved(script[k == 0 ? Round / 2 : 0], t) : script[at];
+                        }
+
+                        (sp[t], sn[t]) = (z < 0 ? 'R' : 'Z', z < Warmup ? -1 : z - Warmup);
+                    }
+
+                    Console.WriteLine($"candidate {label}: clock {value}");
+                    var code = Record(device, engines, sv, sp, sn, screen, $"{file}.{label}.csv", $"screen {label} {count}", null, null);
+                    if (code != 0)
+                    {
+                        return code;
+                    }
+                }
+
+                return 0;
+            }
+
             var total = zoomTicks + (Targets.Length * Cycles * (Rest + Hold));
             var (views, phases, numbers) = (new PanelView2D[total, engineCount], new char[total], new int[total]);
             for (var t = 0; t < zoomTicks; t++)
@@ -126,144 +218,27 @@ internal static class EstimateScene
                 (phases[t], numbers[t]) = ('Z', t < Warmup ? -1 : t - Warmup);
             }
 
-            var at = zoomTicks;
+            var at2 = zoomTicks;
             for (var v = 0; v < Targets.Length; v++)
             {
                 for (var c = 0; c < Cycles; c++)
                 {
-                    for (var i = 0; i < Rest + Hold; i++, at++)
+                    for (var i = 0; i < Rest + Hold; i++, at2++)
                     {
                         var holding = i >= Rest;
-                        views[at, 0] = Moved(holding ? script[held[v]] : deepest, at);
+                        views[at2, 0] = Moved(holding ? script[held[v]] : deepest, at2);
                         if (engineCount == 2)
                         {
-                            views[at, 1] = Moved(deepest, at);
+                            views[at2, 1] = Moved(deepest, at2);
                         }
 
-                        (phases[at], numbers[at]) = (holding ? 'H' : 'R', (v * Cycles) + c);
+                        (phases[at2], numbers[at2]) = (holding ? 'H' : 'R', (v * Cycles) + c);
                     }
                 }
             }
 
-            for (var v = 0; v < Targets.Length; v++)
-            {
-                Console.WriteLine(
-                    string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"held view {v}: script frame {held[v]}, width {spans[held[v]] / (hi - lo):E4} of the range, {count * Math.Pow(spans[held[v]] / (hi - lo), 2):E3} points in view at a uniform density"
-                    )
-                );
-            }
-
-            var rows = total * engineCount;
-            var first = device.FramesBegun;
-            var gpu = new double[(engineCount * (total + Flush)) + 64];
-            Array.Fill(gpu, double.NaN);
-            device.Timer.TestTimed = time =>
-            {
-                var slot = time.Frame - first;
-                if (slot >= 0 && slot < gpu.Length)
-                {
-                    gpu[slot] = time.Duration.TotalMilliseconds;
-                }
-            };
-            var (began, ended, cpu) = (new DateTime[rows], new DateTime[rows], new double[rows]);
-            var (frame, kinds, provisional) = (new long[rows], new char[rows], new bool[rows]);
-            var (recorded, drawn, runs, upper, bin) = (new long[rows], new long[rows], new int[rows], new long[rows], new double[rows]);
-            var (predicted, terms, role, density) = (new double[rows], new double[rows], new int[rows], new bool[rows]);
-            var (tickTime, othersTime, scale) = (new double[rows], new double[rows], new double[rows]);
-            var (bytes, pages, missed) = (new long[rows], new int[rows], new int[rows]);
-            var cache = device.Images;
-            var marks = 0L;
-            var load = MachineLoad.Now();
-            var from = DateTime.Now;
-            for (var t = 0; t < total; t++)
-            {
-                var start = Stopwatch.GetTimestamp();
-                var mark = TimeSpan.FromTicks(++marks);
-                var staged = 0L;
-                for (var k = 0; k < engineCount; k++)
-                {
-                    var r = (t * engineCount) + k;
-                    var engine = engines[k];
-                    engine.Views.SetView(Panel, views[t, k]);
-                    frame[r] = device.FramesBegun - first;
-                    began[r] = DateTime.Now;
-                    var begun = Stopwatch.GetTimestamp();
-                    engine.RenderFrame(mark);
-                    cpu[r] = Stopwatch.GetElapsedTime(begun).TotalMilliseconds;
-                    ended[r] = DateTime.Now;
-
-                    // A skipped frame begins no frame on the GPU. The tick's bytes count from 0 at its start: this frame's
-                    // are what it added.
-                    frame[r] = engine.LastFrameSkipped ? -1 : frame[r];
-                    var plan = engine.Plan!;
-                    kinds[r] = engine.LastFrameSkipped ? 'S' : DensityScene.KindOf(plan.List);
-                    provisional[r] = engine.IsProvisional;
-                    (recorded[r], drawn[r], runs[r]) = (DensityScene.Drawn(plan.List), OnGpu(plan.List), plan.List.ResidentRuns.Length);
-                    if (plan.Layers.Count > 0 && plan.Layers[0] is IndexedPointPlan part)
-                    {
-                        var choice = part.Switch;
-                        (upper[r], bin[r], predicted[r], terms[r]) = (choice.LastCount, choice.LastLargestBin, choice.LastTime, choice.Terms);
-                        (role[r], density[r]) = ((int)choice.Role, choice.Density);
-                    }
-
-                    (tickTime[r], othersTime[r], scale[r]) = (plan.Budget.LastTickTime, plan.Budget.LastOthersTime, device.Tick.GpuTimeScale);
-                    (bytes[r], staged) = (cache.BytesThisTick - staged, cache.BytesThisTick);
-                    (pages[r], missed[r]) = (cache.Points.PagesInUse, cache.Points.MissedThisFrame);
-                }
-
-                Pace(start);
-            }
-
-            var to = DateTime.Now;
-            var (others, own) = MachineLoad.CoresSince(load);
-
-            // The last frames' times come some frames later: draw more ticks at the last views, not counted.
-            for (var extra = 0; extra < Flush; extra++)
-            {
-                var start = Stopwatch.GetTimestamp();
-                var mark = TimeSpan.FromTicks(++marks);
-                for (var k = 0; k < engineCount; k++)
-                {
-                    engines[k].Views.SetView(Panel, Moved(views[total - 1, k], extra));
-                    engines[k].RenderFrame(mark);
-                }
-
-                Pace(start);
-            }
-
-            device.Timer.TestTimed = null;
-            var lines = new List<string>(rows + 1)
-            {
-                "tick,phase,number,engine,began,ended,kind,provisional,cpu_ms,gpu_ms,recorded,drawn,runs,upper_count,largest_bin,predicted_ms,terms_ms,role,density,tick_time_ms,others_time_ms,time_scale,bytes,pages,missed",
-            };
-            var (raw, timed) = (0, 0);
-            for (var t = 0; t < total; t++)
-            {
-                for (var k = 0; k < engineCount; k++)
-                {
-                    var r = (t * engineCount) + k;
-                    var ms = frame[r] < 0 ? double.NaN : gpu[frame[r]];
-                    raw += kinds[r] is 'P' or 'B' ? 1 : 0;
-                    timed += double.IsNaN(ms) ? 0 : 1;
-                    lines.Add(
-                        string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"{t},{phases[t]},{numbers[t]},{k},{began[r]:HH:mm:ss.ffff},{ended[r]:HH:mm:ss.ffff},{kinds[r]},{(provisional[r] ? 1 : 0)},{cpu[r]:F3},{ms:F3},{recorded[r]},{drawn[r]},{runs[r]},{upper[r]},{bin[r]:F4},{predicted[r]:F4},{terms[r]:F4},{role[r]},{(density[r] ? 1 : 0)},{tickTime[r]:F4},{othersTime[r]:F4},{scale[r]:F3},{bytes[r]},{pages[r]},{missed[r]}"
-                        )
-                    );
-                }
-            }
-
-            File.WriteAllLines(file, lines);
-            Console.WriteLine(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"estimate {count} uniform, {engineCount} engine(s): ran {from:HH:mm:ss.fff} to {to:HH:mm:ss.fff}; {total} ticks ({zoomTicks} of the zoom, {total - zoomTicks} of the holds), {rows} frames, {raw} with raw points, {timed} timed; other processes' cores {others:F2}, this process's {own:F2}"
-                )
-            );
-            return 0;
+            Console.WriteLine($"clock {candidate}");
+            return Record(device, engines, views, phases, numbers, total, file, $"estimate {count} uniform", null, null);
         }
         finally
         {
@@ -271,7 +246,176 @@ internal static class EstimateScene
             {
                 engine.Dispose();
             }
+
+            surface?.Dispose();
         }
+    }
+
+    // A candidate of the ratio that follows the clock: "off", or "floor:halving" (spike Issue #767).
+    private static void Apply(FrameTick tick, string candidate)
+    {
+        if (candidate == "off")
+        {
+            tick.ClockFollows = false;
+            return;
+        }
+
+        var parts = candidate.Split(':');
+        tick.ClockFollows = true;
+        tick.ClockFloor = double.Parse(parts[0], CultureInfo.InvariantCulture);
+        tick.ClockHalving = double.Parse(parts[1], CultureInfo.InvariantCulture);
+    }
+
+    // Draws the ticks, one row a frame to the file, and the summary line.
+    private static int Record(
+        D3D11Backend device,
+        List<PlotEngine> engines,
+        PanelView2D[,] views,
+        char[] phases,
+        int[] numbers,
+        int total,
+        string file,
+        string name,
+        bool[]? copies,
+        D3D11SharedSurface? surface
+    )
+    {
+        var engineCount = engines.Count;
+        var rows = total * engineCount;
+        var first = device.FramesBegun;
+        var gpu = new double[(engineCount * (total + Flush)) + 64];
+        Array.Fill(gpu, double.NaN);
+        device.Timer.TestTimed = time =>
+        {
+            var slot = time.Frame - first;
+            if (slot >= 0 && slot < gpu.Length)
+            {
+                gpu[slot] = time.Duration.TotalMilliseconds;
+            }
+        };
+        var (began, ended, cpu) = (new DateTime[rows], new DateTime[rows], new double[rows]);
+        var (frame, kinds, provisional) = (new long[rows], new char[rows], new bool[rows]);
+        var (recorded, drawn, runs, upper, bin) = (new long[rows], new long[rows], new int[rows], new long[rows], new double[rows]);
+        var (predicted, terms, role, density) = (new double[rows], new double[rows], new int[rows], new bool[rows]);
+        var (tickTime, othersTime, scale) = (new double[rows], new double[rows], new double[rows]);
+        var (bytes, pages, missed) = (new long[rows], new int[rows], new int[rows]);
+        var (ratio, sample, clockUs, clockBytes, allocated) = (new double[rows], new double[rows], new double[rows], new long[rows], new long[rows]);
+        var cache = device.Images;
+        var tick = device.Tick;
+        var marks = 0L;
+        var load = MachineLoad.Now();
+        var from = DateTime.Now;
+        for (var t = 0; t < total; t++)
+        {
+            var start = Stopwatch.GetTimestamp();
+            var mark = TimeSpan.FromTicks(++marks);
+            var staged = 0L;
+            for (var k = 0; k < engineCount; k++)
+            {
+                var r = (t * engineCount) + k;
+                var engine = engines[k];
+                engine.Views.SetView(Panel, views[t, k]);
+                frame[r] = device.FramesBegun - first;
+                began[r] = DateTime.Now;
+                var (samples, clockTicks, clockAlloc) = (tick.ClockSamples, tick.ClockTicks, tick.ClockBytes);
+                var begun = Stopwatch.GetTimestamp();
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                if (copies is not null && copies[t])
+                {
+                    using (device.BeginFrame())
+                    {
+                        engine.RenderFrame(mark);
+                        if (!engine.LastFrameSkipped)
+                        {
+                            surface!.Present(engine.Target);
+                        }
+                    }
+
+                    _ = surface!.TryTakeCompleted(out _);
+                }
+                else
+                {
+                    engine.RenderFrame(mark);
+                }
+
+                allocated[r] = GC.GetAllocatedBytesForCurrentThread() - before;
+                cpu[r] = Stopwatch.GetElapsedTime(begun).TotalMilliseconds;
+                ended[r] = DateTime.Now;
+                sample[r] = tick.ClockSamples != samples ? tick.LastClockSample : double.NaN;
+                clockUs[r] = (tick.ClockTicks - clockTicks) * 1e6 / Stopwatch.Frequency;
+                clockBytes[r] = tick.ClockBytes - clockAlloc;
+
+                // A skipped frame begins no frame on the GPU. The tick's bytes count from 0 at its start: this frame's
+                // are what it added.
+                frame[r] = engine.LastFrameSkipped ? -1 : frame[r];
+                var plan = engine.Plan!;
+                kinds[r] = engine.LastFrameSkipped ? 'S' : DensityScene.KindOf(plan.List);
+                provisional[r] = engine.IsProvisional;
+                (recorded[r], drawn[r], runs[r]) = (DensityScene.Drawn(plan.List), OnGpu(plan.List), plan.List.ResidentRuns.Length);
+                ratio[r] = double.NaN;
+                if (plan.Layers.Count > 0 && plan.Layers[0] is IndexedPointPlan part)
+                {
+                    var choice = part.Switch;
+                    (upper[r], bin[r], predicted[r], terms[r]) = (choice.LastCount, choice.LastLargestBin, choice.LastTime, choice.Terms);
+                    (role[r], density[r], ratio[r]) = ((int)choice.Role, choice.Density, choice.TimeScale / tick.GpuTimeScale);
+                }
+
+                (tickTime[r], othersTime[r], scale[r]) = (plan.Budget.LastTickTime, plan.Budget.LastOthersTime, tick.GpuTimeScale);
+                (bytes[r], staged) = (cache.BytesThisTick - staged, cache.BytesThisTick);
+                (pages[r], missed[r]) = (cache.Points.PagesInUse, cache.Points.MissedThisFrame);
+            }
+
+            Pace(start);
+        }
+
+        var to = DateTime.Now;
+        var (others, own) = MachineLoad.CoresSince(load);
+
+        // The last frames' times come some frames later: draw more ticks at the last views, not counted.
+        for (var extra = 0; extra < Flush; extra++)
+        {
+            var start = Stopwatch.GetTimestamp();
+            var mark = TimeSpan.FromTicks(++marks);
+            for (var k = 0; k < engineCount; k++)
+            {
+                engines[k].Views.SetView(Panel, Moved(views[total - 1, k], extra));
+                engines[k].RenderFrame(mark);
+            }
+
+            Pace(start);
+        }
+
+        device.Timer.TestTimed = null;
+        var lines = new List<string>(rows + 1)
+        {
+            "tick,phase,number,engine,began,ended,kind,provisional,cpu_ms,gpu_ms,recorded,drawn,runs,upper_count,largest_bin,predicted_ms,terms_ms,role,density,tick_time_ms,others_time_ms,time_scale,bytes,pages,missed,ratio,sample,clock_us,clock_bytes,allocated",
+        };
+        var (raw, timed) = (0, 0);
+        for (var t = 0; t < total; t++)
+        {
+            for (var k = 0; k < engineCount; k++)
+            {
+                var r = (t * engineCount) + k;
+                var ms = frame[r] < 0 ? double.NaN : gpu[frame[r]];
+                raw += kinds[r] is 'P' or 'B' ? 1 : 0;
+                timed += double.IsNaN(ms) ? 0 : 1;
+                lines.Add(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{t},{phases[t]},{numbers[t]},{k},{began[r]:HH:mm:ss.ffff},{ended[r]:HH:mm:ss.ffff},{kinds[r]},{(provisional[r] ? 1 : 0)},{cpu[r]:F3},{ms:F3},{recorded[r]},{drawn[r]},{runs[r]},{upper[r]},{bin[r]:F4},{predicted[r]:F4},{terms[r]:F4},{role[r]},{(density[r] ? 1 : 0)},{tickTime[r]:F4},{othersTime[r]:F4},{scale[r]:F3},{bytes[r]},{pages[r]},{missed[r]},{ratio[r]:F4},{sample[r]:F4},{clockUs[r]:F3},{clockBytes[r]},{allocated[r]}"
+                    )
+                );
+            }
+        }
+
+        File.WriteAllLines(file, lines);
+        Console.WriteLine(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"{name}, {engineCount} engine(s): ran {from:HH:mm:ss.fff} to {to:HH:mm:ss.fff}; {total} ticks, {rows} frames, {raw} with raw points, {timed} timed; other processes' cores {others:F2}, this process's {own:F2}"
+            )
+        );
+        return 0;
     }
 
     // The points of the resident runs whose page is on the GPU: a run of a page not on it yet (slot −1) draws nothing.

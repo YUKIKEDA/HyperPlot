@@ -126,6 +126,12 @@ internal sealed class FigurePlan : IDisposable
 
         _images.BeginFrame(_sharing);
         GpuTimeScale = _images.Tick.GpuTimeScale;
+        var ratio = _images.Tick.Clocked ? _images.Tick.ClockRatio : 1;
+        foreach (var plan in _plans)
+        {
+            plan.TakeClock(ratio);
+        }
+
         var count = Check(figure);
         Layout(figure, count);
 

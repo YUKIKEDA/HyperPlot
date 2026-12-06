@@ -19,6 +19,11 @@ public sealed class FrameTick
     /// </summary>
     internal const int SkipAt = 2;
 
+    /// <summary>The pairs of a frame's number and estimate the ring holds: the backend's query sets (design §5.5.2 "環").</summary>
+    internal const int Pairs = 128;
+
+    private readonly long[] _pairFrames = new long[Pairs];
+    private readonly double[] _pairEstimates = new double[Pairs];
     private long _number;
     private bool _stamped;
     private TimeSpan _stamp;
@@ -29,8 +34,172 @@ public sealed class FrameTick
     private long _staged;
     private ResidencyCache.SharingPlan? _open;
 
+    // The ratio that follows the GPU's clock (design §5.5.2 "クロックを追う比", row R3b5, spike Issue #767): the ring of the
+    // outermost frames' numbers and estimates whose times have not come, the estimate the plans of the open outermost frame
+    // posted, and the ratio of the last raise with the time it was raised at.
+    private int _pairOldest;
+    private int _pairCount;
+    private double _posted;
+    private bool _hasPosted;
+    private double _raised = 1;
+    private long _raisedAt;
+
     /// <summary>Initializes a new instance of the <see cref="FrameTick"/> class: no tick yet, the cache's frame 0.</summary>
     internal FrameTick() { }
+
+    /// <summary>
+    /// Gets or sets the clock the ratio decays by (design §5.5.2 "上げ下げ", Issue #759 decision 13): the system's; tests set
+    /// a fake one.
+    /// </summary>
+    internal TimeProvider Time { get; set; } = TimeProvider.System;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the user drawing now is a RenderFrame with a mark (design §5.5.2 "クロックを追う
+    /// 比", decision 10): only its plans read the ratio and post their estimates. Set by each user when it enters.
+    /// </summary>
+    internal bool Clocked { get; set; }
+
+    /// <summary>Gets or sets the floor of a frame's estimate, in ms, under which a frame gives no ratio (spike #767's candidate).</summary>
+    internal double ClockFloor { get; set; }
+
+    /// <summary>Gets or sets the time in seconds in which the ratio halves on its way back to 1 (spike #767's candidate).</summary>
+    internal double ClockHalving { get; set; } = 1;
+
+    /// <summary>Gets or sets a value indicating whether the ratio is followed at all: false is the form of main (spike #767's control).</summary>
+    internal bool ClockFollows { get; set; } = true;
+
+    /// <summary>Gets the time the clock's stage took so far, in ticks of <see cref="TimeProvider.System"/>. Spike #767 only.</summary>
+    internal long ClockTicks { get; private set; }
+
+    /// <summary>Gets the bytes the clock's stage allocated so far on its thread. Spike #767 only.</summary>
+    internal long ClockBytes { get; private set; }
+
+    /// <summary>Gets the frames whose time gave a ratio so far. Spike #767 only.</summary>
+    internal long ClockSamples { get; private set; }
+
+    /// <summary>Gets the ratio the last time that came gave (time ÷ estimate), whether or not it raised. Spike #767 only.</summary>
+    internal double LastClockSample { get; private set; } = double.NaN;
+
+    /// <summary>
+    /// Gets the ratio that follows the GPU's clock (design §5.5.2 "クロックを追う比"), at least 1: the last raise, halved each
+    /// <see cref="ClockHalving"/> seconds since it, never under 1.
+    /// </summary>
+    internal double ClockRatio
+    {
+        get
+        {
+            var started = TimeProvider.System.GetTimestamp();
+            var bytes = GC.GetAllocatedBytesForCurrentThread();
+            var ratio = Decayed(Time.GetTimestamp());
+            Spent(started, bytes);
+            return ratio;
+        }
+    }
+
+    /// <summary>
+    /// Posts a plan's estimate for the open outermost frame (design §5.5.2 "比を取るフレーム", decision 14): the terms past the
+    /// fixed one of its Auto layers on raw points; the plans of one outermost frame add theirs, and the fixed term counts once.
+    /// </summary>
+    internal void Post(double terms)
+    {
+        if (!Clocked || !ClockFollows)
+        {
+            return;
+        }
+
+        (_posted, _hasPosted) = (_posted + terms, true);
+    }
+
+    /// <summary>
+    /// Pairs the outermost frame that closes with the estimate posted in it (design §5.5.2 "環", decision 12): a frame with
+    /// none, or one under the floor, is not kept. A full ring lets its oldest pair go.
+    /// </summary>
+    /// <param name="frame">The number of the outermost frame (<see cref="GpuFrameTime.Frame"/>).</param>
+    internal void Pair(long frame)
+    {
+        if (!_hasPosted)
+        {
+            return;
+        }
+
+        var started = TimeProvider.System.GetTimestamp();
+        var bytes = GC.GetAllocatedBytesForCurrentThread();
+        var estimate = PredictedTime.Fixed + _posted;
+        (_posted, _hasPosted) = (0, false);
+        if (estimate >= ClockFloor)
+        {
+            if (_pairCount == Pairs)
+            {
+                (_pairOldest, _pairCount) = ((_pairOldest + 1) % Pairs, _pairCount - 1);
+            }
+
+            var at = (_pairOldest + _pairCount) % Pairs;
+            (_pairFrames[at], _pairEstimates[at]) = (frame, estimate);
+            _pairCount++;
+        }
+
+        Spent(started, bytes);
+    }
+
+    /// <summary>
+    /// Takes a frame's GPU time that the timer read (design §5.5.2 "環", "上げ下げ"): the pairs older than it go, and its own
+    /// pair's ratio raises the ratio at once when it is above the ratio now.
+    /// </summary>
+    internal void Timed(GpuFrameTime time)
+    {
+        if (_pairCount == 0)
+        {
+            return;
+        }
+
+        var started = TimeProvider.System.GetTimestamp();
+        var bytes = GC.GetAllocatedBytesForCurrentThread();
+        while (_pairCount > 0 && _pairFrames[_pairOldest] < time.Frame)
+        {
+            (_pairOldest, _pairCount) = ((_pairOldest + 1) % Pairs, _pairCount - 1);
+        }
+
+        if (_pairCount > 0 && _pairFrames[_pairOldest] == time.Frame)
+        {
+            var ratio = time.Duration.TotalMilliseconds / _pairEstimates[_pairOldest];
+            (_pairOldest, _pairCount) = ((_pairOldest + 1) % Pairs, _pairCount - 1);
+            (LastClockSample, ClockSamples) = (ratio, ClockSamples + 1);
+            var now = Time.GetTimestamp();
+            if (ratio > Decayed(now))
+            {
+                (_raised, _raisedAt) = (ratio, now);
+            }
+        }
+
+        Spent(started, bytes);
+    }
+
+    /// <summary>Empties the ring after a device loss (design §5.5.2 "環"): the ratio stays.</summary>
+    internal void Forget() => (_pairOldest, _pairCount, _posted, _hasPosted) = (0, 0, 0, false);
+
+    /// <summary>Starts the ratio again at 1 with an empty ring, for the next candidate of spike #767. Spike only.</summary>
+    internal void ResetClock()
+    {
+        Forget();
+        (_raised, _raisedAt) = (1, 0);
+    }
+
+    private double Decayed(long now)
+    {
+        if (!ClockFollows || _raised <= 1)
+        {
+            return 1;
+        }
+
+        var seconds = Time.GetElapsedTime(_raisedAt, now).TotalSeconds;
+        return Math.Max(1, _raised * Math.Pow(2, -seconds / ClockHalving));
+    }
+
+    private void Spent(long started, long bytes)
+    {
+        ClockBytes += GC.GetAllocatedBytesForCurrentThread() - bytes;
+        ClockTicks += TimeProvider.System.GetTimestamp() - started;
+    }
 
     /// <summary>The choice of a tick for the engines that pass its mark (design §8.4 "飛ばすもの").</summary>
     private enum Choice

@@ -371,6 +371,10 @@ public sealed partial class PlotEngine : IDisposable
         // after a RenderFrame that a host or an application takes as the first frame.
         var ticks = _renderer.Tick;
         ticks.Enter(ref _tick, tick);
+
+        // Only a frame with a mark reads the clock's ratio and posts its estimate (design §5.5.2 "クロックを追う比", Issue #759
+        // decision 10).
+        ticks.Clocked = tick is not null;
         if (tick is not null && ticks.Choose(_renderer.Backend) && _drawn)
         {
             // Two unfinished frames or more (design §7.1 "tick を飛ばす"): nothing is recorded, sent, or moved, and the frame

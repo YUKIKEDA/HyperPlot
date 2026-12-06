@@ -467,6 +467,8 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         // and the timer made again has no frame open (design §5.2).
         if (_depth == 0)
         {
+            // The estimate the frame's plans posted pairs with its number (design §5.5.2 "環", Issue #759 decision 12).
+            Tick.Pair(_frames - 1);
             _timer.End();
         }
     }
@@ -545,6 +547,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
 
         // The tiles were on the lost device: the cache forgets them and sends the visible ones again (invariant 10).
         Images.Reset();
+        Tick.Forget();
         _state = State.Lost;
         throw new GpuDeviceLostException(message, result, reason);
     }

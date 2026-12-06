@@ -2906,7 +2906,15 @@ internal sealed partial class PlotPlan : IDisposable
 
         images.BeginFrame(_sharing!);
         GpuTimeScale = images.Tick.GpuTimeScale;
+        TakeClock(images.Tick.Clocked ? images.Tick.ClockRatio : 1);
     }
+
+    /// <summary>
+    /// Takes the ratio that follows the GPU's clock for this frame's choice (design §5.5.2 "クロックを追う比"): the layers
+    /// compare their times times the user's scale and the ratio, and a new ratio records nothing again (Issue #759 decision
+    /// 11).
+    /// </summary>
+    internal void TakeClock(double ratio) => _context.GpuTimeScale = GpuTimeScale * ratio;
 
     /// <summary>
     /// The kept list of a plot alone (design §5.5.2 "キャッシュを分け合う計画", Issue #636): when every item it draws is still

@@ -549,7 +549,7 @@ internal sealed class PointBudget
         // What the plan draws as raw points, which the other plans' choices count (design §5.5.2 "ほかの計画の最後の値", "tick
         // の時間の和" "最後の値"): its Auto layers on raw points, their bytes and their terms of the times, and its Points
         // layers before any is thinned.
-        var (auto, points, time, timeAtFour) = (0L, 0L, 0.0, 0.0);
+        var (auto, points, time, timeAtFour, rawAuto) = (0L, 0L, 0.0, 0.0, false);
         foreach (var layer in entered)
         {
             if (layer.Role == DensitySwitch.Share.Counted)
@@ -558,8 +558,15 @@ internal sealed class PointBudget
             }
             else if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
             {
-                (auto, time, timeAtFour) = (auto + layer.Needed, time + layer.Terms, timeAtFour + layer.TermsAtFour);
+                (auto, time, timeAtFour, rawAuto) = (auto + layer.Needed, time + layer.Terms, timeAtFour + layer.TermsAtFour, true);
             }
+        }
+
+        // The frame's estimate for the ratio that follows the GPU's clock (design §5.5.2 "比を取るフレーム"): only a frame with
+        // an Auto layer on raw points posts one, the plan's terms before any scale.
+        if (rawAuto)
+        {
+            cache.Tick.Post(time);
         }
 
         // The share f of the Points layers (design §5.5.2 "`Points` と予算" "f", "キャッシュを分け合う計画" "替える層"): the
