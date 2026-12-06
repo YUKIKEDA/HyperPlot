@@ -1,6 +1,7 @@
 # Spike Issue #767 (docs/benchmarks/r3b5-clock-scale.md): the scene `estimate <data> <count> <one|two|lead> <frame file>`
-# (EstimateScene) of spike #761, for each side in turn: a side is "label=executable=clock", where clock is "off" or
-# "floor:halving" (the scene reads it from HYPERPLOT_CLOCK; the build of main reads nothing). Rounds alternate the order:
+# (EstimateScene) of spike #761, for each side in turn: a side is "label=executable=clock", where clock is "off",
+# "floor:halving", or "floor:halving:W:cap" (spike #778's trial; the scene reads it from HYPERPLOT_CLOCK; the build of main
+# reads nothing). -Engines rise draws spike #778's episodes for the rise of the GPU's clock. Rounds alternate the order:
 # odd rounds the sides as given and two engines then one, even rounds the sides reversed and one engine then two. With
 # -Screen "label=clock;…", each run draws only the zoom script once for each candidate of the list (HYPERPLOT_CLOCK_LIST),
 # the list started one further each round (HYPERPLOT_CLOCK_ROUND). Each run writes one row a frame next to the output
@@ -64,7 +65,7 @@ function Invoke-Once([string] $name, [string] $head, [string[]] $arguments) {
     return $lines
 }
 
-Set-Content -Path $Out -Value "# r3b5 clock scale run (Issue #767), $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), commit $(git -C $repo rev-parse --short HEAD), sides $($Sides -join ' '), engines $($Engines -join ' '), screen '$Screen', clock every $ClockMs ms" -Encoding utf8
+Set-Content -Path $Out -Value "# r3b5 clock scale run (Issues #767 and #778), $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), commit $(git -C $repo rev-parse --short HEAD), sides $($Sides -join ' '), engines $($Engines -join ' '), screen '$Screen', clock every $ClockMs ms" -Encoding utf8
 $watcher = $null
 $clocks = $null
 try {

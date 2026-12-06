@@ -22,8 +22,14 @@ public sealed class FrameTick
     /// <summary>The pairs of a frame's number and estimate the ring holds: the backend's query sets (design §5.5.2 "環").</summary>
     internal const int Pairs = 128;
 
+    /// <summary>The plans whose last terms an outermost frame keeps apart (Issue #759 decision 21); more share one slot. Spike #778.</summary>
+    internal const int Posters = 8;
+
     private readonly long[] _pairFrames = new long[Pairs];
     private readonly double[] _pairEstimates = new double[Pairs];
+    private readonly object?[] _posters = new object?[Posters];
+    private readonly double[] _posterTerms = new double[Posters];
+    private readonly byte[] _posterKinds = new byte[Posters];
     private long _number;
     private bool _stamped;
     private TimeSpan _stamp;
@@ -39,8 +45,7 @@ public sealed class FrameTick
     // posted, and the ratio of the last raise with the time it was raised at.
     private int _pairOldest;
     private int _pairCount;
-    private double _posted;
-    private bool _hasPosted;
+    private int _posted;
     private double _raised = 1;
     private long _raisedAt;
 
@@ -67,6 +72,27 @@ public sealed class FrameTick
 
     /// <summary>Gets or sets a value indicating whether the ratio is followed at all: false is the form of main (spike #767's control).</summary>
     internal bool ClockFollows { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the time W in seconds in which a layer that went back to raw points gives no ratio (Issue #759 decision
+    /// 18, design §5.5.2 "試しに戻す", spike #778's candidate); 0 tries nothing (the safe side, decision 7's form).
+    /// </summary>
+    internal double TrialSeconds { get; set; }
+
+    /// <summary>Gets or sets the cap in seconds of the wait before the next trial, which doubles at each trial that fails (decision 18, spike #778's candidate).</summary>
+    internal double WaitCap { get; set; }
+
+    /// <summary>Gets the trials started so far. Spike #778 only.</summary>
+    internal long Trials { get; private set; }
+
+    /// <summary>Gets the trials missed so far: the layer became a density by the tick's time in the watch after its W. Spike #778 only.</summary>
+    internal long TrialsFailed { get; private set; }
+
+    /// <summary>Gets the clock the trials read, in ticks of <see cref="Time"/>.</summary>
+    internal long Now => Time.GetTimestamp();
+
+    /// <summary>Gets the ticks of <see cref="Time"/> in the given seconds.</summary>
+    internal long TicksOf(double seconds) => (long)(seconds * Time.TimestampFrequency);
 
     /// <summary>Gets the time the clock's stage took so far, in ticks of <see cref="TimeProvider.System"/>. Spike #767 only.</summary>
     internal long ClockTicks { get; private set; }
@@ -97,17 +123,61 @@ public sealed class FrameTick
     }
 
     /// <summary>
-    /// Posts a plan's estimate for the open outermost frame (design §5.5.2 "比を取るフレーム", decision 14): the terms past the
-    /// fixed one of its Auto layers on raw points; the plans of one outermost frame add theirs, and the fixed term counts once.
+    /// Posts a plan's estimate for the open outermost frame (design §5.5.2 "比を取るフレーム", decisions 14, 18, and 21): the
+    /// terms past the fixed one of its Auto layers on raw points, whether it has such a layer, and whether one of them is on
+    /// a trial. A plan that decides again in the same outermost frame replaces its last post; the plans of one outermost
+    /// frame add theirs, the fixed term counts once, and a frame with a layer on a trial gives no ratio.
     /// </summary>
-    internal void Post(double terms)
+    /// <param name="plan">The plan that posts, which identifies its post in the frame.</param>
+    /// <param name="terms">The terms of its Auto layers on raw points, before any scale.</param>
+    /// <param name="raw">Whether it has an Auto layer on raw points.</param>
+    /// <param name="trial">Whether one of those layers is on a trial.</param>
+    internal void Post(object plan, double terms, bool raw, bool trial)
     {
         if (!Clocked || !ClockFollows)
         {
             return;
         }
 
-        (_posted, _hasPosted) = (_posted + terms, true);
+        var kind = (byte)(
+            trial ? 2
+            : raw ? 1
+            : 0
+        );
+        var at = 0;
+        while (at < _posted && !ReferenceEquals(_posters[at], plan))
+        {
+            at++;
+        }
+
+        if (at == _posted)
+        {
+            if (_posted == Posters)
+            {
+                // More plans than slots share the last one, added rather than replaced.
+                at = Posters - 1;
+                (_posterTerms[at], _posterKinds[at]) = (_posterTerms[at] + terms, Math.Max(_posterKinds[at], kind));
+                return;
+            }
+
+            _posters[at] = plan;
+            _posted++;
+        }
+
+        (_posterTerms[at], _posterKinds[at]) = (terms, kind);
+    }
+
+    /// <summary>Counts a trial that started or one that failed (spike #778's counts).</summary>
+    internal void CountTrial(bool failed)
+    {
+        if (failed)
+        {
+            TrialsFailed++;
+        }
+        else
+        {
+            Trials++;
+        }
     }
 
     /// <summary>
@@ -117,16 +187,26 @@ public sealed class FrameTick
     /// <param name="frame">The number of the outermost frame (<see cref="GpuFrameTime.Frame"/>).</param>
     internal void Pair(long frame)
     {
-        if (!_hasPosted)
+        if (_posted == 0)
         {
             return;
         }
 
         var started = TimeProvider.System.GetTimestamp();
         var bytes = GC.GetAllocatedBytesForCurrentThread();
-        var estimate = PredictedTime.Fixed + _posted;
-        (_posted, _hasPosted) = (0, false);
-        if (estimate >= ClockFloor)
+        var (estimate, raw, trial) = (PredictedTime.Fixed, false, false);
+        for (var i = 0; i < _posted; i++)
+        {
+            (estimate, raw, trial) = (
+                _posterKinds[i] == 1 ? estimate + _posterTerms[i] : estimate,
+                raw || _posterKinds[i] == 1,
+                trial || _posterKinds[i] == 2
+            );
+        }
+
+        Array.Clear(_posters, 0, _posted);
+        _posted = 0;
+        if (raw && !trial && estimate >= ClockFloor)
         {
             if (_pairCount == Pairs)
             {
@@ -175,7 +255,11 @@ public sealed class FrameTick
     }
 
     /// <summary>Empties the ring after a device loss (design §5.5.2 "環"): the ratio stays.</summary>
-    internal void Forget() => (_pairOldest, _pairCount, _posted, _hasPosted) = (0, 0, 0, false);
+    internal void Forget()
+    {
+        Array.Clear(_posters);
+        (_pairOldest, _pairCount, _posted) = (0, 0, 0);
+    }
 
     /// <summary>Starts the ratio again at 1 with an empty ring, for the next candidate of spike #767. Spike only.</summary>
     internal void ResetClock()
@@ -195,7 +279,8 @@ public sealed class FrameTick
         return Math.Max(1, _raised * Math.Pow(2, -seconds / ClockHalving));
     }
 
-    private void Spent(long started, long bytes)
+    /// <summary>Adds the time and the bytes of a part of the clock's stage since the given readings (spike #767's counts).</summary>
+    internal void Spent(long started, long bytes)
     {
         ClockBytes += GC.GetAllocatedBytesForCurrentThread() - bytes;
         ClockTicks += TimeProvider.System.GetTimestamp() - started;

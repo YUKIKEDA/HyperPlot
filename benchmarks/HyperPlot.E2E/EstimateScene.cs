@@ -32,6 +32,12 @@ namespace HyperPlot.E2E;
 /// "lead", one engine whose frame and a copy of its target into a host's shared surface are one outermost frame, as WPF's
 /// view draws, at held views 3 and 4 in blocks with and without the copy; and the columns of the ratio the layer used, the
 /// ratio a time gave in the frame, the time and the bytes of the clock's stage, and the bytes the frame allocated.
+/// Spike Issue #778 (Issue #759 decisions 18 to 21) adds: the candidate "floor:halving:W:cap", whose layer that went back
+/// to raw points as the ratio decayed gives no ratio for W seconds and, after a trial that failed, waits twice as long
+/// before the next, up to cap seconds; the columns of the trials started and failed so far; and the engine count "rise",
+/// one engine in <see cref="RiseEpisodes"/> episodes of <see cref="Rest"/> ticks at the script's deepest view or with no
+/// frame at all, in turn, then <see cref="Hold"/> ticks at held view 4 or 2, for the time the GPU's clock takes to rise
+/// from P8 to P0 once raw points are drawn without a pause (Issue #759 decision 19).
 /// </remarks>
 internal static class EstimateScene
 {
@@ -43,6 +49,7 @@ internal static class EstimateScene
     private const int Hold = 300;
     private const int Cycles = 3;
     private const int LeadBlocks = 4;
+    private const int RiseEpisodes = 48;
     private static readonly double[] Targets = [1e6, 2e6, 4e6, 6e6, 8.5e6];
     private static readonly int[] LeadViews = [3, 4];
     private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(1000.0 / 60);
@@ -52,9 +59,9 @@ internal static class EstimateScene
     /// <param name="args">The folder of the data files, the count, "one", "two", or "lead", and the file for one row a frame.</param>
     public static int Run(ReadOnlySpan<string> args)
     {
-        if (args.Length < 4 || args[2] is not ("one" or "two" or "lead"))
+        if (args.Length < 4 || args[2] is not ("one" or "two" or "lead" or "rise"))
         {
-            Console.Error.WriteLine("estimate <dir> <count> <one|two|lead> <frame file>");
+            Console.Error.WriteLine("estimate <dir> <count> <one|two|lead|rise> <frame file>");
             return 2;
         }
 
@@ -164,7 +171,35 @@ internal static class EstimateScene
                 }
 
                 Console.WriteLine($"lead: clock {candidate}");
-                return Record(device, engines, lv, lp, ln, leadTotal, file, $"lead {count}", copies, surface);
+                return Record(device, engines, lv, lp, ln, leadTotal, file, $"lead {count}", copies, surface, null);
+            }
+
+            if (mode == "rise")
+            {
+                // Episodes of a rest, at the deepest view ('L') or with no frame ('I') in turn, then raw points held at view
+                // 4 or 2, two episodes each in turn: the phase is the rest's kind, then 'H'; the number is the episode's.
+                var riseTotal = RiseEpisodes * (Rest + Hold);
+                var (rv, rp, rn, idle) = (new PanelView2D[riseTotal, 1], new char[riseTotal], new int[riseTotal], new bool[riseTotal]);
+                var t = 0;
+                for (var e = 0; e < RiseEpisodes; e++)
+                {
+                    var (light, view) = (e % 2 == 0, (e / 2) % 2 == 0 ? 4 : 2);
+                    for (var i = 0; i < Rest + Hold; i++, t++)
+                    {
+                        var holding = i >= Rest;
+                        rv[t, 0] = Moved(holding ? script[held[view]] : deepest, t);
+                        idle[t] = !holding && !light;
+                        (rp[t], rn[t]) = (
+                            holding ? 'H'
+                            : light ? 'L'
+                            : 'I',
+                            (e * 10) + view
+                        );
+                    }
+                }
+
+                Console.WriteLine($"rise: clock {candidate}");
+                return Record(device, engines, rv, rp, rn, riseTotal, file, $"rise {count}", null, null, idle);
             }
 
             if (list is not null)
@@ -196,7 +231,7 @@ internal static class EstimateScene
                     }
 
                     Console.WriteLine($"candidate {label}: clock {value}");
-                    var code = Record(device, engines, sv, sp, sn, screen, $"{file}.{label}.csv", $"screen {label} {count}", null, null);
+                    var code = Record(device, engines, sv, sp, sn, screen, $"{file}.{label}.csv", $"screen {label} {count}", null, null, null);
                     if (code != 0)
                     {
                         return code;
@@ -238,7 +273,7 @@ internal static class EstimateScene
             }
 
             Console.WriteLine($"clock {candidate}");
-            return Record(device, engines, views, phases, numbers, total, file, $"estimate {count} uniform", null, null);
+            return Record(device, engines, views, phases, numbers, total, file, $"estimate {count} uniform", null, null, null);
         }
         finally
         {
@@ -251,7 +286,8 @@ internal static class EstimateScene
         }
     }
 
-    // A candidate of the ratio that follows the clock: "off", or "floor:halving" (spike Issue #767).
+    // A candidate of the ratio that follows the clock: "off", "floor:halving" (spike Issue #767, no trial), or
+    // "floor:halving:W:cap" (spike Issue #778).
     private static void Apply(FrameTick tick, string candidate)
     {
         if (candidate == "off")
@@ -264,6 +300,8 @@ internal static class EstimateScene
         tick.ClockFollows = true;
         tick.ClockFloor = double.Parse(parts[0], CultureInfo.InvariantCulture);
         tick.ClockHalving = double.Parse(parts[1], CultureInfo.InvariantCulture);
+        (tick.TrialSeconds, tick.WaitCap) =
+            parts.Length >= 4 ? (double.Parse(parts[2], CultureInfo.InvariantCulture), double.Parse(parts[3], CultureInfo.InvariantCulture)) : (0, 0);
     }
 
     // Draws the ticks, one row a frame to the file, and the summary line.
@@ -277,7 +315,8 @@ internal static class EstimateScene
         string file,
         string name,
         bool[]? copies,
-        D3D11SharedSurface? surface
+        D3D11SharedSurface? surface,
+        bool[]? idle
     )
     {
         var engineCount = engines.Count;
@@ -300,6 +339,7 @@ internal static class EstimateScene
         var (tickTime, othersTime, scale) = (new double[rows], new double[rows], new double[rows]);
         var (bytes, pages, missed) = (new long[rows], new int[rows], new int[rows]);
         var (ratio, sample, clockUs, clockBytes, allocated) = (new double[rows], new double[rows], new double[rows], new long[rows], new long[rows]);
+        var (trials, failed) = (new long[rows], new long[rows]);
         var cache = device.Images;
         var tick = device.Tick;
         var marks = 0L;
@@ -314,6 +354,14 @@ internal static class EstimateScene
             {
                 var r = (t * engineCount) + k;
                 var engine = engines[k];
+                if (idle is not null && idle[t])
+                {
+                    // A tick with no frame: the GPU idles (the "rise" episodes' rest).
+                    (frame[r], kinds[r], began[r], ended[r], ratio[r], sample[r]) = (-1, 'I', DateTime.Now, DateTime.Now, double.NaN, double.NaN);
+                    (trials[r], failed[r]) = (tick.Trials, tick.TrialsFailed);
+                    continue;
+                }
+
                 engine.Views.SetView(Panel, views[t, k]);
                 frame[r] = device.FramesBegun - first;
                 began[r] = DateTime.Now;
@@ -363,6 +411,7 @@ internal static class EstimateScene
                 (tickTime[r], othersTime[r], scale[r]) = (plan.Budget.LastTickTime, plan.Budget.LastOthersTime, tick.GpuTimeScale);
                 (bytes[r], staged) = (cache.BytesThisTick - staged, cache.BytesThisTick);
                 (pages[r], missed[r]) = (cache.Points.PagesInUse, cache.Points.MissedThisFrame);
+                (trials[r], failed[r]) = (tick.Trials, tick.TrialsFailed);
             }
 
             Pace(start);
@@ -388,7 +437,7 @@ internal static class EstimateScene
         device.Timer.TestTimed = null;
         var lines = new List<string>(rows + 1)
         {
-            "tick,phase,number,engine,began,ended,kind,provisional,cpu_ms,gpu_ms,recorded,drawn,runs,upper_count,largest_bin,predicted_ms,terms_ms,role,density,tick_time_ms,others_time_ms,time_scale,bytes,pages,missed,ratio,sample,clock_us,clock_bytes,allocated",
+            "tick,phase,number,engine,began,ended,kind,provisional,cpu_ms,gpu_ms,recorded,drawn,runs,upper_count,largest_bin,predicted_ms,terms_ms,role,density,tick_time_ms,others_time_ms,time_scale,bytes,pages,missed,ratio,sample,clock_us,clock_bytes,allocated,trials,failed",
         };
         var (raw, timed) = (0, 0);
         for (var t = 0; t < total; t++)
@@ -402,7 +451,7 @@ internal static class EstimateScene
                 lines.Add(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"{t},{phases[t]},{numbers[t]},{k},{began[r]:HH:mm:ss.ffff},{ended[r]:HH:mm:ss.ffff},{kinds[r]},{(provisional[r] ? 1 : 0)},{cpu[r]:F3},{ms:F3},{recorded[r]},{drawn[r]},{runs[r]},{upper[r]},{bin[r]:F4},{predicted[r]:F4},{terms[r]:F4},{role[r]},{(density[r] ? 1 : 0)},{tickTime[r]:F4},{othersTime[r]:F4},{scale[r]:F3},{bytes[r]},{pages[r]},{missed[r]},{ratio[r]:F4},{sample[r]:F4},{clockUs[r]:F3},{clockBytes[r]},{allocated[r]}"
+                        $"{t},{phases[t]},{numbers[t]},{k},{began[r]:HH:mm:ss.ffff},{ended[r]:HH:mm:ss.ffff},{kinds[r]},{(provisional[r] ? 1 : 0)},{cpu[r]:F3},{ms:F3},{recorded[r]},{drawn[r]},{runs[r]},{upper[r]},{bin[r]:F4},{predicted[r]:F4},{terms[r]:F4},{role[r]},{(density[r] ? 1 : 0)},{tickTime[r]:F4},{othersTime[r]:F4},{scale[r]:F3},{bytes[r]},{pages[r]},{missed[r]},{ratio[r]:F4},{sample[r]:F4},{clockUs[r]:F3},{clockBytes[r]},{allocated[r]},{trials[r]},{failed[r]}"
                     )
                 );
             }

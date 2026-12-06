@@ -41,6 +41,15 @@ internal sealed class DensitySwitch(int layer)
     private bool _wasDensity;
     private bool _mayReturn;
 
+    // The trial of a layer that went back to raw points (Issue #759 decision 18, design §5.5.2 "試しに戻す", spike #778):
+    // whether the tick's time made it a density this frame, the end of its trial, the end of the watch after it in which a
+    // density by the time is a miss, the end of the wait after a miss in which it stays a density, and that wait in seconds.
+    private bool _byTime;
+    private long _trialEnd;
+    private long _watchEnd;
+    private long _waitEnd;
+    private double _wait;
+
     /// <summary>How a layer takes part in the frame's choice (design §5.5.2 "予算", "重なる層の和").</summary>
     internal enum Share
     {
@@ -186,11 +195,77 @@ internal sealed class DensitySwitch(int layer)
     /// <summary>Makes the layer a density this frame: a panel's counts, the tick's times, or the budget's sum is over its threshold.</summary>
     internal void Hold() => _density = true;
 
+    /// <summary>Makes the layer a density this frame by the tick's times (spike #778: a miss counts only this cause).</summary>
+    internal void HoldByTime() => (_density, _byTime) = (true, !_density || _byTime);
+
     /// <summary>Makes a layer that drew a density in the last frame draw raw points this frame: its panels' counts, the tick's times, and the budget let it go back.</summary>
     internal void Release() => _density = false;
 
     /// <summary>Keeps the layer from going back this frame: one of its panels' counts' sums with it as raw points does not let it.</summary>
     internal void Bar() => _mayReturn = false;
+
+    /// <summary>
+    /// Keeps a density in its wait after a missed trial (design §5.5.2 "試しに戻す", spike #778): within the wait, it stays a
+    /// density even when the way back lets it.
+    /// </summary>
+    /// <param name="now">The time of the frame, in ticks of the tick's clock.</param>
+    internal void Wait(long now)
+    {
+        if (Role == Share.Summed && _density && _wasDensity && now < _waitEnd)
+        {
+            _mayReturn = false;
+        }
+    }
+
+    /// <summary>
+    /// Follows the trial after the frame's choice (design §5.5.2 "試しに戻す", Issue #759 decision 18, spike #778): a density
+    /// that went back to raw points starts a trial of <see cref="FrameTick.TrialSeconds"/>, whatever the ratio; a layer that
+    /// becomes a density by the tick's time in the watch of one trial length after its trial missed, and waits its wait, W
+    /// at the first miss and twice the last at each further one, up to <see cref="FrameTick.WaitCap"/>; one still on raw
+    /// points at the end of the watch hit, and its next wait is W again. A density during the trial, or by the count or the
+    /// budget, counts neither. Returns whether the layer is on a trial.
+    /// </summary>
+    /// <param name="tick">The backend's tick, which holds W and the cap and counts the trials.</param>
+    /// <param name="now">The time of the frame, in ticks of the tick's clock.</param>
+    internal bool Follow(FrameTick tick, long now)
+    {
+        var byTime = _byTime;
+        _byTime = false;
+        if (Role != Share.Summed)
+        {
+            return false;
+        }
+
+        if (_density)
+        {
+            if (!_wasDensity)
+            {
+                if (byTime && now >= _trialEnd && now < _watchEnd)
+                {
+                    _wait = _wait <= 0 ? tick.TrialSeconds : Math.Min(2 * _wait, tick.WaitCap);
+                    _waitEnd = now + tick.TicksOf(_wait);
+                    tick.CountTrial(true);
+                }
+
+                (_trialEnd, _watchEnd) = (0, 0);
+            }
+
+            return false;
+        }
+
+        if (_wasDensity)
+        {
+            _trialEnd = now + tick.TicksOf(tick.TrialSeconds);
+            _watchEnd = _trialEnd + tick.TicksOf(tick.TrialSeconds);
+            tick.CountTrial(false);
+        }
+        else if (_watchEnd != 0 && now >= _watchEnd)
+        {
+            (_wait, _watchEnd) = (0, 0);
+        }
+
+        return now < _trialEnd;
+    }
 
     /// <summary>
     /// Sets what a frame's choice reads of an <see cref="PointDraw.Auto"/> layer, as a full scan would leave it: for tests
@@ -540,10 +615,38 @@ internal sealed class PointBudget
             Qualify(CollectionsMarshal.AsSpan(_members));
         }
 
+        // The trials of Issue #759 decision 18 (spike #778): the frame's ratio is the plan's scale over the user's.
+        var tick = cache.Tick;
+        var trials = tick.Clocked && tick.ClockFollows && tick.TrialSeconds > 0;
+        var now = 0L;
+        if (trials)
+        {
+            var (began, bytes) = (TimeProvider.System.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread());
+            now = tick.Now;
+            foreach (var layer in entered)
+            {
+                layer.Wait(now);
+            }
+
+            tick.Spent(began, bytes);
+        }
+
         if (Nominate(entered, othersTime, othersTimeAtFour, (cache.Budget * DensitySwitch.Back) - sum) is { } back)
         {
             sum += back.Needed;
             back.Release();
+        }
+
+        var trial = false;
+        if (trials)
+        {
+            var (began, bytes) = (TimeProvider.System.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread());
+            foreach (var layer in entered)
+            {
+                trial |= layer.Follow(tick, now);
+            }
+
+            tick.Spent(began, bytes);
         }
 
         // What the plan draws as raw points, which the other plans' choices count (design §5.5.2 "ほかの計画の最後の値", "tick
@@ -562,12 +665,10 @@ internal sealed class PointBudget
             }
         }
 
-        // The frame's estimate for the ratio that follows the GPU's clock (design §5.5.2 "比を取るフレーム"): only a frame with
-        // an Auto layer on raw points posts one, the plan's terms before any scale.
-        if (rawAuto)
-        {
-            cache.Tick.Post(time);
-        }
+        // The frame's estimate for the ratio that follows the GPU's clock (design §5.5.2 "比を取るフレーム"): the plan's terms
+        // before any scale; only a frame with an Auto layer on raw points and none on a trial gives a ratio, and a plan's
+        // later choice in the same outermost frame replaces its post (Issue #759 decisions 18 and 21).
+        tick.Post((object?)_plan ?? this, time, rawAuto, trial);
 
         // The share f of the Points layers (design §5.5.2 "`Points` と予算" "f", "キャッシュを分け合う計画" "替える層"): the
         // budget less the last frame's tiles and every plan's Auto layers on raw points, over every plan's Points layers'
@@ -659,7 +760,7 @@ internal sealed class PointBudget
                 break;
             }
 
-            longest.Hold();
+            longest.HoldByTime();
         }
 
         static bool Longer(DensitySwitch a, DensitySwitch b) => a.LastTime > b.LastTime || (a.LastTime == b.LastTime && First(a, b) < 0);
