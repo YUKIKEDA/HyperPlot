@@ -33,13 +33,16 @@ using HyperPlot.Samples;
 //   <dir>/HyperPlot.E2E.exe reads <fill|m4|cells> <folder for the data files> <count> <uniform|cluster>, or reads cap
 //     <folder> <count> <capped|free>: the scenes of the workers' reads of the pages, the table of cells, and the limit of
 //     cells of row R3b2 (Issue #603) instead, over the density scene's files or clusters with halos (ReadScene).
-//   <dir>/HyperPlot.E2E.exe views <points|auto> [figure] <uniform|cluster:sigma|tiny> [<uniform|cluster:sigma|tiny>]: the
-//     scene of two engines on one GPU, or a figure of two plots, of row R3b2 (Issue #680) instead, with no data file
-//     (ViewsScene).
+//   <dir>/HyperPlot.E2E.exe views <points|auto> [marked] [figure] <uniform|cluster:sigma|tiny> [<uniform|cluster:sigma|tiny>]:
+//     the scene of two engines on one GPU, or a figure of two plots, of row R3b2 (Issue #680) instead, with no data file;
+//     "marked" passes each tick's mark (Issue #758) (ViewsScene).
 //   <dir>/HyperPlot.E2E.exe lead <engine|shared> <ticks> <uniform[@count]|cluster:sigma[@count]> [<layer>]: the scene of the
 //     GPU's lead of row R3b2 (Issue #677, #686) instead, with no data file (LeadScene).
 //   <dir>/HyperPlot.E2E.exe rounds <folder for the data files> <count>: the scene of the rounds of a headless render that
 //     waits of row R3b4 (Issue #694) instead, over the density scene's uniform files (RoundsScene).
+//   <dir>/HyperPlot.E2E.exe tick upload <folder for the data files> <count> <pan a tick>, or tick zoom <folder> <count>
+//     <uniform|cluster>: the scenes of two engines that pass the tick's mark of row R3b4's closing measurements (Issue
+//     #758) instead, over the density scene's files (TickScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
 {
@@ -74,6 +77,13 @@ if (args.Length > 0 && args[0] == "lead")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.LeadScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "tick")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.TickScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "rounds")
