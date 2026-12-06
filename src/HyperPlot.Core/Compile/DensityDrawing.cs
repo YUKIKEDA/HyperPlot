@@ -45,6 +45,7 @@ internal sealed class DensitySwitch(int layer)
     // whether the tick's time made it a density this frame, the end of its trial, the end of the watch after it in which a
     // density by the time is a miss, the end of the wait after a miss in which it stays a density, and that wait in seconds.
     private bool _byTime;
+    private bool _densityByTime;
     private long _trialEnd;
     private long _watchEnd;
     private long _waitEnd;
@@ -193,10 +194,22 @@ internal sealed class DensitySwitch(int layer)
     internal Share Gather(long frame) => Gather(frame, _point!, _scale, _timeScale);
 
     /// <summary>Makes the layer a density this frame: a panel's counts, the tick's times, or the budget's sum is over its threshold.</summary>
-    internal void Hold() => _density = true;
+    internal void Hold()
+    {
+        // The reason a raw layer becomes a density: the count or the budget (Issue #759 decision 23, spike #783).
+        _densityByTime = _density && _densityByTime;
+        _density = true;
+    }
 
     /// <summary>Makes the layer a density this frame by the tick's times (spike #778: a miss counts only this cause).</summary>
-    internal void HoldByTime() => (_density, _byTime) = (true, !_density || _byTime);
+    internal void HoldByTime() => (_density, _byTime, _densityByTime) = (true, !_density || _byTime, !_density || _densityByTime);
+
+    /// <summary>
+    /// Gets the share of the threshold the count must fall under for the layer to go back (Issue #759 decision 23, spike
+    /// #783): 1 for a layer the tick's time made a density, which compares the count with the threshold itself, and
+    /// <see cref="Back"/> for one the count or the budget made a density.
+    /// </summary>
+    internal double CountBand => _densityByTime ? 1 : Back;
 
     /// <summary>Makes a layer that drew a density in the last frame draw raw points this frame: its panels' counts, the tick's times, and the budget let it go back.</summary>
     internal void Release() => _density = false;
@@ -609,10 +622,17 @@ internal sealed class PointBudget
         // The way back: each panel's counts with a density as raw points, read for every density of the panel; then the one
         // density of the plan, the shortest time first, whose panels all let it, whose tick's sums with it let it, and whose
         // bytes leave the sum under 0.8 times the budget.
+        // Spike #783: the counts' way back reads each density's reason (decision 23); its time counts in the clock's stage.
+        var (qualified, qualifiedBytes) = (TimeProvider.System.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread());
         for (var start = 0; start < panels.Length; )
         {
             start = Members(panels, start);
             Qualify(CollectionsMarshal.AsSpan(_members));
+        }
+
+        if (cache.Tick.Clocked && cache.Tick.ClockFollows)
+        {
+            cache.Tick.Spent(qualified, qualifiedBytes);
         }
 
         // The trials of Issue #759 decision 18 (spike #778): the frame's ratio is the plan's scale over the user's.
@@ -784,7 +804,7 @@ internal sealed class PointBudget
 
         foreach (var layer in members)
         {
-            if (layer.Density && layer.WasDensity && !(count + layer.LastCount < Math.Min(limit, layer.Threshold) * DensitySwitch.Back))
+            if (layer.Density && layer.WasDensity && !(count + layer.LastCount < Math.Min(limit, layer.Threshold) * layer.CountBand))
             {
                 layer.Bar();
             }

@@ -37,7 +37,8 @@ namespace HyperPlot.E2E;
 /// before the next, up to cap seconds; the columns of the trials started and failed so far; and the engine count "rise",
 /// one engine in <see cref="RiseEpisodes"/> episodes of <see cref="Rest"/> ticks at the script's deepest view or with no
 /// frame at all, in turn, then <see cref="Hold"/> ticks at held view 4 or 2, for the time the GPU's clock takes to rise
-/// from P8 to P0 once raw points are drawn without a pause (Issue #759 decision 19).
+/// from P8 to P0 once raw points are drawn without a pause (Issue #759 decision 19). Spike Issue #783 adds the column of
+/// the share of the threshold the layer's count goes back under (decision 23: 1 after the time made it a density).
 /// </remarks>
 internal static class EstimateScene
 {
@@ -339,7 +340,7 @@ internal static class EstimateScene
         var (tickTime, othersTime, scale) = (new double[rows], new double[rows], new double[rows]);
         var (bytes, pages, missed) = (new long[rows], new int[rows], new int[rows]);
         var (ratio, sample, clockUs, clockBytes, allocated) = (new double[rows], new double[rows], new double[rows], new long[rows], new long[rows]);
-        var (trials, failed) = (new long[rows], new long[rows]);
+        var (trials, failed, band) = (new long[rows], new long[rows], new double[rows]);
         var cache = device.Images;
         var tick = device.Tick;
         var marks = 0L;
@@ -406,6 +407,7 @@ internal static class EstimateScene
                     var choice = part.Switch;
                     (upper[r], bin[r], predicted[r], terms[r]) = (choice.LastCount, choice.LastLargestBin, choice.LastTime, choice.Terms);
                     (role[r], density[r], ratio[r]) = ((int)choice.Role, choice.Density, choice.TimeScale / tick.GpuTimeScale);
+                    band[r] = choice.CountBand;
                 }
 
                 (tickTime[r], othersTime[r], scale[r]) = (plan.Budget.LastTickTime, plan.Budget.LastOthersTime, tick.GpuTimeScale);
@@ -437,7 +439,7 @@ internal static class EstimateScene
         device.Timer.TestTimed = null;
         var lines = new List<string>(rows + 1)
         {
-            "tick,phase,number,engine,began,ended,kind,provisional,cpu_ms,gpu_ms,recorded,drawn,runs,upper_count,largest_bin,predicted_ms,terms_ms,role,density,tick_time_ms,others_time_ms,time_scale,bytes,pages,missed,ratio,sample,clock_us,clock_bytes,allocated,trials,failed",
+            "tick,phase,number,engine,began,ended,kind,provisional,cpu_ms,gpu_ms,recorded,drawn,runs,upper_count,largest_bin,predicted_ms,terms_ms,role,density,tick_time_ms,others_time_ms,time_scale,bytes,pages,missed,ratio,sample,clock_us,clock_bytes,allocated,trials,failed,band",
         };
         var (raw, timed) = (0, 0);
         for (var t = 0; t < total; t++)
@@ -451,7 +453,7 @@ internal static class EstimateScene
                 lines.Add(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"{t},{phases[t]},{numbers[t]},{k},{began[r]:HH:mm:ss.ffff},{ended[r]:HH:mm:ss.ffff},{kinds[r]},{(provisional[r] ? 1 : 0)},{cpu[r]:F3},{ms:F3},{recorded[r]},{drawn[r]},{runs[r]},{upper[r]},{bin[r]:F4},{predicted[r]:F4},{terms[r]:F4},{role[r]},{(density[r] ? 1 : 0)},{tickTime[r]:F4},{othersTime[r]:F4},{scale[r]:F3},{bytes[r]},{pages[r]},{missed[r]},{ratio[r]:F4},{sample[r]:F4},{clockUs[r]:F3},{clockBytes[r]},{allocated[r]},{trials[r]},{failed[r]}"
+                        $"{t},{phases[t]},{numbers[t]},{k},{began[r]:HH:mm:ss.ffff},{ended[r]:HH:mm:ss.ffff},{kinds[r]},{(provisional[r] ? 1 : 0)},{cpu[r]:F3},{ms:F3},{recorded[r]},{drawn[r]},{runs[r]},{upper[r]},{bin[r]:F4},{predicted[r]:F4},{terms[r]:F4},{role[r]},{(density[r] ? 1 : 0)},{tickTime[r]:F4},{othersTime[r]:F4},{scale[r]:F3},{bytes[r]},{pages[r]},{missed[r]},{ratio[r]:F4},{sample[r]:F4},{clockUs[r]:F3},{clockBytes[r]},{allocated[r]},{trials[r]},{failed[r]},{band[r]:F1}"
                     )
                 );
             }
