@@ -217,9 +217,9 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
     /// What <c>CompositionTarget.Rendering</c> runs; the tests call it to draw without waiting for WPF's ticks.
     /// </summary>
     /// <param name="tick">
-    /// The mark of WPF's display tick (<c>RenderingEventArgs.RenderingTime</c>), the same for every view of the
-    /// <c>Dispatcher</c> in the tick (design §8.4 "tick の始め方"), passed to <see cref="PlotEngine.RenderFrame"/>; null for
-    /// none, which never skips.
+    /// The mark of WPF's display tick: the <c>Dispatcher</c>'s count of <c>CompositionTarget.Rendering</c> events, the same
+    /// for every view of the <c>Dispatcher</c> in the event (design §8.4 "tick の始め方"), passed to
+    /// <see cref="PlotEngine.RenderFrame"/>; null for none, which never skips.
     /// </param>
     internal void Render(TimeSpan? tick = null)
     {
@@ -775,11 +775,13 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
         _source = null;
     }
 
+    // Through the dispatcher's resources, whatever backend the view draws with: they count the Rendering events before every
+    // hooked view's handler (design §8.4 "印のある使い手").
     private void Hook()
     {
         if (!_hooked && IsLoaded && !_disposed)
         {
-            CompositionTarget.Rendering += _onRendering;
+            _host.Hook(_onRendering);
             _hooked = true;
         }
     }
@@ -788,13 +790,15 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
     {
         if (_hooked)
         {
-            CompositionTarget.Rendering -= _onRendering;
+            _host.Unhook(_onRendering);
             _hooked = false;
         }
     }
 
-    // WPF passes one RenderingEventArgs to every handler of a tick (design §8.4 "tick の始め方"): its time is the tick's mark.
-    private void OnRendering(object? sender, EventArgs e) => Tick(((RenderingEventArgs)e).RenderingTime);
+    // The event's count is the tick's mark, not RenderingEventArgs.RenderingTime: on CI that time came in steps of
+    // 15.625 ms, so two events of a display faster than 64 Hz could bring the same one (design §8.4 "同じ印が続くとき",
+    // Issue #747).
+    private void OnRendering(object? sender, EventArgs e) => Tick(_host.Mark);
 
     /// <summary>
     /// What WPF's rendering tick does: draws the frame wanted or shows the copy that waits; a tick that finds neither stops

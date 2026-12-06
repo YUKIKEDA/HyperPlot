@@ -39,7 +39,7 @@ foreach ($configuration in "Release", "Debug") {
         # the tests that were running are in TestResults (Issue #260). The longest test takes under 5 minutes in Debug.
         $results = Join-Path $PSScriptRoot "TestResults/$($project.BaseName)-$configuration"
 
-        # The WPF tests print what WPF's Rendering events brought (RenderingTimeTests, Issue #747). A passing test's output is
+        # The WPF tests print what WPF's Rendering events brought (RenderingMarkTests, Issue #747). A passing test's output is
         # shown only in the detailed output, which also lists each test, so the other projects keep the short one.
         $output = if ($project.BaseName -eq "HyperPlot.Wpf.Tests") { @("--output", "detailed") } else { @() }
         Invoke-Step "Test $($project.BaseName) ($configuration)" {

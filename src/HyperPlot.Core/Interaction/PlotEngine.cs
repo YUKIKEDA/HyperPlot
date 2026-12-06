@@ -347,9 +347,9 @@ public sealed partial class PlotEngine : IDisposable
     /// same input draws the same pixels.
     /// </summary>
     /// <param name="tick">
-    /// The host's mark of its display tick (WPF's <c>RenderingEventArgs.RenderingTime</c>), the same for every engine of the
-    /// backend it draws in the tick, and compared for equality only; null, the default, for none: an application's own
-    /// loop, an input script, or a test.
+    /// The host's mark of its display tick (WPF's count of <c>CompositionTarget.Rendering</c> events), the same for every
+    /// engine of the backend it draws in the tick, and compared for equality only; null, the default, for none: an
+    /// application's own loop, an input script, or a test.
     /// </param>
     /// <exception cref="InvalidOperationException">The call comes from another thread, or from inside a frame of an engine or a renderer of the same backend, this engine's own included (design §8.4 "再入"), which it leaves as it is, or the plot fails as <see cref="HeadlessRenderer.Render(PlotSpec)"/> says for a cause other than a layer's work, or a <see cref="TooltipFormatter"/> wrote a length outside 0 to its span's.</exception>
     /// <exception cref="ArgumentException">The plot does not check.</exception>
