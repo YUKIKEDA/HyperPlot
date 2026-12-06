@@ -27,6 +27,7 @@ $machineLog = "$Out.machine.log"
 $clockLog = "$Out.clocks.csv"
 $failed = 0
 $outRuns = 0
+$keptOut = @()
 
 function Write-Out([string] $text) {
     $text | Out-File -FilePath $Out -Append -Encoding utf8
@@ -75,14 +76,21 @@ try {
         $order = if ($round % 2) { @('two', 'one') } else { @('one', 'two') }
         foreach ($engines in $order) {
             $file = "$Out.$engines-r$round.csv"
+            $passed = $false
             for ($again = 0; $again -le 2; $again++) {
                 $name = "estimate $Count $engines, round $round$(if ($again -gt 0) { ", again $again" })"
                 $lines = Invoke-Once $name @('estimate', $Data, $Count, $engines, $file)
                 if (-not ($lines -like 'sleep lateness out of bounds*')) {
+                    $passed = $true
                     break
                 }
 
                 $outRuns++
+            }
+
+            # Out in all three runs: named in the last line, apart from the runs that passed when run again.
+            if (-not $passed) {
+                $keptOut += "estimate $Count $engines, round $round"
             }
         }
     }
@@ -102,7 +110,7 @@ finally {
         $clocks.WaitForExit(10000) | Out-Null
     }
 
-    Write-Out "## runs that failed: $failed; runs marked out by their sleep lateness: $outRuns"
+    Write-Out "## runs that failed: $failed; runs marked out by their sleep lateness: $outRuns; out in all three runs: $(if ($keptOut) { $keptOut -join ', ' } else { 'none' })"
     Write-Out "DONE $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 }
 
