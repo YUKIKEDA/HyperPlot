@@ -520,7 +520,7 @@ internal static class DensityScene
     }
 
     /// <summary>Returns the points of the resident runs a list draws.</summary>
-    private static long Drawn(RenderList list)
+    internal static long Drawn(RenderList list)
     {
         long points = 0;
         foreach (ref readonly var run in list.ResidentRuns)

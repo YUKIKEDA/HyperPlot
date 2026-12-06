@@ -43,6 +43,9 @@ using HyperPlot.Samples;
 //   <dir>/HyperPlot.E2E.exe tick upload <folder for the data files> <count> <pan a tick>, or tick zoom <folder> <count>
 //     <uniform|cluster>: the scenes of two engines that pass the tick's mark of row R3b4's closing measurements (Issue
 //     #758) instead, over the density scene's files (TickScene).
+//   <dir>/HyperPlot.E2E.exe estimate <folder for the data files> <count> <one|two> <frame file>: the zoom of row R3b4's
+//     "tick zoom" with one or two engines, then views held at low and risen clocks, one row a frame, of spike Issue #761
+//     instead, over the density scene's uniform files (EstimateScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
 {
@@ -84,6 +87,13 @@ if (args.Length > 0 && args[0] == "tick")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.TickScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "estimate")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.EstimateScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "rounds")
