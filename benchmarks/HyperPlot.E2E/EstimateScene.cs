@@ -20,8 +20,8 @@ namespace HyperPlot.E2E;
 /// Every view moves by a millionth of its width every other tick, so that each frame draws. One row a frame of each engine
 /// goes to the file: the time of day at the frame's start and end, for the GPU clock log of nvidia-smi; the GPU time; what
 /// the layer's choice read (the upper count, the largest bin, the predicted time and its terms); the plan's tick sum and the
-/// other plans' terms; the backend's time scale; the points of the resident runs drawn; the bytes the frame staged; and the
-/// provisional mark.
+/// other plans' terms; the backend's time scale; the points of the resident runs recorded, and of those whose page is on the
+/// GPU (a run of a page not on the GPU yet draws nothing); the bytes the frame staged; and the provisional mark.
 /// </summary>
 internal static class EstimateScene
 {
@@ -169,7 +169,7 @@ internal static class EstimateScene
             };
             var (began, ended, cpu) = (new DateTime[rows], new DateTime[rows], new double[rows]);
             var (frame, kinds, provisional) = (new long[rows], new char[rows], new bool[rows]);
-            var (drawn, runs, upper, bin) = (new long[rows], new int[rows], new long[rows], new double[rows]);
+            var (recorded, drawn, runs, upper, bin) = (new long[rows], new long[rows], new int[rows], new long[rows], new double[rows]);
             var (predicted, terms, role, density) = (new double[rows], new double[rows], new int[rows], new bool[rows]);
             var (tickTime, othersTime, scale) = (new double[rows], new double[rows], new double[rows]);
             var (bytes, pages, missed) = (new long[rows], new int[rows], new int[rows]);
@@ -200,7 +200,7 @@ internal static class EstimateScene
                     var plan = engine.Plan!;
                     kinds[r] = engine.LastFrameSkipped ? 'S' : DensityScene.KindOf(plan.List);
                     provisional[r] = engine.IsProvisional;
-                    (drawn[r], runs[r]) = (DensityScene.Drawn(plan.List), plan.List.ResidentRuns.Length);
+                    (recorded[r], drawn[r], runs[r]) = (DensityScene.Drawn(plan.List), OnGpu(plan.List), plan.List.ResidentRuns.Length);
                     if (plan.Layers.Count > 0 && plan.Layers[0] is IndexedPointPlan part)
                     {
                         var choice = part.Switch;
@@ -236,7 +236,7 @@ internal static class EstimateScene
             device.Timer.TestTimed = null;
             var lines = new List<string>(rows + 1)
             {
-                "tick,phase,number,engine,began,ended,kind,provisional,cpu_ms,gpu_ms,drawn,runs,upper_count,largest_bin,predicted_ms,terms_ms,role,density,tick_time_ms,others_time_ms,time_scale,bytes,pages,missed",
+                "tick,phase,number,engine,began,ended,kind,provisional,cpu_ms,gpu_ms,recorded,drawn,runs,upper_count,largest_bin,predicted_ms,terms_ms,role,density,tick_time_ms,others_time_ms,time_scale,bytes,pages,missed",
             };
             var (raw, timed) = (0, 0);
             for (var t = 0; t < total; t++)
@@ -250,7 +250,7 @@ internal static class EstimateScene
                     lines.Add(
                         string.Create(
                             CultureInfo.InvariantCulture,
-                            $"{t},{phases[t]},{numbers[t]},{k},{began[r]:HH:mm:ss.ffff},{ended[r]:HH:mm:ss.ffff},{kinds[r]},{(provisional[r] ? 1 : 0)},{cpu[r]:F3},{ms:F3},{drawn[r]},{runs[r]},{upper[r]},{bin[r]:F4},{predicted[r]:F4},{terms[r]:F4},{role[r]},{(density[r] ? 1 : 0)},{tickTime[r]:F4},{othersTime[r]:F4},{scale[r]:F3},{bytes[r]},{pages[r]},{missed[r]}"
+                            $"{t},{phases[t]},{numbers[t]},{k},{began[r]:HH:mm:ss.ffff},{ended[r]:HH:mm:ss.ffff},{kinds[r]},{(provisional[r] ? 1 : 0)},{cpu[r]:F3},{ms:F3},{recorded[r]},{drawn[r]},{runs[r]},{upper[r]},{bin[r]:F4},{predicted[r]:F4},{terms[r]:F4},{role[r]},{(density[r] ? 1 : 0)},{tickTime[r]:F4},{othersTime[r]:F4},{scale[r]:F3},{bytes[r]},{pages[r]},{missed[r]}"
                         )
                     );
                 }
@@ -272,6 +272,18 @@ internal static class EstimateScene
                 engine.Dispose();
             }
         }
+    }
+
+    // The points of the resident runs whose page is on the GPU: a run of a page not on it yet (slot −1) draws nothing.
+    private static long OnGpu(RenderList list)
+    {
+        long points = 0;
+        foreach (ref readonly var run in list.ResidentRuns)
+        {
+            points += run.Slot >= 0 ? run.Count : 0;
+        }
+
+        return points;
     }
 
     // The view moved by a millionth of its width on odd ticks, so that each frame draws.
