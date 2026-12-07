@@ -288,7 +288,8 @@ internal static class EstimateScene
     }
 
     // A candidate of the ratio that follows the clock: "off", "floor:halving" (spike Issue #767, no trial), or
-    // "floor:halving:W:cap" (spike Issue #778).
+    // "floor:halving:W:cap" (spike Issue #778), with ":k" after it for the fed frames whose least ratio a rise takes (spike
+    // Issue #784; 2 when left out).
     private static void Apply(FrameTick tick, string candidate)
     {
         if (candidate == "off")
@@ -301,6 +302,7 @@ internal static class EstimateScene
         tick.ClockFollows = true;
         tick.ClockFloor = double.Parse(parts[0], CultureInfo.InvariantCulture);
         tick.ClockHalving = double.Parse(parts[1], CultureInfo.InvariantCulture);
+        tick.RiseFrames = parts.Length >= 5 ? int.Parse(parts[4], CultureInfo.InvariantCulture) : 2;
         (tick.TrialSeconds, tick.WaitCap) =
             parts.Length >= 4 ? (double.Parse(parts[2], CultureInfo.InvariantCulture), double.Parse(parts[3], CultureInfo.InvariantCulture)) : (0, 0);
     }

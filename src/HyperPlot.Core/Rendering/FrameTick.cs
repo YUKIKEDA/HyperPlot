@@ -22,6 +22,9 @@ public sealed class FrameTick
     /// <summary>The pairs of a frame's number and estimate the ring holds: the backend's query sets (design §5.5.2 "環").</summary>
     internal const int Pairs = 128;
 
+    /// <summary>The most fed ratios the rise reads (spike #784's buffer).</summary>
+    internal const int MaxRiseFrames = 3;
+
     /// <summary>The plans whose last terms an outermost frame keeps apart (Issue #759 decision 21); more share one slot. Spike #778.</summary>
     internal const int Posters = 8;
 
@@ -30,6 +33,9 @@ public sealed class FrameTick
     private readonly object?[] _posters = new object?[Posters];
     private readonly double[] _posterTerms = new double[Posters];
     private readonly byte[] _posterKinds = new byte[Posters];
+    private readonly double[] _fed = new double[MaxRiseFrames];
+    private int _fedNext;
+    private int _fedCount;
     private long _number;
     private bool _stamped;
     private TimeSpan _stamp;
@@ -81,6 +87,12 @@ public sealed class FrameTick
 
     /// <summary>Gets or sets the cap in seconds of the wait before the next trial, which doubles at each trial that fails (decision 18, spike #778's candidate).</summary>
     internal double WaitCap { get; set; }
+
+    /// <summary>
+    /// Gets or sets the fed frames whose least ratio a rise takes (Issue #759 decision 25, spike #784): 2 by default, 1 for
+    /// the form of spike #783, up to <see cref="MaxRiseFrames"/>.
+    /// </summary>
+    internal int RiseFrames { get; set; } = 2;
 
     /// <summary>Gets the trials started so far. Spike #778 only.</summary>
     internal long Trials { get; private set; }
@@ -244,10 +256,20 @@ public sealed class FrameTick
             var ratio = time.Duration.TotalMilliseconds / _pairEstimates[_pairOldest];
             (_pairOldest, _pairCount) = ((_pairOldest + 1) % Pairs, _pairCount - 1);
             (LastClockSample, ClockSamples) = (ratio, ClockSamples + 1);
-            var now = Time.GetTimestamp();
-            if (ratio > Decayed(now))
+
+            // Issue #759 decision 25 (spike #784): the ratio rises to the least of the last RiseFrames fed ratios, so that
+            // one frame whose time jumps does not raise it.
+            (_fed[_fedNext], _fedNext, _fedCount) = (ratio, (_fedNext + 1) % MaxRiseFrames, Math.Min(_fedCount + 1, MaxRiseFrames));
+            var least = ratio;
+            for (var i = 1; i < Math.Min(RiseFrames, _fedCount); i++)
             {
-                (_raised, _raisedAt) = (ratio, now);
+                least = Math.Min(least, _fed[(_fedNext - 1 - i + MaxRiseFrames) % MaxRiseFrames]);
+            }
+
+            var now = Time.GetTimestamp();
+            if (least > Decayed(now))
+            {
+                (_raised, _raisedAt) = (least, now);
             }
         }
 
@@ -265,7 +287,7 @@ public sealed class FrameTick
     internal void ResetClock()
     {
         Forget();
-        (_raised, _raisedAt) = (1, 0);
+        (_raised, _raisedAt, _fedCount, _fedNext) = (1, 0, 0, 0);
     }
 
     private double Decayed(long now)
