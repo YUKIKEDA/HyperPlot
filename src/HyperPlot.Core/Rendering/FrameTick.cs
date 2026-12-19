@@ -84,8 +84,13 @@ public sealed class FrameTick
     /// Gets or sets how much longer this machine's GPU takes to draw raw points than the reference machine's (design §5.5.2
     /// "ほかの機械", §8.4 "倍率"): 1, the default, for the reference machine (an RTX 3060 Ti); 2.0 for a GPU half as fast. A
     /// point layer drawn with <see cref="PointDraw.Auto"/> multiplies its predicted GPU time by it before comparing the time
-    /// with the switch's threshold and the band of the way back, so that a higher value draws a density sooner; the plans of
-    /// every engine and renderer of the backend read the one value. The cap on the points
+    /// with the switch's threshold and the band of the way back, so that a higher value draws a density sooner, and a polar
+    /// panel's <see cref="PointDraw.Auto"/> or <see cref="PointDraw.Density"/> layer multiplies the times of its steps by it, so
+    /// that a higher value draws fewer points; the plans of every engine and renderer of the backend read the one value. The
+    /// plans also multiply it by a ratio that follows the GPU's clock, which only the frames that draw a raw-point
+    /// <see cref="PointDraw.Auto"/> layer, a <see cref="PointDraw.Points"/> layer, or a polar layer feed: each such layer adds
+    /// its term at the step it draws to the frame's estimate, which the frame's GPU time is divided by (design §5.5.2
+    /// "比を取るフレーム", Issue #806 Decision 5). The cap on the points
     /// (<see cref="PointLayerSpec.DensityThreshold"/>) and the budget's condition take no scale. A plan reads a new value at
     /// its next frame, which records the plot again and judges each layer's remembered drawing by the new times; setting it
     /// asks no engine for a frame. Set it from the thread that uses the backend.

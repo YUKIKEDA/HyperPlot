@@ -139,14 +139,17 @@ public sealed class PolarIndexedRenderTests
     /// - Render on WARP; read the centers and match them as above, the double map taking the angle as it is.
     ///
     /// Expected:
-    /// - Every point is drawn, and the largest distance is at most 2.2e-3 pixels.
+    /// - Every point is drawn, and the largest distance is at most the bound: 1.6e-7 × L pixels, 5.4e-4 at R = 540 and 4.0e-3
+    ///   at R = 4,000, whatever the turns a cell spans: a point's step from its cell's base, its turns taken out, spans up to a
+    ///   turn, so the float of the step and of the scale each round it by up to 2^-24 × L (the spike's 2.3e-3 at R = 4,000 was of cells
+    ///   of the spike, a small part of a turn each).
     /// </remarks>
     [Theory]
-    [InlineData(540, 0.0, 0.0, true, PolarTheta.X)]
-    [InlineData(540, 0.3, 0.3, false, PolarTheta.X)]
-    [InlineData(4000, 0.0, 0.0, true, PolarTheta.X)]
-    [InlineData(4000, 0.3, 0.3, false, PolarTheta.Y)]
-    public void Centers_PastATurn_AreWrappedOntoTheCircle(int radius, double inner, double start, bool clockwise, PolarTheta theta)
+    [InlineData(540, 0.0, 0.0, true, PolarTheta.X, 5.4e-4)]
+    [InlineData(540, 0.3, 0.3, false, PolarTheta.X, 5.4e-4)]
+    [InlineData(4000, 0.0, 0.0, true, PolarTheta.X, 4.0e-3)]
+    [InlineData(4000, 0.3, 0.3, false, PolarTheta.Y, 4.0e-3)]
+    public void Centers_PastATurn_AreWrappedOntoTheCircle(int radius, double inner, double start, bool clockwise, PolarTheta theta, double bound)
     {
         var circle = new Circle(radius, inner, start, clockwise, theta);
         foreach (var (low, width) in new[] { (-200.0, 500.0), (0.0, 100_000.0), (0.0, 10_000_000.0) })
@@ -160,7 +163,7 @@ public sealed class PolarIndexedRenderTests
 
             var result = Centers(circle, angles, radii);
             Assert.Equal((Rows, 0, 0), (result.Drawn, result.Undrawn, result.Mismatched));
-            Assert.True(result.Worst <= 2.2e-3, $"Angles over {width} from {low}: the largest distance is {result.Worst:E3} px.");
+            Assert.True(result.Worst <= bound, $"Angles over {width} from {low}: the largest distance is {result.Worst:E3} px.");
         }
     }
 

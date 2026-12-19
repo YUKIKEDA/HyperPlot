@@ -239,14 +239,12 @@ ResidentVertex ResidentMarkerVS(uint vertex : SV_VertexID, uint instance : SV_In
 // (design §5.5.2 "角度の写し方" "表", Issue #806 Decision 1).
 StructuredBuffer<float2> PolarTable : register(t5);
 
-// The direction (sin θ, cos θ) of an angle pixel a: the table's entry at ⌊a⌋ wrapped into [0, L), turned by the fraction's
-// angle δ = σ · (a − ⌊a⌋) · 2π / L with sin δ ≈ δ − δ³/6 and cos δ ≈ 1 − δ²/2 (design §5.5.2 "引き方"). |δ| is under 2π / L,
+// The direction (sin θ, cos θ) of an angle pixel a, given as its whole pixels ⌊a⌋ and its fraction a − ⌊a⌋: the table's
+// entry at ⌊a⌋ wrapped into [0, L), turned by the fraction's angle δ = σ · (a − ⌊a⌋) · 2π / L with sin δ ≈ δ − δ³/6 and cos δ ≈ 1 − δ²/2 (design §5.5.2 "引き方"). |δ| is under 2π / L,
 // so the error of the series is far under the float's. The shader's sincos is not used: WARP's was 2.4 to 7 times as far
 // off as the hardware's (spike #514).
-float2 PolarDirection(float a)
+float2 PolarDirection(float whole, float fraction)
 {
-    float whole = floor(a);
-    float fraction = a - whole;
     int length = (int)PolarLength;
 
     // The turns by a float division (an integer modulus is slow), then the one step its rounding can miss.
@@ -307,7 +305,29 @@ ResidentVertex PolarMarkerVS(uint vertex : SV_VertexID, uint instance : SV_Insta
         return output;
     }
 
-    float2 direction = PolarDirection(ac.x);
+    // The angle pixel as its whole pixels and its fraction, each of the base and of the step summed apart: their float sum
+    // reaches 2L, where a float keeps half the bits it keeps under L. A clamped angle, inside [0, L], is split as it is.
+    float base = PolarThetaIsY != 0 ? cell.Pixel.y : cell.Pixel.x;
+    float step = PolarThetaIsY != 0 ? units.y * cell.Scale.y : units.x * cell.Scale.x;
+    float baseWhole = floor(base);
+    float stepWhole = floor(step);
+    float whole = baseWhole + stepWhole;
+    float fraction = (base - baseWhole) + (step - stepWhole);
+    if (fraction >= 1)
+    {
+        whole += 1;
+        fraction -= 1;
+    }
+
+    float least = PolarThetaIsY != 0 ? ResidentClampLow.y : ResidentClampLow.x;
+    float most = PolarThetaIsY != 0 ? ResidentClampHigh.y : ResidentClampHigh.x;
+    if (!(base + step >= least && base + step <= most))
+    {
+        whole = floor(ac.x);
+        fraction = ac.x - whole;
+    }
+
+    float2 direction = PolarDirection(whole, fraction);
     float2 center = PolarCenter + (PolarInner + ac.y) * float2(direction.x, -direction.y);
     float reach = ResidentSize * 0.5 + 0.5;
     float2 low = floor(center - reach);

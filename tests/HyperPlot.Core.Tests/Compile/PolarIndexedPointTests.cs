@@ -247,7 +247,8 @@ public sealed class PolarIndexedPointTests : IDisposable
     ///
     /// Expected:
     /// - A turn a cell. For each, U = L ÷ |the x scale in double| = 100 × 2^32 ÷ the cell's x extent, not of the record's
-    ///   float scale: under 2^32, the whole part is ⌊U⌋ and the fraction U − ⌊U⌋ as a float; 2^32 or more, both 0.
+    ///   float scale: under 2^32, the whole part is ⌊U⌋ and the fraction U − ⌊U⌋ within 1e-6 (the plan finds U in
+    ///   another order of the same double operations); 2^32 or more, both 0.
     /// - 1,000 turns: every cell's whole part is above 0 and its cell spans more than a turn. Half a turn: every turn is 0.
     /// </remarks>
     [Fact]
@@ -272,11 +273,9 @@ public sealed class PolarIndexedPointTests : IDisposable
                 {
                     // L pixels a turn of the domain [0, 100], so a unit of the cell is L ÷ 100 × extent ÷ 2^32 pixels.
                     var units = 100.0 * SpatialSnapshot.CellUnits / cells[c].ExtentX;
-                    var expected =
-                        units < SpatialSnapshot.CellUnits
-                            ? new ResidentCellTurn((uint)Math.Floor(units), (float)(units - Math.Floor(units)))
-                            : default;
-                    Assert.Equal(expected, turns[c]);
+                    var (whole, fraction) = units < SpatialSnapshot.CellUnits ? (Math.Floor(units), units - Math.Floor(units)) : (0, 0);
+                    Assert.Equal((uint)whole, turns[c].Whole);
+                    Assert.Equal(fraction, turns[c].Fraction, 1e-6);
                     Assert.Equal(wraps, turns[c].Whole > 0);
                     Assert.Equal(wraps, cells[c].ExtentX > 100);
                 }
