@@ -13,9 +13,10 @@ namespace HyperPlot.E2E;
 /// columns. No data file: the numbers are an int array spread by a multiplicative hash, the y a native float column.
 /// <code>
 ///   categorical cells &lt;rows&gt; &lt;categories&gt; [repeats]
+///   categorical extremes &lt;rows&gt; &lt;categories&gt; [repeats]
 ///   categorical numbers &lt;rows&gt; [repeats]
-///   categorical index &lt;rows&gt; [repeats]
-///   categorical frame &lt;rows&gt; &lt;categories&gt; &lt;band|numeric&gt; [frames]
+///   categorical index &lt;rows&gt; [repeats] [folder of a mapped y]
+///   categorical frame &lt;rows&gt; &lt;categories&gt; &lt;band|numeric&gt; [frames] [one spec's number, built 64 times]
 ///   categorical hit &lt;rows&gt; &lt;categories&gt; [places]
 /// </code>
 /// </summary>
@@ -25,17 +26,18 @@ internal static class CategoricalScene
     {
         if (args.Length < 2)
         {
-            Console.Error.WriteLine("categorical <cells|numbers|index|frame|hit> <rows> ...");
+            Console.Error.WriteLine("categorical <cells|extremes|numbers|index|frame|hit> <rows> ...");
             return 2;
         }
 
         var rows = long.Parse(args[1], NumberStyles.Float, CultureInfo.InvariantCulture);
         return args[0] switch
         {
-            "cells" => Cells(rows, Arg(args, 2, 10), Arg(args, 3, 3)),
+            "cells" => Cells(rows, Arg(args, 2, 10), Arg(args, 3, 3), extremes: false),
+            "extremes" => Cells(rows, Arg(args, 2, 10), Arg(args, 3, 3), extremes: true),
             "numbers" => Numbers(rows, Arg(args, 2, 3)),
-            "index" => Index(rows, Arg(args, 2, 1)),
-            "frame" => Frame(rows, Arg(args, 2, 100), args.Length > 3 && args[3] == "numeric", Arg(args, 4, 600)),
+            "index" => Index(rows, Arg(args, 2, 1), args.Length > 3 ? args[3] : null),
+            "frame" => Frame(rows, Arg(args, 2, 100), args.Length > 3 && args[3] == "numeric", Arg(args, 4, 600), Arg(args, 5, -1)),
             "hit" => Hit(rows, Arg(args, 2, 100_000), Arg(args, 3, 1000)),
             _ => 2,
         };
@@ -44,9 +46,10 @@ internal static class CategoricalScene
     private static int Arg(ReadOnlySpan<string> args, int i, int otherwise) =>
         args.Length > i ? (int)double.Parse(args[i], CultureInfo.InvariantCulture) : otherwise;
 
-    // The workers' pass of the cells of a categorical line (CategoryCellsWork, design §5.5.3): the time from its start to
-    // its end, over the whole Y column, a repeat a fresh pass.
-    private static int Cells(long rows, int categories, int repeats)
+    // The workers' pass of the cells of a categorical line (CategoryCellsWork, design §5.5.3), or of row G7b's least and
+    // greatest y a category (CategoryExtremesWork): the time from its start to its end, over the whole Y column, a repeat a
+    // fresh pass.
+    private static int Cells(long rows, int categories, int repeats, bool extremes)
     {
         var (x, y, _) = Data(rows, categories);
         using (y)
@@ -56,14 +59,16 @@ internal static class CategoricalScene
             {
                 var mark = MachineLoad.Now();
                 var start = Stopwatch.GetTimestamp();
-                var cells = pool.StartCategoryCells(x, y, new RowRange(0, rows));
-                cells.Completion.GetAwaiter().GetResult();
+                var completion = extremes
+                    ? pool.StartCategoryExtremes(x, y, new RowRange(0, rows)).Completion
+                    : pool.StartCategoryCells(x, y, new RowRange(0, rows)).Completion;
+                completion.GetAwaiter().GetResult();
                 var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 var (others, own) = MachineLoad.CoresSince(mark);
                 Console.WriteLine(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"cells rows={rows} categories={categories} repeat={r}: {ms:F1} ms ({rows / ms * 1e3:E3} rows/s); cores own={own:F1} others={others:F1}"
+                        $"{(extremes ? "extremes" : "cells")} rows={rows} categories={categories} repeat={r}: {ms:F1} ms ({rows / ms * 1e3:E3} rows/s); cores own={own:F1} others={others:F1}; free memory {FreeMemory() / 1e9:F1} GB"
                     )
                 );
             }
@@ -99,10 +104,28 @@ internal static class CategoricalScene
     }
 
     // The index's build over the numbers and the y (design §5.5.2 "行 R3e1 のカテゴリの x"): the numbers' pass, then the
-    // build to its full snapshot, timed apart; the index's copy goes to a temporary file, deleted with the index.
-    private static int Index(long rows, int repeats)
+    // build to its full snapshot, timed apart. Given a folder, the y goes to a file there and is mapped, so that the index's
+    // copy goes to a temporary file in the same folder, deleted with the index; the y's file is deleted at the end.
+    private static int Index(long rows, int repeats, string? folder)
     {
-        var (x, y, codes) = Data(rows, 100);
+        var (x, native, codes) = Data(rows, 100);
+        var y = native;
+        string? path = null;
+        if (folder is not null)
+        {
+            path = Path.Combine(folder, "categorical-index.y");
+            using (var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
+            {
+                for (var chunk = 0; chunk < native.ChunkCount; chunk++)
+                {
+                    file.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(native.GetChunk(chunk)));
+                }
+            }
+
+            native.Dispose();
+            y = Column.MapFile<float>(path);
+        }
+
         using (y)
         {
             for (var r = 0; r < repeats; r++)
@@ -114,17 +137,26 @@ internal static class CategoricalScene
                 numbers.Completion.GetAwaiter().GetResult();
                 var pass = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 var built = Stopwatch.GetTimestamp();
-                using var index = PlotWorkerPool.Shared.BuildSpatialIndex(numbers.Column, y, new SpatialIndexInput { Rows = new RowRange(0, rows) });
+                using var index = PlotWorkerPool.Shared.BuildSpatialIndex(
+                    numbers.Column,
+                    y,
+                    new SpatialIndexInput { Rows = new RowRange(0, rows), TempFolder = folder }
+                );
                 index.WhenComplete().GetAwaiter().GetResult();
                 var build = Stopwatch.GetElapsedTime(built).TotalMilliseconds;
                 var (others, own) = MachineLoad.CoresSince(mark);
                 Console.WriteLine(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"index rows={rows} repeat={r}: numbers {pass:F1} ms, build {build:F1} ms; cores own={own:F1} others={others:F1}; free memory after {FreeMemory() / 1e9:F1} GB"
+                        $"index rows={rows} repeat={r} y={(path is null ? "native" : "mapped")}: numbers {pass:F1} ms, build {build:F1} ms; cores own={own:F1} others={others:F1}; free memory after {FreeMemory() / 1e9:F1} GB"
                     )
                 );
             }
+        }
+
+        if (path is not null)
+        {
+            File.Delete(path);
         }
 
         return 0;
@@ -133,7 +165,7 @@ internal static class CategoricalScene
     // A frame of the index path at 1,920 × 1,080 on the hardware (design §5.5.2): points over the categories on a band, or
     // over the numbers as a numeric x, the same rows. After the first display that is not provisional, each frame sets a
     // spec of another y domain (64 in turn), so that every frame records; the CPU time of RenderFrame, the first 60 left out.
-    private static int Frame(long rows, int categories, bool numeric, int frames)
+    private static int Frame(long rows, int categories, bool numeric, int frames, int only)
     {
         const int Warmup = 60;
         var (x, y, codes) = Data(rows, categories);
@@ -149,7 +181,7 @@ internal static class CategoricalScene
                 var plot = numeric
                     ? Plot.Create(table).Point(table.Col<float>("x"), table.Col<float>("y")).ScaleX(Scale.Linear().WithDomain(-0.5, categories - 0.5))
                     : Plot.Create(table).Point(table.Cat("x"), table.Col<float>("y")).ScaleX(Scale.Band());
-                specs[j] = plot.ScaleY(Scale.Linear().WithDomain(-10, 10 + (0.1 * j))).Theme(Theme.Light).Build();
+                specs[j] = plot.ScaleY(Scale.Linear().WithDomain(-10, 10 + (0.1 * (only >= 0 ? only : j)))).Theme(Theme.Light).Build();
             }
 
             using var backend = D3D11Backend.Create();
@@ -276,7 +308,7 @@ internal static class CategoricalScene
     // with seeded noise, in a native float column.
     private static (CategoricalColumn X, Column<float> Y, int[] Codes) Data(long rows, int categories)
     {
-        var names = Enumerable.Range(0, categories).Select(i => (string?)i.ToString("D7", CultureInfo.InvariantCulture)).ToArray();
+        var names = Enumerable.Range(0, categories).Select(i => (string?)i.ToString("D8", CultureInfo.InvariantCulture)).ToArray();
         var codes = new int[rows];
         Parallel.For(0, (int)((rows + Column.ChunkLength - 1) / Column.ChunkLength), chunk =>
         {
