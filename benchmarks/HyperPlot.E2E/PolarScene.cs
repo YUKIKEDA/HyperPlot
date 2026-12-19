@@ -186,12 +186,13 @@ internal static class PolarScene
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"first display: {shown.Elapsed.TotalSeconds:F3} s"));
         var total = Warmup + frames;
 
-        // The zoom: the radius's range from [0, 100] to [40, 60] around the clump and back, every 300 frames.
+        // The zoom: the radius's range from [0, 100] to [40, 60] around the clump and back, every 300 frames. The angle keeps
+        // its full turn, the domain [0, 100] (design §6.2): data past it wraps.
         var views = new PanelView2D[total];
         for (var f = 0; f < total; f++)
         {
             var half = zoom ? 50 * Math.Pow(10, -Math.Sin((f % 300) / 300.0 * Math.PI)) : 50;
-            views[f] = new PanelView2D(ViewRange.FromValues(0, 100 * turns), ViewRange.FromValues(50 - half, 50 + half));
+            views[f] = new PanelView2D(ViewRange.FromValues(0, 100), ViewRange.FromValues(50 - half, 50 + half));
         }
 
         var (cpu, allocated, steps, predicted, gpuOf) = (new double[total], new long[total], new int[total], new double[total], new double[total]);

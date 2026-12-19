@@ -183,7 +183,8 @@ public sealed class PolarIndexedRenderTests
     ///
     /// Expected:
     /// - 192 centers are NaN, those of c = −0.01, −5, and past the cut; the 192 others, those of c = 0, the middle, and
-    ///   under the cut, each match a point the double map draws, within 2.3e-3 pixels.
+    ///   under the cut, each match a point the double map draws, within 2.3e-3 pixels. A point of c = 0 is read back as its
+    ///   cell holds it, up to a unit of the cell under 0 (2^-32 of its extent), and is drawn: the match takes c ≥ −0.001.
     /// </remarks>
     [Theory]
     [InlineData(540, 0.0, 0.0, true, PolarTheta.X)]
@@ -225,7 +226,7 @@ public sealed class PolarIndexedRenderTests
     /// - Render each on a new WARP backend; read the runs' circles and the pipeline's tables.
     ///
     /// Expected:
-    /// - Fixed: one circle among the runs, one table, made once.
+    /// - Fixed: one circle among the runs by the key of a table, (L, Start, σ); one table, made once.
     /// - Free: two circles of different L among the runs, two tables, made twice.
     /// </remarks>
     [Fact]
@@ -266,14 +267,16 @@ public sealed class PolarIndexedRenderTests
         Assert.Equal(2, circles.Select(c => c.Length).Distinct().Count());
         Assert.Equal((2, 2), (tables, made));
 
-        (ResidentPolar[] Circles, int Tables, int Made) Owned(PlotSpec spec)
+        // The circles by the key of a table, (L, Start, σ): the centers of two panels and where their cells' turns begin differ.
+        ((int Length, double Start, bool Clockwise)[] Circles, int Tables, int Made) Owned(PlotSpec spec)
         {
             using var backend = Backend();
             using var renderer = new HeadlessRenderer(backend, Width, Height, pool);
             renderer.Render(spec);
             var runs = renderer.Plan!.List.ResidentRuns.ToArray();
             Assert.Equal(Rows, runs.Sum(r => r.Count));
-            return (runs.Select(r => r.Polar).Distinct().ToArray(), backend.ResidentMarkers.PolarTables, backend.ResidentMarkers.PolarTablesMade);
+            var circles = runs.Select(r => (r.Polar.Length, r.Polar.Start, r.Polar.Clockwise)).Distinct().ToArray();
+            return (circles, backend.ResidentMarkers.PolarTables, backend.ResidentMarkers.PolarTablesMade);
         }
     }
 
@@ -512,7 +515,9 @@ public sealed class PolarIndexedRenderTests
                     var valueY = originY + cell.CornerY + (points[i].Y / SpatialSnapshot.CellUnits * cell.ExtentY);
                     var (angle, radius) = thetaIsX ? (valueX, valueY) : (valueY, valueX);
                     var c = radius / 100 * span;
-                    var draws = c >= 0 && c <= span + PolarTransform.OuterTolerance;
+
+                    // A point at the inner edge decodes up to a unit of its cell under it, which the shader draws.
+                    var draws = c >= -1e-3 && c <= span + PolarTransform.OuterTolerance;
                     if (float.IsNaN(centers[i].X))
                     {
                         undrawn++;

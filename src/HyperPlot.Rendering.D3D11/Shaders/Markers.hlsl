@@ -283,9 +283,10 @@ float AngleUnitsFrom(uint position, uint base, uint2 turn)
 // A resident marker of a polar panel (design §5.5.2 "索引の道の polar" "写し方", row R3e2): placed in its cell as
 // ResidentMarkerVS places it, in the stretched space (along the data's x and y axes, held where an axis clamps), then mapped
 // as PolarTransform.Map maps it: a the angle pixel and c the radius pixel, r = r0 + c, the center + r · (sin θ, −cos θ). The
-// angle's units from the base lose their whole turns first (AngleUnitsFrom), which move no point. A
-// point with c below 0 or past R − r0 + OuterTolerance is not drawn: its four vertices lie outside the clip space, and its
-// center is NaN, which a test reads through a stream output. A polar panel takes no selection, so the share is 1.
+// angle's units from the base lose their whole turns first (AngleUnitsFrom), which move no point. A point with c below 0
+// past the width of the inner edge, or past R − r0 + OuterTolerance, is not drawn: its four vertices lie outside the clip
+// space, and its center is NaN, which a test reads through a stream output. A polar panel takes no selection, so the share
+// is 1.
 ResidentVertex PolarMarkerVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 {
     ResidentPoint p = Points[ResidentFirst + instance];
@@ -298,7 +299,14 @@ ResidentVertex PolarMarkerVS(uint vertex : SV_VertexID, uint instance : SV_Insta
     along = clamp(along, ResidentClampLow, ResidentClampHigh);
     float2 ac = PolarThetaIsY != 0 ? along.yx : along;
     ResidentVertex output;
-    if (!(ac.y >= 0 && ac.y <= PolarOuter))
+    // The inner edge c = 0 with the width the GPU cannot tell from it: a point's units are floored, so a value at the edge
+    // comes up to a unit under it, and the float sum of c rounds by up to 2^-23 of its two parts. A point that far under 0
+    // is drawn, as the CPU path draws a point at 0 (design §5.5.2 "範囲の端").
+    float radiusBase = PolarThetaIsY != 0 ? cell.Pixel.x : cell.Pixel.y;
+    float radiusScale = PolarThetaIsY != 0 ? cell.Scale.x : cell.Scale.y;
+    float radiusStep = (PolarThetaIsY != 0 ? units.x : units.y) * radiusScale;
+    float under = abs(radiusScale) + (abs(radiusBase) + abs(radiusStep)) * (1.0 / 8388608.0);
+    if (!(ac.y >= -under && ac.y <= PolarOuter))
     {
         output.Position = float4(-2, -2, 1, 1);
         output.Center = asfloat(0x7FC00000).xx;
