@@ -12,6 +12,12 @@ namespace HyperPlot;
 /// <remarks>One thread at a time uses a plan. It owns its pyramids; the columns stay with their owner, who disposes them after the plan.</remarks>
 internal sealed partial class PlotPlan : IDisposable
 {
+    /// <summary>
+    /// The most rows of a point layer in polar coordinates (requirement G-7, design §4.4, §5.5.2 "索引の道の polar" "道と上限"):
+    /// more than <see cref="LayerPlan.MaxElements"/> are drawn on the index path, up to this many.
+    /// </summary>
+    internal const int MaxPolarPoints = 10_000_000;
+
     /// <summary>The name a raster's range goes by in messages: it has no name in the table.</summary>
     private const string RasterName = "an image's raster";
 
@@ -1401,10 +1407,10 @@ internal sealed partial class PlotPlan : IDisposable
         {
             var layer = plot.Layers[i] ?? throw new ArgumentNullException(nameof(plot), $"Layer {i} of the spec is null.");
             LayerPlan.Validate(plot.Data, layer, i, _channels);
-            if (plot.Coord is PolarCoordSpec && layer is PointLayerSpec point && point.X.Column.Length > LayerPlan.MaxElements)
+            if (plot.Coord is PolarCoordSpec && layer is PointLayerSpec point && point.X.Column.Length > MaxPolarPoints)
             {
                 throw new InvalidOperationException(
-                    $"Layer {i} has {point.X.Column.Length} points in polar coordinates; at most {LayerPlan.MaxElements} are drawn so (design §5.5.2). Row R3e2 draws more."
+                    $"Layer {i} has {point.X.Column.Length} points in polar coordinates; a polar point layer has at most {MaxPolarPoints} (requirement G-7, design §5.5.2)."
                 );
             }
         }
@@ -3004,17 +3010,12 @@ internal sealed partial class PlotPlan : IDisposable
 
     /// <summary>
     /// Returns whether the frame's budget chose another drawing than the list drew for a layer the carry entered (design
-    /// §5.5.2 "予算"): the drawn layers that scan, of the panels that are not polar, as <see cref="ScanPanel"/> takes them.
+    /// §5.5.2 "予算"): the drawn layers that scan, of every panel, as <see cref="ScanPanel"/> takes them.
     /// </summary>
     private bool DrawingChanged()
     {
         for (var p = 0; p < _panels.Length; p++)
         {
-            if (_guides.PanelAt(p).Polar is not null)
-            {
-                continue;
-            }
-
             var layers = _panels[p].Layers;
             for (var i = 0; i < layers.Length; i++)
             {
@@ -3090,10 +3091,7 @@ internal sealed partial class PlotPlan : IDisposable
         var (left, top, width, height) = (guide.Left, guide.Top, guide.Width, guide.Height);
         if (guide.Polar is { } polar)
         {
-            // The stretched space (design §4.4): each axis from 0 over its pixels, increasing with its data unless reversed.
-            var polarX = new GeomFrame.Axis(_xTransform, panel.X, xReverse, xClamp, 0, polar.AlongSize, band);
-            var polarY = new GeomFrame.Axis(_yTransform, panel.Y, yScale.Reverse, yScale.Clamp, 0, polar.AcrossSize);
-            _context.Begin(polarX, polarY, panel.Boundaries, _scale, flipped: false, (left, top, width, height), polar);
+            var (polarX, polarY) = BeginPolar(spec, panel, guide, polar);
 
             // A polar panel takes no selection (design §6.4).
             _context.Highlight = 0;
@@ -3110,6 +3108,20 @@ internal sealed partial class PlotPlan : IDisposable
         _context.Highlight = AddHighlight(index, x, y, flipped, (left, top, width, height));
         RecordLayers(panel, spec.Theme.Palette, flipped);
         RecordAnnotations(spec, index, guide, new AnnotationAxes(x, y, x2, y2, flipped));
+    }
+
+    /// <summary>
+    /// Makes a polar panel's axes of the stretched space (design §4.4) and begins the context on them: each axis from 0 over
+    /// its pixels, increasing with its data unless reversed. A polar plot has no secondary scale.
+    /// </summary>
+    private (GeomFrame.Axis X, GeomFrame.Axis Y) BeginPolar(PlotSpec spec, PlotPanel panel, PanelGuide guide, PolarTransform polar)
+    {
+        var yScale = (ContinuousScaleSpec)spec.ScaleY;
+        var (xReverse, xClamp, band) = AxisOfX(spec);
+        var polarX = new GeomFrame.Axis(_xTransform, panel.X, xReverse, xClamp, 0, polar.AlongSize, band);
+        var polarY = new GeomFrame.Axis(_yTransform, panel.Y, yScale.Reverse, yScale.Clamp, 0, polar.AcrossSize);
+        _context.Begin(polarX, polarY, panel.Boundaries, _scale, flipped: false, (guide.Left, guide.Top, guide.Width, guide.Height), polar);
+        return (polarX, polarY);
     }
 
     /// <summary>
@@ -3158,12 +3170,13 @@ internal sealed partial class PlotPlan : IDisposable
 
     /// <summary>
     /// Scans a panel's drawn layers before any records (design §5.5.2 "`Auto` の切り替え"), each mapped by its pair's axes.
-    /// A polar panel has no layer to scan: the index path does not take polar (row R3a).
+    /// A polar panel's are mapped by the axes of its stretched space (row R3e2).
     /// </summary>
     private void ScanPanel(PlotSpec spec, PlotPanel panel, PanelGuide guide, bool flipped, bool carry)
     {
-        if (guide.Polar is not null)
+        if (guide.Polar is { } polar)
         {
+            ScanPolarPanel(spec, panel, guide, polar, carry);
             return;
         }
 
@@ -3185,6 +3198,36 @@ internal sealed partial class PlotPlan : IDisposable
             }
 
             current = BeginPair(panel, Pair(layer.Spec), current, flipped);
+            if (carry)
+            {
+                layer.Carry(_context);
+            }
+            else
+            {
+                layer.Scan(_context);
+            }
+        }
+    }
+
+    /// <summary>Scans a polar panel's drawn layers that scan (row R3e2): its point layers on the index path.</summary>
+    private void ScanPolarPanel(PlotSpec spec, PlotPanel panel, PanelGuide guide, PolarTransform polar, bool carry)
+    {
+        var begun = false;
+        var layers = panel.Layers;
+        for (var i = 0; i < layers.Length; i++)
+        {
+            var layer = layers[i];
+            if (!layer.Scans || !Drawn(i, layer))
+            {
+                continue;
+            }
+
+            if (!begun)
+            {
+                _ = BeginPolar(spec, panel, guide, polar);
+                begun = true;
+            }
+
             if (carry)
             {
                 layer.Carry(_context);

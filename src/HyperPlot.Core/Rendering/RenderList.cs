@@ -1471,6 +1471,10 @@ internal readonly record struct ResidentCellRecord(uint BaseX, uint BaseY, float
 /// The number of the list's <see cref="HighlightRegion"/> whose outside the run fades, judged at each marker's center (row
 /// R3c); 0 for none.
 /// </param>
+/// <param name="Polar">
+/// The circle of a run of a polar panel (row R3e2), whose centers the cells place in the stretched space; the default, of
+/// <see cref="ResidentPolar.Length"/> 0, for a cartesian run.
+/// </param>
 internal readonly record struct ResidentMarkerRun(
     int Slot,
     int First,
@@ -1483,8 +1487,62 @@ internal readonly record struct ResidentMarkerRun(
     Vector2 ClampLow,
     Vector2 ClampHigh,
     ClipRect Clip,
-    int Highlight = 0
+    int Highlight = 0,
+    ResidentPolar Polar = default
 );
+
+/// <summary>
+/// The circle a polar run of resident markers is mapped to (design §5.5.2 "索引の道の polar" "写し方", row R3e2): the vertex
+/// shader takes a center's angle pixel a and radius pixel c in the stretched space to θ = σ · (Start + a / L · 2π) and r =
+/// r0 + c, as <see cref="PolarTransform.Map"/> does. The backend's pipeline keeps a table of the directions for each (L,
+/// Start, σ) (Issue #806 Decision 4): the run carries the three values, not the table.
+/// </summary>
+/// <param name="CenterX">The circle's center's x, in physical pixels of the target.</param>
+/// <param name="CenterY">The circle's center's y.</param>
+/// <param name="Inner">The inner radius r0, in physical pixels.</param>
+/// <param name="Outer">The greatest radius pixel drawn: R − r0 and <see cref="PolarTransform.OuterTolerance"/> more.</param>
+/// <param name="Length">The length L of the outer circle in whole pixels, ⌈2πR⌉: the angle pixels of a turn; 0 for no circle.</param>
+/// <param name="Start">The angle of angle pixel 0 from 12 o'clock, in radians, before the direction: <see cref="PolarCoordSpec.Start"/>.</param>
+/// <param name="Clockwise">Whether the angle runs clockwise on the target: σ is 1, otherwise −1.</param>
+/// <param name="ThetaIsY">Whether y is the angle; otherwise x is.</param>
+internal readonly record struct ResidentPolar(
+    double CenterX,
+    double CenterY,
+    int Inner,
+    double Outer,
+    int Length,
+    double Start,
+    bool Clockwise,
+    bool ThetaIsY
+)
+{
+    /// <summary>Returns the circle of a panel's polar transform.</summary>
+    public static ResidentPolar Of(in PolarTransform polar) =>
+        new(
+            polar.CenterX,
+            polar.CenterY,
+            polar.Inner,
+            polar.Radius - polar.Inner + PolarTransform.OuterTolerance,
+            polar.Circumference,
+            polar.Start,
+            polar.Clockwise,
+            !polar.ThetaIsX
+        );
+
+    /// <summary>
+    /// Returns the table of the directions of a circle of (L, Start, σ) into a span of L entries (design §5.5.2 "表"): the
+    /// (sin θ_k, cos θ_k) of θ_k = σ · (Start + 2πk / L) for k from 0 to L − 1, computed in double and rounded to float.
+    /// </summary>
+    public static void Table(int length, double start, bool clockwise, Span<Vector2> table)
+    {
+        var sigma = clockwise ? 1.0 : -1.0;
+        for (var k = 0; k < length; k++)
+        {
+            var theta = sigma * (start + (2 * Math.PI * k / length));
+            table[k] = new Vector2((float)Math.Sin(theta), (float)Math.Cos(theta));
+        }
+    }
+}
 
 /// <summary>
 /// The region of a selection that a highlight keeps (design §6.4 "生の点の強調", "密度の強調", row R3c, Issue #471 Decisions 6, 7,

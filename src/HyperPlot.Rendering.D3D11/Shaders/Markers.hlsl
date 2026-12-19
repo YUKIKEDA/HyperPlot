@@ -127,6 +127,16 @@ cbuffer ResidentMarkers : register(b1)
     float4 ResidentColor;         // premultiplied, 0..1
     float2 ResidentClampLow;      // the least and the greatest pixel of a center on each of the data's axes
     float2 ResidentClampHigh;
+
+    // A polar run's circle (design §5.5.2 "索引の道の polar", row R3e2): PolarMarkerVS reads these, ResidentMarkerVS does not.
+    float2 PolarCenter;           // the circle's center, physical pixels of the target
+    float PolarInner;             // r0, physical pixels
+    float PolarOuter;             // R − r0 + OuterTolerance: the greatest radius pixel drawn
+    float PolarSigma;             // 1 clockwise, −1 otherwise
+    float PolarTurn;              // 2π / L: the radians of an angle pixel
+    float PolarInverseLength;     // 1 / L
+    uint PolarLength;             // L
+    uint PolarThetaIsY;           // not 0 when y is the angle
 };
 
 struct ResidentPoint
@@ -220,6 +230,62 @@ ResidentVertex ResidentMarkerVS(uint vertex : SV_VertexID, uint instance : SV_In
     float share = Holds(ResidentHighlight, center) ? 1 : Faded;
     ResidentVertex output;
     output.Position = float4(corner.x * ResidentInverseSize.x * 2 - 1, 1 - corner.y * ResidentInverseSize.y * 2, share, 1);
+    output.Center = center;
+    return output;
+}
+
+// (sin θ_k, cos θ_k) of θ_k = σ · (Start + 2πk / L), k = 0 .. L − 1, computed by the CPU in double and rounded to float
+// (design §5.5.2 "角度の写し方" "表", Issue #806 Decision 1).
+StructuredBuffer<float2> PolarTable : register(t5);
+
+// The direction (sin θ, cos θ) of an angle pixel a: the table's entry at ⌊a⌋ wrapped into [0, L), turned by the fraction's
+// angle δ = σ · (a − ⌊a⌋) · 2π / L with sin δ ≈ δ − δ³/6 and cos δ ≈ 1 − δ²/2 (design §5.5.2 "引き方"). |δ| is under 2π / L,
+// so the error of the series is far under the float's. The shader's sincos is not used: WARP's was 2.4 to 7 times as far
+// off as the hardware's (spike #514).
+float2 PolarDirection(float a)
+{
+    float whole = floor(a);
+    float fraction = a - whole;
+    int length = (int)PolarLength;
+
+    // The turns by a float division (an integer modulus is slow), then the one step its rounding can miss.
+    int k = (int)whole - (int)floor(whole * PolarInverseLength) * length;
+    k = k < 0 ? k + length : k >= length ? k - length : k;
+    float2 entry = PolarTable[k];
+    float delta = PolarSigma * fraction * PolarTurn;
+    float square = delta * delta;
+    float sine = delta - delta * square * (1.0 / 6.0);
+    float cosine = 1 - square * 0.5;
+    return float2(entry.x * cosine + entry.y * sine, entry.y * cosine - entry.x * sine);
+}
+
+// A resident marker of a polar panel (design §5.5.2 "索引の道の polar" "写し方", row R3e2): placed in its cell as
+// ResidentMarkerVS places it, in the stretched space (along the data's x and y axes, held where an axis clamps), then mapped
+// as PolarTransform.Map maps it: a the angle pixel and c the radius pixel, r = r0 + c, the center + r · (sin θ, −cos θ). A
+// point with c below 0 or past R − r0 + OuterTolerance is not drawn: its four vertices lie outside the clip space, and its
+// center is NaN, which a test reads through a stream output. A polar panel takes no selection, so the share is 1.
+ResidentVertex PolarMarkerVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    ResidentPoint p = Points[ResidentFirst + instance];
+    ResidentCell cell = Cells[ResidentCells + p.Cell];
+    float2 along = cell.Pixel + float2(UnitsFrom(p.X, cell.Base.x), UnitsFrom(p.Y, cell.Base.y)) * cell.Scale;
+    along = clamp(along, ResidentClampLow, ResidentClampHigh);
+    float2 ac = PolarThetaIsY != 0 ? along.yx : along;
+    ResidentVertex output;
+    if (!(ac.y >= 0 && ac.y <= PolarOuter))
+    {
+        output.Position = float4(-2, -2, 1, 1);
+        output.Center = asfloat(0x7FC00000).xx;
+        return output;
+    }
+
+    float2 direction = PolarDirection(ac.x);
+    float2 center = PolarCenter + (PolarInner + ac.y) * float2(direction.x, -direction.y);
+    float reach = ResidentSize * 0.5 + 0.5;
+    float2 low = floor(center - reach);
+    float2 high = ceil(center + reach);
+    float2 corner = float2((vertex & 2) != 0 ? high.x : low.x, (vertex & 1) != 0 ? high.y : low.y);
+    output.Position = float4(corner.x * ResidentInverseSize.x * 2 - 1, 1 - corner.y * ResidentInverseSize.y * 2, 1, 1);
     output.Center = center;
     return output;
 }
