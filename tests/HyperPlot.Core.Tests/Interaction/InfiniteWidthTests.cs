@@ -11,6 +11,7 @@ namespace HyperPlot.Tests;
 public sealed class InfiniteWidthTests
 {
     private const double Max = double.MaxValue;
+    private const double TwoTo63 = 9_223_372_036_854_775_808.0;
     private static readonly PanelId Panel = new(0, 0);
     private static readonly double[] Huge = [-Max, -1e308, 0, 1e308, Max];
     private static readonly double[] Wide = [-8e307, -4e307, 0, 4e307, 8e307];
@@ -838,6 +839,165 @@ public sealed class InfiniteWidthTests
         }
     }
 
+    /// <summary>
+    /// A point layer on the index path draws the points of a view whose origin is long.MaxValue, from a snapshot whose origin
+    /// is long.MinValue, at their pixels (design §3.6, §5.5.2 "セルの表"): the shift between the origins, 2^64 − 1, is taken
+    /// exactly, not in a long it overflows.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The scene of <see cref="FarOrigins"/>: 400,000 points, half of x in [−1e19, −0.99e19] and half in
+    ///   [9.32e18, 9.38e18], drawn as raw points at the view [9.3e18, 9.4e18] × [0, 100].
+    ///
+    /// Steps:
+    /// - Compute the centers the resident runs draw from the pages sent, as the vertex shader does, and keep those whose x
+    ///   lies across the panel.
+    /// - Map the x of each point in the view through the engine, from the view's origin.
+    ///
+    /// Expected:
+    /// - The snapshot's x origin is long.MinValue and the view's is long.MaxValue.
+    /// - The kept centers are the 200,000 points in the view, and their x, sorted, are the engine's pixels, sorted, within a
+    ///   hundredth of a pixel.
+    /// </remarks>
+    [Fact]
+    public void IndexedPoints_SnapshotAndViewAtTheEndsOfLong_DrawAtThePixels()
+    {
+        using var scene = FarOrigins();
+        var g = scene.Engine.Plan!.Guides;
+
+        var drawn = scene.Gpu.Centers(scene.Engine.Plan!.List).Select(c => c.X).Where(x => x >= g.Left && x <= g.Left + g.Width).ToArray();
+
+        Assert.Equal((long.MinValue, long.MaxValue), (scene.SnapshotOrigin, View(scene.Engine).X.Origin));
+        var expected = scene.Xs.Where(x => x > 0).Select(x => Pixel(scene.Engine, x, 50).X).Order().ToArray();
+        Assert.Equal(expected.Length, drawn.Length);
+        Array.Sort(drawn);
+        for (var i = 0; i < expected.Length; i++)
+        {
+            Assert.True(Math.Abs(drawn[i] - expected[i]) < 0.01, $"center {i} at {drawn[i]}, not {expected[i]}");
+        }
+    }
+
+    /// <summary>
+    /// A rectangle whose x origin is long.MaxValue selects, from a snapshot whose origin is long.MinValue, the rows a loop finds
+    /// (design §6.4 "行の集合"): the shift between the origins, 2^64 − 1, is taken exactly, not in a long it overflows.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The scene of <see cref="FarOrigins"/>.
+    ///
+    /// Steps:
+    /// - Select x in [9.33e18, 9.36e18] as differences from long.MaxValue, with y in [0, 100]; ask the layer's rows.
+    /// - Find by a loop the rows whose x lies in [9.33e18, 9.36e18].
+    ///
+    /// Expected:
+    /// - The rows are the loop's, more than none.
+    /// </remarks>
+    [Fact]
+    public void SelectedRows_SelectionAndSnapshotAtTheEndsOfLong_MatchALoop()
+    {
+        using var scene = FarOrigins();
+        var x = new ViewRange(long.MaxValue, 9.33e18 - TwoTo63, 9.36e18 - TwoTo63);
+        scene.Engine.Select(Selection2D.Rectangle(Panel, x, ViewRange.FromValues(0.0, 100.0)));
+
+        var rows = Rows(scene.Engine);
+
+        Assert.Equal(long.MinValue, scene.SnapshotOrigin);
+        var expected = Enumerable.Range(0, scene.Xs.Length).Where(i => scene.Xs[i] is >= 9.33e18 and <= 9.36e18).ToArray();
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected.Length, rows.Count);
+        Assert.All(expected, i => Assert.True(rows.Contains(i), $"row {i}"));
+    }
+
+    /// <summary>
+    /// A rectangle whose x origin is long.MinValue is highlighted at its pixels in a view whose origin is long.MaxValue
+    /// (design §6.4 "生の点の強調"): the shift between the origins, 2^64 − 1, is taken exactly, not in a long it overflows.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The scene of <see cref="FarOrigins"/>.
+    ///
+    /// Steps:
+    /// - Select x in [9.33e18, 9.36e18] as differences from long.MinValue, with y in [20, 60]; draw and read the region.
+    ///
+    /// Expected:
+    /// - One region, a box from the pixels of (9.33e18, 60) to (9.36e18, 20) within a thousandth of a pixel, as the engine maps
+    ///   them from the view's origin.
+    /// </remarks>
+    [Fact]
+    public void Highlight_SelectionAndViewAtTheEndsOfLong_IsAtItsPixels()
+    {
+        using var scene = FarOrigins();
+        var x = new ViewRange(long.MinValue, 9.33e18 + TwoTo63, 9.36e18 + TwoTo63);
+        scene.Engine.Select(Selection2D.Rectangle(Panel, x, ViewRange.FromValues(20.0, 60.0)));
+
+        scene.Engine.RenderFrame();
+
+        Assert.Equal(long.MaxValue, View(scene.Engine).X.Origin);
+        var region = Assert.Single(scene.Engine.Plan!.List.Highlights.ToArray());
+        var (low, high) = (Pixel(scene.Engine, 9.33e18, 60), Pixel(scene.Engine, 9.36e18, 20));
+        var expected = new Vector4(low.X, low.Y, high.X, high.Y);
+        Assert.True(Vector4.Distance(expected, region.Box) < 1e-3, $"The box {region.Box}, not {expected}.");
+    }
+
+    /// <summary>
+    /// The scene of the origins at the two ends of long: 400,000 seeded points, half of x in [−1e19, −0.99e19], whose snapshot's
+    /// origin is clamped to long.MinValue, and half in [9.32e18, 9.38e18]; y in [0, 100]. They are drawn as raw points, on the
+    /// index path, at the view [9.3e18, 9.4e18] × [0, 100], whose x origin is clamped to long.MaxValue, until no frame is
+    /// provisional.
+    /// </summary>
+    private static FarScene FarOrigins()
+    {
+        const int Count = 400_000;
+        var random = new Random(819);
+        var xs = Enumerable
+            .Range(0, Count)
+            .Select(i => i % 2 == 0 ? -1e19 + (random.NextDouble() * 1e17) : 9.32e18 + (random.NextDouble() * 6e16))
+            .ToArray();
+        var ys = Enumerable.Range(0, Count).Select(_ => random.NextDouble() * 100).ToArray();
+        var table = DataTable.Create().Add("x", Column.Wrap(xs)).Add("y", Column.Wrap(ys)).Build();
+        var gpu = new GpuPages();
+        var backend = new NullBackend { Sending = gpu.Send };
+        var engine = new PlotEngine(backend, 640, 360) { WaitsForIndexes = true };
+        engine.Options.ZoomAnimation = TimeSpan.Zero;
+        engine.SetPlot(
+            Plot.Create(table)
+                .Point(table.Col<double>("x"), table.Col<double>("y"), p => p.Draw(PointDraw.Points))
+                .ScaleY(Scale.Linear().WithDomain(0, 100))
+                .Theme(TestPlans.Bare)
+                .Build()
+        );
+        engine.RenderFrame();
+        engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(9.3e18, 9.4e18), ViewRange.FromValues(0.0, 100.0)));
+
+        // The workers read the pages, so a count of frames is not a time: draw until no frame is provisional, bounded in time.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var provisional = true;
+        while (provisional)
+        {
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), "The frames stayed provisional for 60 s.");
+            backend.Images.Sent();
+            engine.RenderFrame();
+            Thread.Sleep(1);
+            provisional = engine.IsProvisional;
+        }
+
+        var snapshot = ((IndexedPointPlan)engine.Plan!.Layers[0]).SpatialIndex!.Acquire();
+        var origin = snapshot.XRange.Origin;
+        snapshot.Release();
+        return new FarScene(engine, gpu, xs, origin);
+    }
+
+    // The layer's rows once their task ends, waited for with a watchdog.
+    private static RowSelection Rows(PlotEngine engine)
+    {
+        var task = engine.SelectedRowsAsync(0, 0).AsTask();
+        Eventually.Completes(task);
+        return task.Result;
+    }
+
+    private static Vector2 Pixel(PlotEngine engine, double x, double y) =>
+        engine.ViewToPixel(Panel, ViewRange.FromValues(x, x), ViewRange.FromValues(y, y));
+
     /// <summary>The scene of points over a y domain [−MaxValue, −0.6 · MaxValue], 0.4 · MaxValue wide, and x of [0, 100].</summary>
     private static PlotSpec NearMax(Table t) =>
         Plot.Create(t.Data)
@@ -916,6 +1076,12 @@ public sealed class InfiniteWidthTests
 
             return true;
         }
+    }
+
+    /// <summary>The engine of <see cref="FarOrigins"/>, the pages its draws sent, its x values, and its snapshot's x origin.</summary>
+    private sealed record FarScene(PlotEngine Engine, GpuPages Gpu, double[] Xs, long SnapshotOrigin) : IDisposable
+    {
+        public void Dispose() => Engine.Dispose();
     }
 
     /// <summary>The columns of the scenes: <see cref="Huge"/>, <see cref="Wide"/>, and <see cref="Plain"/>.</summary>
