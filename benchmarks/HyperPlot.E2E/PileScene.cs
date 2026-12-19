@@ -21,6 +21,10 @@ namespace HyperPlot.E2E;
 /// provisional mark, the CPU and GPU times, and what the layer's choice read (the upper count, the largest bin, the predicted
 /// time and its terms). Before the frames, each view's points are counted from the files, exactly: those in the view, on each
 /// edge's pile (outside the view on one axis only), and on each corner's (outside on both); they go to the file of piles.
+/// Options after the order, for the implementation's measurement (§9 "クランプする軸の端の山"): <c>clamp=x|y|both</c> (both by
+/// default), <c>shape=</c> a <see cref="MarkerShape"/> (a circle by default), <c>views=</c> names of <see cref="Shapes"/>
+/// joined by commas (all but the two of one pile by default), and <c>diameters=</c> joined by commas. "corner1" and "edge1"
+/// are views near the data's upper right whose piles are nearly all at one corner or along one edge.
 /// </summary>
 internal static class PileScene
 {
@@ -35,18 +39,51 @@ internal static class PileScene
         ("edgey", 0.5, 0.005),
         ("box10", 0.05, 0.05),
         ("box30", 0.15, 0.15),
+        ("corner1", 0.0005, 0.0005),
+        ("edge1", 0.005, 0.5),
+    ];
+
+    // The middles of the views; "corner1" and "edge1" lie near the data's upper right, the others at its middle.
+    private static readonly (double X, double Y)[] Middles =
+    [
+        (0.5, 0.5),
+        (0.5, 0.5),
+        (0.5, 0.5),
+        (0.5, 0.5),
+        (0.5, 0.5),
+        (0.995, 0.995),
+        (0.99, 0.5),
     ];
 
     private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(1000.0 / 60);
     private static readonly PanelId Panel = new(0, 0);
 
     /// <summary>Runs the scene; returns the exit code.</summary>
-    /// <param name="args">The folder of the data files, the count, the file for one row a frame, and "forward" or "reverse" for the order of the diameters.</param>
+    /// <param name="args">The folder of the data files, the count, the file for one row a frame, "forward" or "reverse" for the order of the diameters, and "rect" to print the plot area and stop, or the options.</param>
     public static int Run(ReadOnlySpan<string> args)
     {
-        if (args.Length < 4 || args[3] is not ("forward" or "reverse"))
+        var options = new Options(true, true, MarkerShape.Circle, [0, 1, 2, 3, 4], Diameters, false);
+        var good = args.Length >= 4 && args[3] is ("forward" or "reverse");
+        for (var i = 4; good && i < args.Length; i++)
         {
-            Console.Error.WriteLine("pile <dir> <count> <frame file> <forward|reverse>");
+            var (key, value) = args[i].IndexOf('=') is var at and > 0 ? (args[i][..at], args[i][(at + 1)..]) : (args[i], string.Empty);
+            options = key switch
+            {
+                "rect" => options with { RectOnly = true },
+                "clamp" when value is "x" or "y" or "both" => options with { ClampX = value != "y", ClampY = value != "x" },
+                "shape" when Enum.TryParse<MarkerShape>(value, out var shape) => options with { Shape = shape },
+                "views" => options with { Views = [.. value.Split(',').Select(v => Array.FindIndex(Shapes, s => s.Name == v))] },
+                "diameters" => options with { Diameters = [.. value.Split(',').Select(d => float.Parse(d, CultureInfo.InvariantCulture))] },
+                _ => options with { Views = [] },
+            };
+            good = options.Views.Length > 0 && !options.Views.Contains(-1);
+        }
+
+        if (!good)
+        {
+            Console.Error.WriteLine(
+                "pile <dir> <count> <frame file> <forward|reverse> [rect] [clamp=x|y|both] [shape=<marker>] [views=a,b] [diameters=1,2]"
+            );
             return 2;
         }
 
@@ -54,7 +91,7 @@ internal static class PileScene
         TickTimer.Begin();
         try
         {
-            return Measure(args[0], count, args[2], args[3] == "reverse");
+            return Measure(args[0], count, args[2], args[3] == "reverse", options);
         }
         finally
         {
@@ -63,7 +100,7 @@ internal static class PileScene
         }
     }
 
-    private static int Measure(string directory, long count, string file, bool reverse)
+    private static int Measure(string directory, long count, string file, bool reverse, Options options)
     {
         _ = Directory.CreateDirectory(directory);
         var (xPath, yPath, written) = DensityScene.Ensure(directory, count, "uniform");
@@ -73,9 +110,9 @@ internal static class PileScene
         for (var s = 0; s < Shapes.Length; s++)
         {
             var (_, halfX, halfY) = Shapes[s];
-            var middle = (lo + hi) / 2;
+            var (middleX, middleY) = (lo + (Middles[s].X * (hi - lo)), lo + (Middles[s].Y * (hi - lo)));
             var (wx, wy) = (halfX * (hi - lo), halfY * (hi - lo));
-            views[s] = new PanelView2D(ViewRange.FromValues(middle - wx, middle + wx), ViewRange.FromValues(middle - wy, middle + wy));
+            views[s] = new PanelView2D(ViewRange.FromValues(middleX - wx, middleX + wx), ViewRange.FromValues(middleY - wy, middleY + wy));
         }
 
         WritePiles(xPath, yPath, views, file + ".piles.csv");
@@ -84,19 +121,20 @@ internal static class PileScene
         var table = DataTable.Create().Add("x", x).Add("y", y).Build();
         PlotSpec Make(float diameter) =>
             Plot.Create(table)
-                .Point(table.Col<float>("x"), table.Col<float>("y"), p => p.Draw(PointDraw.Auto).Size(diameter))
-                .ScaleX(Scale.Linear().WithDomain(lo, hi) with { Clamp = true })
-                .ScaleY(Scale.Linear().WithDomain(lo, hi) with { Clamp = true })
+                .Point(table.Col<float>("x"), table.Col<float>("y"), p => p.Draw(PointDraw.Auto).Size(diameter).Shape(options.Shape))
+                .ScaleX(Scale.Linear().WithDomain(lo, hi) with { Clamp = options.ClampX })
+                .ScaleY(Scale.Linear().WithDomain(lo, hi) with { Clamp = options.ClampY })
                 .Build();
 
         using var device = D3D11Backend.Create();
         _ = DensityScene.Warm(device);
         using var engine = new PlotEngine(device, 1920, 1080);
-        var diameters = reverse ? Diameters.Reverse().ToArray() : Diameters;
+        var diameters = reverse ? options.Diameters.Reverse().ToArray() : options.Diameters;
+        var shown = options.Views;
         var perView = Warmup + Measured;
-        var rows = diameters.Length * Shapes.Length * Measured;
+        var rows = diameters.Length * shown.Length * Measured;
         var first = device.FramesBegun;
-        var gpu = new double[(diameters.Length * Shapes.Length * (perView + Flush)) + 64];
+        var gpu = new double[(diameters.Length * shown.Length * (perView + Flush)) + 64];
         Array.Fill(gpu, double.NaN);
         device.Timer.TestTimed = time =>
         {
@@ -120,7 +158,15 @@ internal static class PileScene
                 return 1;
             }
 
-            for (var s = 0; s < Shapes.Length; s++)
+            // The plot area the piles lie on the sides of (the record of Issue #712 gives it); "rect" prints it and stops.
+            var (left, top, width, height) = engine.PanelRectangle(Panel);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"plot area: left {left}, top {top}, width {width}, height {height} px"));
+            if (options.RectOnly)
+            {
+                return 0;
+            }
+
+            foreach (var s in shown)
             {
                 for (var t = 0; t < perView + Flush; t++)
                 {
@@ -176,7 +222,7 @@ internal static class PileScene
         Console.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"pile {count} uniform, {(reverse ? "reverse" : "forward")}: ran {from:HH:mm:ss.fff} to {to:HH:mm:ss.fff}; {r} frames measured; other processes' cores {others:F2}, this process's {own:F2}"
+                $"pile {count} uniform, {(reverse ? "reverse" : "forward")}, clamp {(options.ClampX ? "x" : string.Empty)}{(options.ClampY ? "y" : string.Empty)}, {options.Shape}: ran {from:HH:mm:ss.fff} to {to:HH:mm:ss.fff}; {r} frames measured; other processes' cores {others:F2}, this process's {own:F2}"
             )
         );
         return 0;
@@ -213,6 +259,9 @@ internal static class PileScene
 
         File.WriteAllLines(file, lines);
     }
+
+    // What a run draws: the axes that clamp, the markers' shape, the views (positions in Shapes), the diameters, and whether it only prints the plot area.
+    private readonly record struct Options(bool ClampX, bool ClampY, MarkerShape Shape, int[] Views, float[] Diameters, bool RectOnly);
 
     // The view moved by a millionth of its width on odd ticks, so that each frame draws.
     private static PanelView2D Moved(PanelView2D view, int tick)

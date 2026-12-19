@@ -47,8 +47,9 @@ using HyperPlot.Samples;
 //     row R3b4's "tick zoom" with one or two engines, then views held at low and risen clocks, one row a frame, of spike
 //     Issue #761 instead, over the density scene's uniform files, both axes clamped with "clamp" (Issue #712)
 //     (EstimateScene).
-//   <dir>/HyperPlot.E2E.exe pile <folder for the data files> <count> <frame file> <forward|reverse>: the piles that clamped
-//     axes put at a view's edges and corners, over diameters of 1 to 12 DIP, one row a frame, of Issue #712's spike instead
+//   <dir>/HyperPlot.E2E.exe pile <folder for the data files> <count> <frame file> <forward|reverse> [rect] [clamp=x|y|both]
+//     [shape=<marker>] [views=<names>] [diameters=<list>]: the piles that clamped axes put at a view's edges and corners,
+//     over diameters of 1 to 12 DIP, one row a frame, of Issue #712's spike and of its implementation's measurement instead
 //     (PileScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
