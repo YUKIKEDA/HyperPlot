@@ -11,6 +11,8 @@
     <InternalsVisibleTo Include="HyperPlot.Benchmarks" />
     <InternalsVisibleTo Include="HyperPlot.DataPath" />
     <InternalsVisibleTo Include="HyperPlot.E2E" />
+    <!-- SPIKE (row R3e2, Issue #514): the polar points prototype compares the GPU's map with PolarTransform. -->
+    <InternalsVisibleTo Include="HyperPlot.PolarPoints" />
     <!-- The D3D11 backend premultiplies and takes out the alpha with Core's integer forms (design §5.2). -->
     <InternalsVisibleTo Include="HyperPlot.Rendering.D3D11" />
     <!-- The image pipeline's tests write tile records and fill the residency cache by hand (row G9): DrawImage is internal. -->

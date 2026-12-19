@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SPIKE (row R3e2, Issue #514): how the vertex shader maps the angle of resident polar points, headless on D3D11. Not product code. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.17763.0</TargetFramework>
+    <RootNamespace>HyperPlot.PolarPoints</RootNamespace>
+    <!-- Figures are taken from the NativeAOT Release build (.cursor/rules/bench.mdc). -->
+    <PublishAot>true</PublishAot>
+    <!-- D3D11 is called through its COM vtables, as in the backend (.cursor/rules/interop.mdc). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- PolarTransform, the CPU path's map that the GPU's is compared with. -->
+    <ProjectReference Include="..\..\src\HyperPlot.Core\HyperPlot.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="TerraFX.Interop.Windows" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\TickTimer.cs" Link="TickTimer.cs" />
+    <Compile Include="..\HyperPlot.E2E\MachineLoad.cs" Link="MachineLoad.cs" />
+  </ItemGroup>
+</Project>
