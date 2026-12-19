@@ -4,20 +4,21 @@ namespace HyperPlot;
 /// The numbers of a column of categories as a numeric column (design §5.5.2 "行 R3e1 のカテゴリの x", Issue #800 Decision
 /// 2): each element's category number, NaN for a missing one (−1), so that the index path takes them as a numeric x and
 /// leaves the missing rows out, as it leaves out a NaN. Written by the workers a chunk a turn, once a column: the column's
-/// numbers never change. 8 bytes a row.
+/// numbers never change. A float holds each number exactly: the compile keeps such a column to 2^24 categories (Issue #800
+/// Decision 5). 4 bytes a row.
 /// </summary>
 internal sealed class CategoryNumbers
 {
-    private readonly double[] _values;
+    private readonly float[] _values;
 
     internal CategoryNumbers(long length)
     {
-        _values = new double[length];
+        _values = new float[length];
         Column = HyperPlot.Column.Wrap(_values);
     }
 
     /// <summary>Gets the numbers as a column, to be read once <see cref="Completion"/> has ended.</summary>
-    internal Column<double> Column { get; }
+    internal Column<float> Column { get; }
 
     /// <summary>Gets the task that ends when every chunk is in, or faults with the first chunk's exception.</summary>
     internal Task Completion => Source.Task;
@@ -25,7 +26,7 @@ internal sealed class CategoryNumbers
     internal TaskCompletionSource Source { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Gets the array the workers write.</summary>
-    internal double[] Values => _values;
+    internal float[] Values => _values;
 }
 
 /// <summary>The pool's work of <see cref="CategoryNumbers"/>: a chunk of numbers a turn.</summary>
@@ -64,7 +65,7 @@ internal sealed class CategoryNumbersWork : PoolWork
             var values = _result.Values.AsSpan((int)((long)chunk << Column.ChunkShift), codes.Length);
             for (var i = 0; i < codes.Length; i++)
             {
-                values[i] = codes[i] < 0 ? double.NaN : codes[i];
+                values[i] = codes[i] < 0 ? float.NaN : codes[i];
             }
         }
         catch (Exception exception)

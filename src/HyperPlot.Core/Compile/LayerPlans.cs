@@ -23,6 +23,12 @@ internal abstract class LayerPlan
     public const long MaxCategoryCells = 1L << 24;
 
     /// <summary>
+    /// The most categories of a point layer's x on the index path (design §5.5.2 "番号の列", Issue #800 Decision 5): the
+    /// numbers a float holds exactly, 2^24.
+    /// </summary>
+    public const int MaxIndexedCategories = 1 << 24;
+
+    /// <summary>
     /// The most rows the text layers of a plot draw together (design §5.5.3, row G8): 4,096 labels of 8 characters are about
     /// 1.6 MB of glyph records a frame, and they fit the shaping cache beside the guides' texts.
     /// </summary>
@@ -1526,12 +1532,31 @@ internal abstract class LayerPlan
         }
 
         // The index is built over the stored values of both columns, or over the numbers of a categorical x (row R3e1).
-        if (point.X.Column is not CategoricalColumn)
+        if (point.X.Column is CategoricalColumn categories)
+        {
+            CheckIndexedCategories(categories.CategoryCount, index);
+        }
+        else
         {
             CheckStored(data, point.X, index, "the x of a point layer of more than 131,072 rows");
         }
 
         CheckStored(data, point.Y, index, "the y of a point layer of more than 131,072 rows");
+    }
+
+    /// <summary>
+    /// Checks the categories of a point layer's x on the index path (design §5.5.2 "番号の列", Issue #800 Decision 5): their
+    /// numbers go into the index as floats, which hold every number up to 2^24 exactly.
+    /// </summary>
+    /// <exception cref="ArgumentException">More than 2^24 categories.</exception>
+    internal static void CheckIndexedCategories(int categories, int layer)
+    {
+        if (categories > MaxIndexedCategories)
+        {
+            throw new ArgumentException(
+                $"The x of layer {layer} has {categories} categories; a point layer of more than 131,072 rows over categories holds their numbers as floats, exact to {MaxIndexedCategories} (2^24) of them (design §5.5.2)."
+            );
+        }
     }
 
     /// <summary>Checks a point layer's size and shape columns (design §4.8 "検査（行 R3f）").</summary>

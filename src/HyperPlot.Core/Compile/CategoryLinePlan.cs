@@ -171,7 +171,8 @@ internal sealed class CategoryLinePlan : LayerPlan
     /// Answers from the points the last recording drew (design §6.3 "カテゴリの x の line・step", Issue #800 Decision 3): in
     /// <see cref="Interaction.HitMode.X"/> the point nearest the cursor's x, the one nearest its y among those as near in x;
     /// in <see cref="Interaction.HitMode.XY"/> the point nearest the cursor within the radius. At most four points a category
-    /// in view, or a pixel column when bands are under a pixel. The statistics of a range read no categorical line.
+    /// in view, or a pixel column when bands are under a pixel. The statistics of a range sum no categorical line, as they
+    /// sum no rule or text (Issue #800 Decision 6).
     /// </summary>
     internal override void Hit(ref HitScan scan)
     {

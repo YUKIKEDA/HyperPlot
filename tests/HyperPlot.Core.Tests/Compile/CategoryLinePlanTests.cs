@@ -708,6 +708,70 @@ public sealed class CategoryLinePlanTests
         }
     }
 
+    /// <summary>
+    /// The index path keeps a categorical x to 2^24 categories, the numbers a float holds exactly (design §5.5.2 "番号の列",
+    /// §10 R3e1 row, Issue #800 Decision 5).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - None: a column of 2^24 categories holds 2^24 names (about 1 GB with its dictionary), so the check the compile runs on
+    ///   a point layer of more than 131,072 rows over categories is called with the counts alone.
+    ///
+    /// Steps:
+    /// - Check 2^24 categories and 2^24 + 1.
+    ///
+    /// Expected:
+    /// - 2^24 passes; 2^24 + 1 throws ArgumentException naming the layer and the bound.
+    /// </remarks>
+    [Fact]
+    public void IndexPath_KeepsTheCategoriesToTwoToThe24()
+    {
+        LayerPlan.CheckIndexedCategories(1 << 24, 3);
+
+        var error = Assert.Throws<ArgumentException>(() => LayerPlan.CheckIndexedCategories((1 << 24) + 1, 3));
+
+        Assert.Contains("layer 3", error.Message, StringComparison.Ordinal);
+        Assert.Contains("16777216 (2^24)", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The statistics of an x range sum no categorical line or step, as they sum no rule or text (design §6.5 "統計", §10
+    /// R3e1 row, Issue #800 Decision 6).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A 100 × 100 target without guides; a line and a step over 3 categories; a line over a numeric x of the same rows.
+    ///
+    /// Steps:
+    /// - Render each plot and read the statistics of an x range that holds every row.
+    ///
+    /// Expected:
+    /// - None for the categorical plot; one series of 3 rows for the numeric one.
+    /// </remarks>
+    [Fact]
+    public void Statistics_LeaveCategoricalLinesOut()
+    {
+        using var pool = new PlotWorkerPool(1);
+        using var plan = TestPlans.Create(pool, Size, Size);
+        using var x = Column.Wrap(new double[] { 10, 20, 30 });
+        using var y = Column.Wrap(new double[] { 1, 2, 3 });
+        var t = DataTable.Create().Add("c", Column.Categorical(["a", "b", "c"])).Add("x", x).Add("y", y).Build();
+        var results = new Interaction.SeriesStatistics[4];
+        var (c, v) = (t.Cat("c").ToColumnRef(), t.Col<double>("y"));
+
+        _ = plan.Render(
+            Line(t, new LineLayerSpec { X = c, Y = v }) with
+            {
+                Layers = [new LineLayerSpec { X = c, Y = v }, new StepLayerSpec { X = c, Y = v }],
+            }
+        );
+        Assert.Equal(0, plan.Statistics(0, 0, new ScaleRange(0, -100, 100), results));
+
+        _ = plan.Render(Spec(t, new LineLayerSpec { X = t.Col<double>("x"), Y = v }));
+        Assert.Equal(1, plan.Statistics(0, 0, new ScaleRange(0, 0, 100), results));
+        Assert.Equal(3, results[0].Count);
+    }
+
     /// <summary>Returns a spec of the layer on the default band, y domain [−10, 10].</summary>
     private static PlotSpec Line(DataTable table, LayerSpec layer) =>
         Spec(table, layer) with
