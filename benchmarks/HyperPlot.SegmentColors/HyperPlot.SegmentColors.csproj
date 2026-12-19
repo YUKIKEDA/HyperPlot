@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SPIKE (row R3e4, Issue #516): how elements of different colors on one polyline composite. Not product code. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.17763.0</TargetFramework>
+    <RootNamespace>HyperPlot.SegmentColors</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- A spike: the analyzers of the product are not its gate. -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+    <AnalysisLevel>none</AnalysisLevel>
+    <NoWarn>$(NoWarn);SA0001;SA1101;SA1200;SA1309;SA1402;SA1403;SA1600;SA1601;SA1602;SA1633;SA1649;SA1503;SA1413;SA1512;SA1515;SA1516;SA1117;SA1116;SA1118;SA1008;SA1009;SA1000;SA1011;SA1025;SA1137;SA1501;SA1107;SA1513;SA1201;SA1202;SA1204;SA1124;SA1508;SA1005;SA1129;SA1131;SA1407;SA1408</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TerraFX.Interop.Windows" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="SegmentColors.hlsl" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\src\HyperPlot.Rendering.D3D11\Shaders\Line.hlsl" Link="Line.hlsl" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
