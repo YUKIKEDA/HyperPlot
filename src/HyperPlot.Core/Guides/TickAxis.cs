@@ -134,6 +134,13 @@ internal sealed partial class TickAxis
                 break;
             default:
                 ExtendedTicks.Choose(this, nice);
+                if (nice && _count == 0)
+                {
+                    // No candidate widens the domain to ticks a finite double apart: the axis takes no nice (design §4.8 "範囲の幅").
+                    FinalDomain = Domain;
+                    ExtendedTicks.Choose(this, nice: false);
+                }
+
                 break;
         }
     }

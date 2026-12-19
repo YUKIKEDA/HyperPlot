@@ -1700,9 +1700,20 @@ internal sealed class RangeSink
         Add(low, high, name);
     }
 
-    /// <summary>Adds a range of ends.</summary>
+    /// <summary>
+    /// Adds a range of ends; throws, adding nothing, when the union's width would not be a finite double (design §4.8 "範囲の幅"),
+    /// so that the layer that brings the far end fails and the others still learn.
+    /// </summary>
     public void Add(ScaleEnd low, ScaleEnd high, string name)
     {
+        var (min, max) = (Math.Min(Min, low.Value), Math.Max(Max, high.Value));
+        if (!ScaleRange.IsFiniteWidth(min, max))
+        {
+            throw new InvalidOperationException(
+                $"The column \"{name}\" holds values from {low.Value} to {high.Value}, so a learned domain from {min} to {max} would have a width that is not a finite double; give the scale a domain with WithDomain."
+            );
+        }
+
         Integer &= low.IsInteger && high.IsInteger;
         if (low.IsInteger && high.IsInteger)
         {
@@ -1710,7 +1721,7 @@ internal sealed class RangeSink
         }
 
         (MinName, MaxName) = (low.Value < Min ? name : MinName, high.Value > Max ? name : MaxName);
-        (Min, Max, Found) = (Math.Min(Min, low.Value), Math.Max(Max, high.Value), true);
+        (Min, Max, Found) = (min, max, true);
     }
 
     /// <summary>
@@ -2221,9 +2232,12 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
 
         // Until the buffer holds this domain's boundaries, it holds no height's: a transform that throws leaves none.
         _yBoundaryHeight = -1;
+
+        // The width over the pixels first, and the upper difference itself last, as the x boundaries (design §4.8 "描く").
+        var step = (domain.Upper - domain.Lower) / height;
         for (var k = 0; k <= height; k++)
         {
-            var s = domain.Lower + ((domain.Upper - domain.Lower) * k / height);
+            var s = k == height ? domain.Upper : domain.Lower + (step * k);
             _yBoundaries[k] = Y.Transform is null ? s : Inverse(Y.Transform, s + domain.Origin);
         }
 

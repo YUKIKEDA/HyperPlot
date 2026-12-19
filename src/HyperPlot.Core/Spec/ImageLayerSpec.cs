@@ -85,7 +85,10 @@ public sealed class ImageBuilder
     /// <param name="bottom">The y of the bottom edge.</param>
     /// <param name="top">The y of the top edge.</param>
     /// <returns>This builder.</returns>
-    /// <exception cref="ArgumentOutOfRangeException">A value is not finite, or the left equals the right or the bottom the top.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value is not finite, the right less the left or the top less the bottom is not a finite double, or the left equals
+    /// the right or the bottom the top.
+    /// </exception>
     public ImageBuilder Extent(double left, double right, double bottom, double top)
     {
         var extent = new RasterExtent(left, right, bottom, top);
@@ -127,19 +130,21 @@ public sealed class ImageBuilder
         return this;
     }
 
-    /// <summary>Returns whether an extent's values are finite and its edges apart.</summary>
+    /// <summary>Returns whether an extent's values are finite, its edges apart, and its width and height finite (design §4.8).</summary>
     internal static bool IsExtent(in RasterExtent extent) =>
         double.IsFinite(extent.Left)
         && double.IsFinite(extent.Right)
         && double.IsFinite(extent.Bottom)
         && double.IsFinite(extent.Top)
+        && ScaleRange.IsFiniteWidth(extent.Left, extent.Right)
+        && ScaleRange.IsFiniteWidth(extent.Bottom, extent.Top)
         && extent.Left != extent.Right
         && extent.Bottom != extent.Top;
 
     /// <summary>Returns whether an opacity is from 0 to 1.</summary>
     internal static bool IsOpacity(double opacity) => opacity is >= 0 and <= 1;
 
-    /// <summary>Throws unless an extent's values are finite and its edges apart.</summary>
+    /// <summary>Throws unless an extent's values are finite, its edges apart, and its width and height finite.</summary>
     internal static void CheckExtent(in RasterExtent extent, string name)
     {
         if (!IsExtent(extent))
@@ -147,7 +152,7 @@ public sealed class ImageBuilder
             throw new ArgumentOutOfRangeException(
                 name,
                 extent,
-                "An extent's values are finite, and its left and right, and its bottom and top, apart."
+                "An extent's values are finite, and its left and right, and its bottom and top, apart by a finite double."
             );
         }
     }

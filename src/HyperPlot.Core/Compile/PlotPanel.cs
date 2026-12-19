@@ -114,9 +114,13 @@ internal sealed class PlotPanel
         var boundaries = data.AsSpan(0, width + 1);
         var scaleBoundaries = scale.AsSpan(0, width + 1);
         var target = transform is null ? boundaries : scaleBoundaries;
+
+        // The width over the pixels first: the width times k overflows from k = 2 at a width of 1.6e308. The last boundary is
+        // the upper difference itself, as (width / W) * W can round an ulp past a width near MaxValue (design §4.8, Issue #403).
+        var step = (domain.Upper - domain.Lower) / width;
         for (var k = 0; k <= width; k++)
         {
-            target[k] = domain.Lower + ((domain.Upper - domain.Lower) * k / width);
+            target[k] = k == width ? domain.Upper : domain.Lower + (step * k);
             if (k > 0 && !(target[k - 1] < target[k]))
             {
                 throw new ArgumentException(

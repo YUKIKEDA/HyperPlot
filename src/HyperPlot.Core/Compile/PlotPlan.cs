@@ -517,6 +517,12 @@ internal sealed partial class PlotPlan : IDisposable
             }
         }
 
+        // A y range past double keeps the previous y (design §6.2 "Y の自動範囲", §4.8 "範囲の幅").
+        if (!ScaleRange.IsFiniteWidth(min, max))
+        {
+            return false;
+        }
+
         y = ScaleRange.FromDouble(min, max);
         return true;
     }
@@ -2256,6 +2262,14 @@ internal sealed partial class PlotPlan : IDisposable
         transform.Forward(ends, mapped);
         CheckMapped(min, mapped[0], minName);
         CheckMapped(max, mapped[1], maxName);
+        if (!ScaleRange.IsFiniteWidth(mapped[0], mapped[1]))
+        {
+            // A given domain cannot come here: WithDomain and the compile's check refuse it first (design §4.8 "範囲の幅").
+            throw new InvalidOperationException(
+                $"The columns \"{minName}\" and \"{maxName}\" hold {min} and {max}, which the scale maps to {mapped[0]} and {mapped[1]}, so a learned domain would have a width that is not a finite double; give the scale a domain with WithDomain."
+            );
+        }
+
         return ScaleRange.FromDouble(mapped[0], mapped[1]);
     }
 

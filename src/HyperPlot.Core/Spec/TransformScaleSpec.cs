@@ -27,7 +27,10 @@ public sealed record TransformScaleSpec : ContinuousScaleSpec
     /// <param name="min">The value at the start of the axis: finite, with a finite mapped value.</param>
     /// <param name="max">The value at the end of the axis: finite and above <paramref name="min"/>, with a finite mapped value.</param>
     /// <returns>The copy.</returns>
-    /// <exception cref="ArgumentException">A value or its mapped value is not finite, or <paramref name="min"/> is not below <paramref name="max"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// A value or its mapped value is not finite, <paramref name="min"/> is not below <paramref name="max"/>, or the mapped
+    /// values are not a finite double apart.
+    /// </exception>
     public TransformScaleSpec WithDomain(double min, double max)
     {
         CheckMapped(Transform, min, max);

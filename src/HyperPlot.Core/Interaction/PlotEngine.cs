@@ -538,7 +538,7 @@ public sealed partial class PlotEngine : IDisposable
     /// <exception cref="ArgumentOutOfRangeException">The selection's panel is not drawn.</exception>
     /// <exception cref="ArgumentException">
     /// The selection is not a <see cref="Selection2D"/>, its panel is polar, or its content does not fit its kind: a range
-    /// not finite or reversed, a lasso of fewer than 3 or more than 1,024 vertices or of shares not finite, points none.
+    /// not finite, reversed, or not a finite double wide, a lasso of fewer than 3 or more than 1,024 vertices or of shares not finite, points none.
     /// </exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame, or the call comes from another thread.</exception>
     public void Select(Selection selection)
@@ -555,7 +555,8 @@ public sealed partial class PlotEngine : IDisposable
             throw new ArgumentException("A polar panel takes no selection: its pixels do not run along its axes (design §6.4).", nameof(selection));
         }
 
-        static bool Range(in ViewRange r) => double.IsFinite(r.Lower) && double.IsFinite(r.Upper) && r.Lower <= r.Upper;
+        static bool Range(in ViewRange r) =>
+            double.IsFinite(r.Lower) && double.IsFinite(r.Upper) && r.Lower <= r.Upper && ScaleRange.IsFiniteWidth(r.Lower, r.Upper);
         var good = flat.Kind switch
         {
             SelectionKind.Rectangle => Range(flat.X) && Range(flat.Y),
@@ -2862,7 +2863,7 @@ public sealed partial class PlotEngine : IDisposable
 
     /// <summary>
     /// The limits every view keeps, which no application removes (design §6.2): a range wide enough that the panel's
-    /// boundaries increase strictly (§4.8), with both ends finite.
+    /// boundaries increase strictly (§4.8), with both ends finite and a finite width (§4.8 "範囲の幅").
     /// </summary>
     private static class ZoomLimits
     {
@@ -2875,6 +2876,7 @@ public sealed partial class PlotEngine : IDisposable
             || (
                 double.IsFinite(range.Lower)
                 && double.IsFinite(range.Upper)
+                && range.HasFiniteWidth
                 && range.Upper - range.Lower > Least * Math.Max(pixels, 1) * Math.Max(1, Math.Abs(range.Upper))
             );
     }
