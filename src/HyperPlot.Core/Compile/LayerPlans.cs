@@ -1829,7 +1829,8 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     /// <summary>
     /// Gets or sets the machine's scale of the predicted GPU time (design §5.5.2 "ほかの機械"): 1 for the reference machine,
     /// finite and above 0. An <see cref="PointDraw.Auto"/> layer compares its predicted times, and a panel its sums, times
-    /// this scale.
+    /// this scale. The plan sets it each Render to the user's <see cref="FrameTick.GpuTimeScale"/> times the clock's ratio
+    /// (<see cref="FrameTick.UserRatio"/>, design §5.5.2 "クロックを追う比").
     /// </summary>
     public double GpuTimeScale { get; set; } = 1;
 

@@ -2956,7 +2956,16 @@ internal sealed partial class PlotPlan : IDisposable
 
         images.BeginFrame(_sharing!);
         GpuTimeScale = images.Tick.GpuTimeScale;
+        TakeRatio(images.Tick.UserRatio);
     }
+
+    /// <summary>
+    /// Takes the clock's ratio for this Render's choice (design §5.5.2 "クロックを追う比", §8.4 "クロックを追う比"): the layers
+    /// compare their times times the user's scale and the ratio. A new ratio records nothing again by itself (Issue #759
+    /// decision 11): only a new user's scale does (<see cref="GpuTimeScale"/>), and a drawing it changes.
+    /// </summary>
+    /// <param name="ratio">The ratio: the tick's for a user that passed a mark, 1 for any other.</param>
+    internal void TakeRatio(double ratio) => _context.GpuTimeScale = GpuTimeScale * ratio;
 
     /// <summary>
     /// The kept list of a plot alone (design §5.5.2 "キャッシュを分け合う計画", Issue #636): when every item it draws is still
