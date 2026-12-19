@@ -29,6 +29,8 @@ public sealed class RenderList
     private MarkerCall[] _markerCalls = new MarkerCall[4];
     private ResidentMarkerRun[] _residentRuns = new ResidentMarkerRun[4];
     private ResidentCellRecord[] _residentCells = new ResidentCellRecord[64];
+    private ElementLineRecord[] _elementLines = new ElementLineRecord[16];
+    private ElementLineCall[] _elementLineCalls = new ElementLineCall[4];
     private HighlightRegion[] _highlights = new HighlightRegion[2];
     private uint[] _highlightMasks = [];
     private int _highlightCount;
@@ -46,6 +48,8 @@ public sealed class RenderList
     private int _markerCallCount;
     private int _residentRunCount;
     private int _residentCellCount;
+    private int _elementLineCount;
+    private int _elementLineCallCount;
     private int _commandCount;
     private ClipRect _clip = ClipRect.All;
 
@@ -97,6 +101,12 @@ public sealed class RenderList
     /// <summary>Gets the cells' records of the frame's resident markers: each run names where its cells begin.</summary>
     internal ReadOnlySpan<ResidentCellRecord> ResidentCells => _residentCells.AsSpan(0, _residentCellCount);
 
+    /// <summary>Gets the elements of every recorded call of element lines, as the GPU reads them; each call names its range (row R3e4).</summary>
+    internal ReadOnlySpan<ElementLineRecord> ElementLines => _elementLines.AsSpan(0, _elementLineCount);
+
+    /// <summary>Gets the recorded calls of element lines, in order: each is one layer's elements, drawn in one call (row R3e4).</summary>
+    internal ReadOnlySpan<ElementLineCall> ElementLineCalls => _elementLineCalls.AsSpan(0, _elementLineCallCount);
+
     /// <summary>Gets every recorded command in order: each names a polyline, a text, a rectangle, a column trapezoid, a sector call, an image tile, or a call of markers.</summary>
     internal ReadOnlySpan<RenderCommand> Commands => _commands.AsSpan(0, _commandCount);
 
@@ -123,6 +133,8 @@ public sealed class RenderList
         _markerCallCount = 0;
         _residentRunCount = 0;
         _residentCellCount = 0;
+        _elementLineCount = 0;
+        _elementLineCallCount = 0;
         _highlightCount = 0;
         _highlightMaskCount = 0;
         _commandCount = 0;
@@ -1026,6 +1038,72 @@ public sealed class RenderList
         _markerCalls[_markerCallCount++] = new MarkerCall(first, _markerCount - first, _clip);
     }
 
+    /// <summary>
+    /// Returns room for the elements of one call of element lines after those recorded (design §5.3 "線分ごとの色", row
+    /// R3e4): the caller writes the first elements of it in place, then records them with <see cref="DrawElementLines"/>.
+    /// </summary>
+    /// <param name="count">The most elements the caller writes.</param>
+    /// <returns>The room, <paramref name="count"/> long.</returns>
+    internal Span<ElementLineRecord> ElementLineSpace(int count)
+    {
+        if (_elementLineCount + count > _elementLines.Length)
+        {
+            Array.Resize(ref _elementLines, Math.Max(_elementLineCount + count, _elementLines.Length * 2));
+        }
+
+        return _elementLines.AsSpan(_elementLineCount, count);
+    }
+
+    /// <summary>
+    /// Records the first elements written into the room of <see cref="ElementLineSpace"/> as one call (design §5.3 "線分ごとの色",
+    /// row R3e4): each element in its own color, in order, under the current clip. An element is the line from
+    /// <see cref="ElementLineRecord.A"/> to <see cref="ElementLineRecord.B"/>, with an error bar's caps across both ends when
+    /// <paramref name="parts"/> is 3. The style's color is not used. Its width 0, or no element, records nothing.
+    /// </summary>
+    /// <param name="count">The number of elements written.</param>
+    /// <param name="parts">1 for lines alone, 3 for error bars with caps.</param>
+    /// <param name="style">The stroke: its width, cap, and dashes. A line has no join.</param>
+    /// <param name="capsAlongY">Whether the caps run along the target's y (a flipped panel) rather than its x.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The style is out of range, or <paramref name="parts"/> is neither 1 nor 3.</exception>
+    internal void DrawElementLines(int count, int parts, in LineStyle style, bool capsAlongY)
+    {
+        ValidateStyle(style);
+        if (parts is not (1 or 3))
+        {
+            throw new ArgumentOutOfRangeException(nameof(parts), parts, "An element has 1 part, or 3 for an error bar with caps.");
+        }
+
+        if (style.Width == 0 || count == 0)
+        {
+            return;
+        }
+
+        if (_elementLineCallCount == _elementLineCalls.Length)
+        {
+            Array.Resize(ref _elementLineCalls, _elementLineCalls.Length * 2);
+        }
+
+        AddCommand(new RenderCommand(RenderCommandKind.ElementLines, _elementLineCallCount));
+        _elementLineCalls[_elementLineCallCount++] = new ElementLineCall(style, _elementLineCount, count, parts, capsAlongY, _clip);
+        _elementLineCount += count;
+    }
+
+    /// <summary>
+    /// Returns a color premultiplied into RGBA8 with R in the low byte (row R3e4): an element line's record, as
+    /// ElementLines.hlsl reads it.
+    /// </summary>
+    internal static uint PackPremultiplied(Color color) =>
+        Premultiplied.Multiply(color.R, color.A)
+        | ((uint)Premultiplied.Multiply(color.G, color.A) << 8)
+        | ((uint)Premultiplied.Multiply(color.B, color.A) << 16)
+        | ((uint)color.A << 24);
+
+    /// <summary>
+    /// Returns whether the elements of a stroke are drawn with R4's 32 samples rather than R2's distance (design §5.3 "線分ごとの色",
+    /// Issue #799 Decisions 5 and 7): a cap that is not round, or more than one dash and gap. A line of elements has no join.
+    /// </summary>
+    internal static bool SamplesElements(in LineStyle style) => style.Cap != LineCap.Round || style.Dash is { Count: > 2 };
+
     private void AddCommand(RenderCommand command)
     {
         if (_commandCount == _commands.Length)
@@ -1342,6 +1420,9 @@ internal enum RenderCommandKind : byte
 
     /// <summary>One run of resident markers: the index is into <see cref="RenderList.ResidentRuns"/> (row R3a).</summary>
     ResidentMarkers,
+
+    /// <summary>One call of element lines: the index is into <see cref="RenderList.ElementLineCalls"/> (row R3e4).</summary>
+    ElementLines,
 }
 
 /// <summary>
@@ -1669,3 +1750,14 @@ internal readonly record struct PieceRecord(Vector2 Point, Vector2 In, Vector2 O
 /// (design §5.1). 20 bytes, laid out as the HLSL structure of the line shaders.
 /// </summary>
 internal readonly record struct SegmentRecord(Vector2 Start, Vector2 End, float Along);
+
+/// <summary>
+/// One element of a line layer of its own colors, as the GPU reads it (design §5.3 "線分ごとの色", row R3e4): the ends of
+/// its line (an error bar's YMin end and YMax end), its caps' half length (an error bar's, 0 otherwise), and its color
+/// premultiplied into RGBA8 with R in the low byte. 24 bytes, laid out as the HLSL structure of ElementLines.hlsl.
+/// </summary>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+internal readonly record struct ElementLineRecord(Vector2 A, Vector2 B, float Cap, uint Color);
+
+/// <summary>One recorded call of element lines: its stroke, its run of elements, their parts, the caps' direction, and its clip (row R3e4).</summary>
+internal readonly record struct ElementLineCall(LineStyle Style, int Start, int Count, int Parts, bool CapsAlongY, ClipRect Clip);

@@ -726,9 +726,10 @@ internal abstract class LayerPlan
     }
 
     /// <summary>
-    /// Throws unless a layer's color channels are ones row G7c draws (design §4.1): a column of the table as long as the
-    /// layer's elements; categories on any geom but a user's, at most 256 of them; numbers on bars and rects only; and no
-    /// constant color beside the channel that colors the same thing.
+    /// Throws unless a layer's color channels are ones rows G7c and R3e4 draw (design §4.1): a column of the table as long as
+    /// the layer's elements; categories on any geom but a user's, at most 256 of them; numbers on bars, rects, points, and
+    /// the rules, segments, and error bars over a numeric x; and no constant color beside the channel that colors the same
+    /// thing.
     /// </summary>
     private static void ValidateColor(DataTable data, LayerSpec layer, int index, Span<ColumnRef> buffer)
     {
@@ -793,10 +794,13 @@ internal abstract class LayerPlan
                     $"Layer {index} has {column.Length} rows of bars over categories colored one by one by a number; at most {MaxElements} are drawn so (design §4.1). Row R3e3 draws more as a density."
                 );
             }
-            else if (layer is not (BarLayerSpec or RectLayerSpec or PointLayerSpec))
+            else if (
+                layer is not (BarLayerSpec or RectLayerSpec or PointLayerSpec or RuleLayerSpec or SegmentLayerSpec or ErrorBarLayerSpec)
+                || (layer is RuleLayerSpec or ErrorBarLayerSpec && CategoricalX(layer) is not null)
+            )
             {
                 throw new ArgumentException(
-                    $"The {name} column \"{data.GetName(reference.Index)}\" of layer {index} is a {column.KindName}; a {layer.GetType().Name} is colored by categories only (design §4.1). Numbers color the elements of bars, rects, and points."
+                    $"The {name} column \"{data.GetName(reference.Index)}\" of layer {index} is a {column.KindName}; a {layer.GetType().Name} is colored by categories only (design §4.1). Numbers color the elements of bars, rects, points, and the rules, segments, and error bars over a numeric x."
                 );
             }
         }
@@ -1959,6 +1963,35 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
         }
 
         list.DrawPolyline(points, guides.Scaled(style));
+    }
+
+    /// <summary>
+    /// Returns room for the elements of one layer of its own colors (design §5.3 "線分ごとの色", row R3e4), for the caller to
+    /// write along × across in place and record with <see cref="DrawElementLines"/>.
+    /// </summary>
+    public Span<ElementLineRecord> ElementLineSpace(int count) => list.ElementLineSpace(count);
+
+    /// <summary>
+    /// Records the elements written into the room of <see cref="ElementLineSpace"/> as one call, swapped in place when
+    /// flipped, with the style's DIPs scaled: an error bar's caps run along the target's x, or its y when flipped (Issue #799
+    /// Decision 6).
+    /// </summary>
+    public void DrawElementLines(Span<ElementLineRecord> written, int parts, in LineStyle style)
+    {
+        if (Flipped)
+        {
+            foreach (ref var element in written)
+            {
+                element = new ElementLineRecord(
+                    new Vector2(element.A.Y, element.A.X),
+                    new Vector2(element.B.Y, element.B.X),
+                    element.Cap,
+                    element.Color
+                );
+            }
+        }
+
+        list.DrawElementLines(written.Length, parts, guides.Scaled(style), capsAlongY: Flipped);
     }
 
     /// <summary>

@@ -23,6 +23,10 @@ if (fxc is null)
 [
     ("Columns.hlsl", "ColumnsPS", "ps_5_0"),
     ("Columns.hlsl", "ColumnsVS", "vs_5_0"),
+    ("ElementLines.hlsl", "ElementDashMaskPS", "ps_5_0"),
+    ("ElementLines.hlsl", "ElementMaskPS", "ps_5_0"),
+    ("ElementLines.hlsl", "ElementPS", "ps_5_0"),
+    ("ElementLines.hlsl", "ElementVS", "vs_5_0"),
     ("Glyph.hlsl", "GlyphPS", "ps_5_0"),
     ("Glyph.hlsl", "GlyphVS", "vs_5_0"),
     ("Image.hlsl", "ImagePS", "ps_5_0"),

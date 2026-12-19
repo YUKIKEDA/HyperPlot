@@ -179,6 +179,11 @@ public sealed class TextEngine
                 // A run reads its own page and has its own look: one step each (row R3a).
                 AddStep(new DrawStep(DrawStepKind.ResidentMarkers, command.Index, 1, 0, list.ResidentRuns[command.Index].Clip));
             }
+            else if (command.Kind == RenderCommandKind.ElementLines)
+            {
+                // A call is one layer's elements, drawn in one call in their order (row R3e4).
+                AddStep(new DrawStep(DrawStepKind.ElementLines, command.Index, 1, 0, list.ElementLineCalls[command.Index].Clip));
+            }
             else if (command.Kind == RenderCommandKind.Image)
             {
                 // Tiles of one page under one clip are one step (design §5.3, row G9).
@@ -527,6 +532,9 @@ internal enum DrawStepKind : byte
 
     /// <summary>One run of resident markers: the index is into <see cref="RenderList.ResidentRuns"/> (row R3a).</summary>
     ResidentMarkers,
+
+    /// <summary>One call of element lines: the index is into <see cref="RenderList.ElementLineCalls"/> (row R3e4).</summary>
+    ElementLines,
 }
 
 /// <summary>One step of a backend's <c>Draw</c>, in the order of the list's commands.</summary>
