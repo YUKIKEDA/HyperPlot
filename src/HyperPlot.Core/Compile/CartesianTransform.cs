@@ -40,11 +40,29 @@ internal readonly struct CartesianTransform
     public void Map(in GeomFrame.Axis axis, bool ofX, ReadOnlySpan<double> values, Span<double> pixels, double shift)
     {
         var factors = ofX ? _x : _y;
-        var (lower, upper, clamp) = (axis.Domain.Lower, axis.Domain.Upper, axis.Clamp);
+        var (lower, upper) = (axis.Domain.Lower, axis.Domain.Upper);
+        if (axis.Clamp)
+        {
+            // A clamped difference lies in the domain, so its distance from the lower end does not overflow.
+            for (var i = 0; i < values.Length; i++)
+            {
+                var d = values[i] - shift;
+                pixels[i] = !double.IsFinite(d) ? double.NaN : factors.Place(Math.Clamp(d, lower, upper) - factors.Lower);
+            }
+
+            return;
+        }
+
+        // One test a value, as before the overflow case: a finite distance from the lower end means a finite d. The rest are
+        // the values not finite (NaN) and those past the domain by more than double.MaxValue (design §4.8 "範囲の幅").
         for (var i = 0; i < values.Length; i++)
         {
             var d = values[i] - shift;
-            pixels[i] = !double.IsFinite(d) ? double.NaN : factors.Map(clamp ? Math.Clamp(d, lower, upper) : d);
+            var apart = d - factors.Lower;
+            pixels[i] =
+                double.IsFinite(apart) ? factors.Place(apart)
+                : !double.IsFinite(d) ? double.NaN
+                : factors.Map(d);
         }
     }
 
@@ -54,12 +72,15 @@ internal readonly struct CartesianTransform
         public static Factors Of(in GeomFrame.Axis axis, bool descending) =>
             new(axis.Domain.Lower, axis.Domain.Upper - axis.Domain.Lower, axis.Size, axis.Offset, descending);
 
+        // A point past the domain by more than double.MaxValue takes its share in halves (design §4.8 "範囲の幅").
+        public double Map(double d) => Pixel(ScaleRange.ShareOf(d, Lower, Width) * Size);
+
+        /// <summary>Returns the pixel of a distance from the lower end that is finite: the same double as <see cref="Map"/>.</summary>
         // Inlined into the span loop: a call an element was a fifth of a segment layer's frame (docs/benchmarks/g4-geoms.md).
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public double Map(double d)
-        {
-            var t = (d - Lower) / Width * Size;
-            return Offset + (Descending ? Size - t : t);
-        }
+        public double Place(double apart) => Pixel(apart / Width * Size);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private double Pixel(double t) => Offset + (Descending ? Size - t : t);
     }
 }

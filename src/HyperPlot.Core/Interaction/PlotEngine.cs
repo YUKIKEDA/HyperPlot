@@ -1228,7 +1228,7 @@ public sealed partial class PlotEngine : IDisposable
 
     /// <summary>Returns a point's share of a range: 0 at its low end, 1 at its high end.</summary>
     private static double Fraction(in ScaleRange point, in ScaleRange range) =>
-        (ScaleSpace.Difference(point.Origin, range.Origin) + point.Lower - range.Lower) / (range.Upper - range.Lower);
+        range.Share(ScaleSpace.Difference(point.Origin, range.Origin) + point.Lower);
 
     /// <summary>
     /// Returns a secondary range moved as its primary moved, by the same shares of each (row I1b): the primary's new ends as

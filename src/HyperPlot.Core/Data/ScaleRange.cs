@@ -36,6 +36,28 @@ internal readonly record struct ScaleRange(long Origin, double Lower, double Upp
     }
 
     /// <summary>
+    /// Returns a difference's share of the range, (d − Lower) / (Upper − Lower): 0 at the low end, 1 at the high end, finite
+    /// whenever it is a double (design §4.8 "範囲の幅"). A point outside the range by more than double.MaxValue overflows
+    /// d − Lower; then both are halved, the half difference divided by the width, and the share doubled. Doubling the half
+    /// difference before the division would overflow again. Without overflow the share is the same double as the plain form.
+    /// </summary>
+    /// <param name="difference">The difference from the origin.</param>
+    /// <returns>The share.</returns>
+    public double Share(double difference) => ShareOf(difference, Lower, Upper - Lower);
+
+    /// <summary>Returns (d − lower) / width, or with halves when d − lower overflows, as <see cref="Share"/> does.</summary>
+    /// <param name="difference">The difference from the origin.</param>
+    /// <param name="lower">The range's lower difference.</param>
+    /// <param name="width">The range's width, a finite double.</param>
+    /// <returns>The share.</returns>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static double ShareOf(double difference, double lower, double width)
+    {
+        var apart = difference - lower;
+        return double.IsFinite(apart) ? apart / width : ((difference / 2) - (lower / 2)) / width * 2;
+    }
+
+    /// <summary>
     /// Returns whether the width from one end to another is a finite double (design §4.8 "範囲の幅"): the one check of a range's
     /// width, which every entry of a domain or a view range calls. Ends that are finite can still be too far apart, as
     /// <see cref="double.MinValue"/> and <see cref="double.MaxValue"/> are.

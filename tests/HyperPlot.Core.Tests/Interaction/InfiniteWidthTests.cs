@@ -711,6 +711,133 @@ public sealed class InfiniteWidthTests
         Assert.True(double.IsFinite(after.Offset) && after.Origin + after.Offset > before.Y.Origin + before.Y.Offset, $"{after}");
     }
 
+    /// <summary>
+    /// A share of a range is the plain (d − lower) / width, bit for bit, whenever d − lower does not overflow, in the range's
+    /// share and in the cartesian map (design §4.8 "範囲の幅").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 100,000 random ranges and differences: lower differences and widths over 1e-300 to 1e300 and up to 1e307, the
+    ///   differences inside, near, and far outside each range but never more than double.MaxValue from its lower end.
+    ///
+    /// Steps:
+    /// - Take each share with ScaleRange.Share, and each pixel with the cartesian map of a 600-pixel axis: one value, a span,
+    ///   and a span on an axis that clamps.
+    ///
+    /// Expected:
+    /// - Each share has the bits of (d − lower) / width; each pixel has the bits of (d − lower) / width · 600, and with clamp
+    ///   of (clamp(d) − lower) / width · 600.
+    /// </remarks>
+    [Fact]
+    public void Share_WithoutOverflow_IsThePlainFormBitForBit()
+    {
+        var random = new Random(403);
+        var pixel = new double[1];
+        double Wide() => Math.Pow(10, (random.NextDouble() * 600) - 300) * (random.Next(2) == 0 ? 1 : -1);
+        for (var i = 0; i < 100_000; i++)
+        {
+            var lower = i % 3 == 0 ? random.NextDouble() : Wide();
+            var width = Math.Abs(i % 5 == 0 ? random.NextDouble() * 1e307 : Wide());
+            var d = lower + (width * ((random.NextDouble() * 6) - 3)) + (i % 7 == 0 ? Wide() : 0);
+            if (!double.IsFinite(d - lower) || !double.IsFinite(lower + width))
+            {
+                continue;
+            }
+
+            var range = new ScaleRange(0, lower, lower + width);
+            var plain = (d - lower) / (range.Upper - range.Lower);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(plain), BitConverter.DoubleToInt64Bits(range.Share(d)));
+            var axis = new GeomFrame.Axis(null, range, false, false, 0, 600);
+            var map = CartesianTransform.Create(axis, axis);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(0 + (plain * 600)), BitConverter.DoubleToInt64Bits(map.MapX(d)));
+            map.Map(axis, ofX: true, [d], pixel, 0);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(0 + (plain * 600)), BitConverter.DoubleToInt64Bits(pixel[0]));
+            var clamped = axis with { Clamp = true };
+            CartesianTransform.Create(clamped, clamped).Map(clamped, ofX: true, [d], pixel, 0);
+            var inside = (Math.Clamp(d, range.Lower, range.Upper) - lower) / (range.Upper - range.Lower);
+            Assert.Equal(BitConverter.DoubleToInt64Bits(0 + (inside * 600)), BitConverter.DoubleToInt64Bits(pixel[0]));
+        }
+    }
+
+    /// <summary>
+    /// A point outside the domain by more than double.MaxValue maps to a finite pixel outside the panel, so that a line to
+    /// it is drawn and clipped by the panel as to any point outside the domain, and the hit test treats it as any point out of
+    /// view: a point layer does not answer it in X, and a line answers the row nearest the cursor's x, at a finite distance
+    /// (design §4.8 "範囲の幅", §6.3 "HitMode").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A line and a point layer, each alone, of x 10 to 90 and y of [1.2e308, −MaxValue, 1.5e308, −MaxValue, 1.6e308]
+    ///   over the y domain [1e308, 1.7e308] (its origin long.MaxValue, so that −MaxValue less the lower difference is −∞);
+    ///   x over [0, 100]; 640 × 360 without guides.
+    ///
+    /// Steps:
+    /// - Render; read the segments, the markers, the pixel of each row, and the hit test in X at the x of each row.
+    ///
+    /// Expected:
+    /// - Each row's pixel is finite: the rows of −MaxValue at y = 360 − t · 360 with t = (−MaxValue / 2 − 1e308 / 2) /
+    ///   7e307 · 2, about −4.0, within 1e-6 pixel. The line has 4 segments from row to row, clipped by the panel; the point
+    ///   layer has 5 markers. In X, the point layer gives no hit of the rows of −MaxValue; the line gives each row at its x,
+    ///   with a finite distance.
+    /// </remarks>
+    [Fact]
+    public void PointPastTheDomainByMoreThanMaxValue_MapsToAFinitePixel()
+    {
+        double[] ys = [1.2e308, -Max, 1.5e308, -Max, 1.6e308];
+        using var x = Column.Wrap(Plain);
+        using var y = Column.Wrap(ys);
+        var table = DataTable.Create().Add("x", x).Add("y", y).Build();
+        var expected = 360 - (((-Max / 2) - (1e308 / 2)) / 7e307 * 2 * 360);
+        Assert.InRange(expected, 360 + (3.99 * 360), 360 + (4.01 * 360));
+        foreach (var line in new[] { true, false })
+        {
+            var builder = Plot.Create(table);
+            builder = line
+                ? builder.Line(table.Col<double>("x"), table.Col<double>("y"))
+                : builder.Point(table.Col<double>("x"), table.Col<double>("y"));
+            var spec = builder
+                .ScaleX(Scale.Linear().WithDomain(0, 100))
+                .ScaleY(Scale.Linear().WithDomain(1e308, 1.7e308))
+                .Theme(TestPlans.Bare)
+                .Build();
+            using var engine = Drawn(spec);
+            var list = engine.Plan!.List;
+            Assert.Equal(new ScaleRange(long.MaxValue, 1e308 - (double)long.MaxValue, 1.7e308 - (double)long.MaxValue), engine.Plan.Guides.Y.Domain);
+            var hits = new SeriesHit[4];
+            for (var row = 0; row < ys.Length; row++)
+            {
+                var pixel = engine.ViewToPixel(Panel, ViewRange.FromValues(Plain[row], Plain[row]), ViewRange.FromValues(ys[row], ys[row]));
+                Assert.True(float.IsFinite(pixel.Y), $"row {row}: {pixel}");
+                if (ys[row] == -Max)
+                {
+                    Assert.Equal(expected, pixel.Y, 1e-6 * expected);
+                }
+
+                var n = engine.HitTest(new Vector2(pixel.X, 359), 8, HitMode.X, hits);
+                if (line)
+                {
+                    var hit = Assert.Single(hits.AsSpan(0, n).ToArray());
+                    Assert.True(hit.Row == row && float.IsFinite(hit.Distance), $"row {row}: {hit}");
+                }
+                else
+                {
+                    Assert.DoesNotContain(hits.AsSpan(0, n).ToArray(), h => ys[(int)h.Row] == -Max);
+                }
+            }
+
+            if (line)
+            {
+                var polyline = Assert.Single(list.Polylines.ToArray());
+                Assert.Equal((4, new ClipRect(0, 0, 640, 360)), (polyline.SegmentCount, polyline.Clip));
+                Assert.All(list.Segments.ToArray(), s => Assert.True(float.IsFinite(s.Start.Y) && float.IsFinite(s.End.Y), $"{s}"));
+            }
+            else
+            {
+                Assert.Equal(5, list.Markers.Length);
+            }
+        }
+    }
+
     /// <summary>The scene of points over a y domain [−MaxValue, −0.6 · MaxValue], 0.4 · MaxValue wide, and x of [0, 100].</summary>
     private static PlotSpec NearMax(Table t) =>
         Plot.Create(t.Data)

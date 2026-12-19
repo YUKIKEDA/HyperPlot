@@ -685,7 +685,7 @@ internal ref struct HitScan
             d = one[0] - axis.Domain.Origin;
         }
 
-        var t = (d - axis.Domain.Lower) / (axis.Domain.Upper - axis.Domain.Lower);
+        var t = axis.Domain.Share(d);
         return axis.Offset + ((axis.Descending ? 1 - t : t) * axis.Size);
     }
 
