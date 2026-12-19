@@ -388,7 +388,10 @@ public sealed class ResidencyCache
         Points.Sent();
     }
 
-    /// <summary>Forgets every slot and table after the device was lost: they are sent again from Core (invariant 10).</summary>
+    /// <summary>
+    /// Forgets every slot and table after the device was lost: they are sent again from Core (invariant 10). The tick
+    /// forgets the frames whose GPU times will not come (<see cref="FrameTick.Forget"/>); the clock's ratio stays.
+    /// </summary>
     internal void Reset()
     {
         foreach (var pool in _pools)
@@ -401,6 +404,7 @@ public sealed class ResidencyCache
         Resets++;
         Points.Reset();
         Sent();
+        Tick.Forget();
     }
 
     /// <summary>
@@ -752,6 +756,21 @@ public sealed class ResidencyCache
 
         /// <summary>Gets or sets the same sum with four times each layer's largest bin (U₄), which the way back reads. Written as <see cref="Auto"/> is.</summary>
         public double TimeAtFour { get; set; }
+
+        /// <summary>
+        /// Gets or sets the round of posts of the outermost frame the plan last posted its estimate in (design §5.5.2 "比を取る
+        /// フレーム", <see cref="FrameTick.Post"/>): the tick's, so that a later post in the same frame replaces it.
+        /// </summary>
+        public long PostRound { get; set; }
+
+        /// <summary>Gets or sets the terms of the plan's last post: those of its Auto layers on raw points, in ms with no scale.</summary>
+        public double PostTerms { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether the plan's last post had an Auto layer on raw points.</summary>
+        public bool PostRaw { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether the plan's last post had a layer drawing raw points on a trial.</summary>
+        public bool PostTrial { get; set; }
     }
 
     /// <summary>The slots of one format: a slot holds a raster tile or, in the <see cref="Format.Float"/> pool, a density tile.</summary>

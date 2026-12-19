@@ -41,6 +41,18 @@ internal sealed class DensitySwitch(int layer)
     private bool _wasDensity;
     private bool _mayReturn;
 
+    // Why the layer became a density (design §5.5.2 "密度に替わった理由", Issue #759 decision 23), and its trial after it
+    // went back to raw points in a frame with a mark (design §5.5.2 "試しに戻す"): whether it is on a trial and when it
+    // started, whether the watch after the trial in which a density by the time is a miss is on, the wait before the next
+    // trial and when it started, and whether that wait is on. The times are of the tick's clock (FrameTick.Time).
+    private Reason _reason;
+    private bool _onTrial;
+    private long _trialStart;
+    private bool _watching;
+    private TimeSpan _wait;
+    private long _waitStart;
+    private bool _waiting;
+
     /// <summary>How a layer takes part in the frame's choice (design §5.5.2 "予算", "重なる層の和").</summary>
     internal enum Share
     {
@@ -55,6 +67,25 @@ internal sealed class DensitySwitch(int layer)
         /// drawing from the last one, and then in the budget's sum while it draws raw points.
         /// </summary>
         Summed,
+    }
+
+    /// <summary>
+    /// The condition that made an <see cref="PointDraw.Auto"/> layer a density, which its way back reads (design §5.5.2 "密度
+    /// に替わった理由", Issue #759 decision 23).
+    /// </summary>
+    internal enum Reason
+    {
+        /// <summary>No density yet, or the spec changed since and the remembered drawing was forgotten.</summary>
+        None,
+
+        /// <summary>
+        /// A condition of the time: the layer's predicted time, or the tick's sum of the times. The way back compares the
+        /// panel's count with the threshold itself.
+        /// </summary>
+        Time,
+
+        /// <summary>The cap on the points (a panel's sum of the counts) or the budget. The way back compares the count with 0.8 times the threshold.</summary>
+        CountOrBudget,
     }
 
     /// <summary>Gets the layer's number in the spec of the plans' making.</summary>
@@ -86,7 +117,8 @@ internal sealed class DensitySwitch(int layer)
 
     /// <summary>
     /// Gets the predicted time of drawing the layer as raw points the last choice read, in ms, times the machine's
-    /// <see cref="RecordContext.GpuTimeScale"/>; 0 when it read none.
+    /// <see cref="RecordContext.GpuTimeScale"/>: the user's <see cref="FrameTick.GpuTimeScale"/> times the clock's ratio in a
+    /// frame with a mark (design §5.5.2 "クロックを追う比"); 0 when it read none.
     /// </summary>
     internal double LastTime { get; private set; }
 
@@ -113,6 +145,21 @@ internal sealed class DensitySwitch(int layer)
 
     /// <summary>Gets a value indicating whether every panel's counts' sum of the layer has let it go back so far this frame.</summary>
     internal bool MayReturn => _mayReturn;
+
+    /// <summary>
+    /// Gets the condition that last made the layer a density (design §5.5.2 "密度に替わった理由"): kept until it becomes one
+    /// again, through a new <see cref="FrameTick.GpuTimeScale"/> too; <see cref="Reason.None"/> after a new spec.
+    /// </summary>
+    internal Reason Why => _reason;
+
+    /// <summary>Gets a value indicating whether the layer is on a trial (design §5.5.2 "試しに戻す"). Tests only.</summary>
+    internal bool OnTrial => _onTrial;
+
+    /// <summary>
+    /// Gets the wait before the next trial after the last miss (design §5.5.2 "次に試すまでの間"): zero before any miss and
+    /// after a hit. Tests only.
+    /// </summary>
+    internal TimeSpan Wait => _wait;
 
     /// <summary>
     /// Gets the step a <see cref="PointDraw.Points"/> layer draws at (design §5.5.2 "`Points` と予算" "段"): 0 for every
@@ -171,7 +218,11 @@ internal sealed class DensitySwitch(int layer)
         var frame = context.Images.Stage;
         if (frame != _frame && Gather(frame, point, context.Scale, context.GpuTimeScale) == Share.Summed)
         {
-            _density = Next(_wasDensity, LastCount, _threshold, LastTime, LastTimeAtFourBins);
+            _density = Next(_wasDensity, LastCount, _threshold, LastTime, LastTimeAtFourBins, _reason == Reason.Time);
+            if (_density && !_wasDensity)
+            {
+                _reason = LastCount > _threshold ? Reason.CountOrBudget : Reason.Time;
+            }
         }
 
         return _density;
@@ -183,14 +234,102 @@ internal sealed class DensitySwitch(int layer)
     /// </summary>
     internal Share Gather(long frame) => Gather(frame, _point!, _scale, _timeScale);
 
-    /// <summary>Makes the layer a density this frame: a panel's counts, the tick's times, or the budget's sum is over its threshold.</summary>
-    internal void Hold() => _density = true;
+    /// <summary>
+    /// Makes a layer on raw points a density this frame: a panel's counts, the tick's times, or the budget's sum is over its
+    /// threshold. The condition is the layer's reason until it becomes a density again (design §5.5.2 "密度に替わった理由").
+    /// </summary>
+    /// <param name="reason">The condition: <see cref="Reason.Time"/> for the tick's times, the other for the counts or the budget.</param>
+    internal void Hold(Reason reason) => (_density, _reason) = (true, reason);
 
     /// <summary>Makes a layer that drew a density in the last frame draw raw points this frame: its panels' counts, the tick's times, and the budget let it go back.</summary>
     internal void Release() => _density = false;
 
     /// <summary>Keeps the layer from going back this frame: one of its panels' counts' sums with it as raw points does not let it.</summary>
     internal void Bar() => _mayReturn = false;
+
+    /// <summary>
+    /// Keeps a density in the wait after a missed trial from going back, in a frame with a mark (design §5.5.2 "次に試すまでの
+    /// 間"): within the wait it stays a density even when the way back lets it; after it, the wait is over.
+    /// </summary>
+    /// <param name="tick">The backend's tick, whose clock the wait is read by.</param>
+    /// <param name="now">The time of the frame's choice on the tick's clock.</param>
+    internal void StayInWait(FrameTick tick, long now)
+    {
+        if (!_waiting || Role != Share.Summed || !_density || !_wasDensity)
+        {
+            return;
+        }
+
+        if (tick.Time.GetElapsedTime(_waitStart, now) < _wait)
+        {
+            _mayReturn = false;
+        }
+        else
+        {
+            _waiting = false;
+        }
+    }
+
+    /// <summary>
+    /// Follows the layer's trial after the frame's choice, in a frame with a mark (design §5.5.2 "試しに戻す", "外れと当たり",
+    /// "次に試すまでの間", Issue #759 decisions 18, 33, and 36). A density that went back to raw points starts a trial of
+    /// <see cref="FrameTick.TrialTime"/>, whatever the ratio. A trial whose time ran out marks the tick
+    /// (<see cref="FrameTick.EndTrial"/>) and starts the watch of the same length: a density by the time in it is a miss,
+    /// which waits <see cref="FrameTick.TrialTime"/> at the first miss and twice the last wait at each further one, up to
+    /// <see cref="FrameTick.WaitCap"/>; raw points through it are a hit, after which the next wait is the first again. A
+    /// density during the trial cuts it short and marks nothing; one by the count or the budget is neither a miss nor a hit.
+    /// </summary>
+    /// <param name="tick">The backend's tick, which holds the values and the clock.</param>
+    /// <param name="now">The time of the frame's choice on the tick's clock.</param>
+    /// <returns>Whether the layer draws raw points on a trial this frame, which keeps the frame from giving a ratio.</returns>
+    internal bool Follow(FrameTick tick, long now)
+    {
+        var trial = tick.TrialTime;
+        if (_onTrial && tick.Time.GetElapsedTime(_trialStart, now) >= trial)
+        {
+            (_onTrial, _watching) = (false, true);
+            tick.EndTrial();
+        }
+
+        if (Role != Share.Summed)
+        {
+            return _onTrial && !_density;
+        }
+
+        if (_density)
+        {
+            // Made a density this frame: during the trial it cuts the trial short; in the watch by the time, a miss.
+            if (!_wasDensity)
+            {
+                if (_onTrial)
+                {
+                    _onTrial = false;
+                }
+                else if (_watching && _reason == Reason.Time && tick.Time.GetElapsedTime(_trialStart, now) < 2 * trial)
+                {
+                    _wait = _wait == TimeSpan.Zero ? trial : TimeSpan.FromTicks(Math.Min(2 * _wait.Ticks, tick.WaitCap.Ticks));
+                    (_waiting, _waitStart) = (true, now);
+                }
+
+                _watching = false;
+            }
+
+            return false;
+        }
+
+        if (_wasDensity)
+        {
+            (_onTrial, _trialStart, _watching) = (true, now, false);
+            return true;
+        }
+
+        if (_watching && tick.Time.GetElapsedTime(_trialStart, now) >= 2 * trial)
+        {
+            (_wait, _watching) = (TimeSpan.Zero, false);
+        }
+
+        return _onTrial;
+    }
 
     /// <summary>
     /// Sets what a frame's choice reads of an <see cref="PointDraw.Auto"/> layer, as a full scan would leave it: for tests
@@ -205,6 +344,7 @@ internal sealed class DensitySwitch(int layer)
     /// <param name="wasDensity">Whether the layer drew a density in the last frame.</param>
     /// <param name="timeScale">The machine's time scale.</param>
     /// <param name="plot">The number of the layer's plot in its figure.</param>
+    /// <param name="reason">The condition that made the layer a density; null keeps the one it has.</param>
     internal void SetSums(
         long count,
         long threshold,
@@ -213,12 +353,13 @@ internal sealed class DensitySwitch(int layer)
         bool density,
         bool wasDensity,
         double timeScale = 1,
-        int plot = 0
+        int plot = 0,
+        Reason? reason = null
     )
     {
         (Role, LastCount, _threshold, _terms, _termsAtFour, _timeScale, Plot) = (Share.Summed, count, threshold, terms, termsAtFour, timeScale, plot);
         (LastTime, LastTimeAtFourBins) = (timeScale * (PredictedTime.Fixed + terms), timeScale * (PredictedTime.Fixed + termsAtFour));
-        (_density, _wasDensity, _mayReturn) = (density, wasDensity, true);
+        (_density, _wasDensity, _mayReturn, _reason) = (density, wasDensity, true, reason ?? _reason);
     }
 
     /// <summary>
@@ -226,16 +367,18 @@ internal sealed class DensitySwitch(int layer)
     /// "`Auto` の切り替え", "入れ替わりを抑える", "水準が替わるところ"): from raw points, a density when the upper count passes
     /// the threshold or the predicted time reaches <see cref="PredictedTime.Threshold"/> (<see cref="Raises"/>); from a
     /// density, raw points only when the count is under 0.8 times the threshold, the time under 0.8 times its threshold, and
-    /// the time with four times the largest bin under its threshold (<see cref="Lowers"/>). A layer with no decision yet
-    /// comes from raw points. The budget's condition comes after (<see cref="PointBudget"/>).
+    /// the time with four times the largest bin under its threshold (<see cref="Lowers"/>), the count at most the threshold
+    /// itself for a layer the time made a density. A layer with no decision yet comes from raw points. The budget's
+    /// condition comes after (<see cref="PointBudget"/>).
     /// </summary>
     /// <param name="density">Whether the layer drew a density in the last frame.</param>
     /// <param name="count">The upper count of the points in the view, summed over the parts.</param>
     /// <param name="threshold">The layer's <see cref="PointLayerSpec.DensityThreshold"/>.</param>
     /// <param name="time">The predicted time, in ms (<see cref="PredictedTime.Fixed"/> plus <see cref="PredictedTime.Terms"/>), times the machine's time scale.</param>
     /// <param name="timeAtFourBins">The predicted time with four times the largest bin, in ms, times the machine's time scale.</param>
-    internal static bool Next(bool density, long count, long threshold, double time, double timeAtFourBins) =>
-        density ? !Lowers(count, threshold, time, timeAtFourBins) : Raises(count, threshold, time);
+    /// <param name="byTime">Whether a condition of the time made the density (design §5.5.2 "密度に替わった理由").</param>
+    internal static bool Next(bool density, long count, long threshold, double time, double timeAtFourBins, bool byTime = false) =>
+        density ? !Lowers(count, threshold, time, timeAtFourBins, byTime) : Raises(count, threshold, time);
 
     /// <summary>
     /// Returns whether a layer's count and predicted time alone (<see cref="Next"/>, for a frame whose budget did not choose), make raw
@@ -245,11 +388,21 @@ internal sealed class DensitySwitch(int layer)
 
     /// <summary>
     /// Returns whether a layer's count and predicted times alone (<see cref="Next"/>), let a
-    /// density go back to raw points: the count under 0.8 times the threshold and the times under their bounds
-    /// (<see cref="PredictedTime.Clears"/>).
+    /// density go back to raw points: the count under 0.8 times the threshold, or at most the threshold for a density the
+    /// time made (<see cref="CountLets"/>), and the times under their bounds (<see cref="PredictedTime.Clears"/>).
     /// </summary>
-    internal static bool Lowers(long count, long threshold, double time, double timeAtFourBins) =>
-        count < threshold * Back && PredictedTime.Clears(time, timeAtFourBins);
+    internal static bool Lowers(long count, long threshold, double time, double timeAtFourBins, bool byTime = false) =>
+        CountLets(count, threshold, byTime) && PredictedTime.Clears(time, timeAtFourBins);
+
+    /// <summary>
+    /// Returns whether a count lets a density go back (design §5.5.2 "入れ替わりを抑える", "密度に替わった理由" "戻り", Issue
+    /// #759 decision 23): at most the threshold for a density a condition of the time made, under 0.8 times it for one the
+    /// count or the budget made. Every comparison of a count with the bound of the way back goes through here.
+    /// </summary>
+    /// <param name="count">The count with the layer as raw points: its own, or its panel's sum.</param>
+    /// <param name="threshold">The threshold: the layer's, or the least of its panel's.</param>
+    /// <param name="byTime">Whether a condition of the time made the density.</param>
+    internal static bool CountLets(long count, long threshold, bool byTime) => byTime ? count <= threshold : count < threshold * Back;
 
     /// <summary>
     /// Reads the layer's conditions for a frame, once a frame (design §5.5.2 "`Auto` の切り替え", "入れ替わりを抑える"): for
@@ -272,11 +425,14 @@ internal sealed class DensitySwitch(int layer)
         _frame = frame;
         Needed = 0;
 
-        // A new drawing or threshold forgets the last frame's choice: the layer is counted again from raw points.
+        // A new drawing or threshold forgets the last frame's choice: the layer is counted again from raw points, with no
+        // reason (design §5.5.2 "密度に替わった理由" "持つ間"), and its trial is cut short without marking the tick (Issue
+        // #759 decision 36), its watch and its wait with it.
         if (point.Draw != _draw || point.DensityThreshold != _threshold)
         {
             Step = point.Draw != _draw ? -1 : Step;
-            (_draw, _threshold, _density) = (point.Draw, point.DensityThreshold, false);
+            (_draw, _threshold, _density, _reason) = (point.Draw, point.DensityThreshold, false, Reason.None);
+            (_onTrial, _watching, _waiting, _wait) = (false, false, false, TimeSpan.Zero);
         }
 
         var (count, largest, needed, full) = (0L, 0.0, 0L, false);
@@ -430,8 +586,9 @@ internal sealed class PointBudget
     /// Chooses the drawing of every layer the drawing plan entered in the cache's current frame, before any of them records:
     /// by the panels' sums of the counts, then by the tick's sum of the times over them and the other plans' last terms,
     /// then by the budget over them and the other plans' last raw bytes, then the way back; and keeps the plan's own raw
-    /// bytes and terms for the other plans' choices. A frame with no layer entered chooses nothing, and the plan's raw bytes
-    /// and terms are 0.
+    /// bytes and terms for the other plans' choices. In a frame with a mark, the densities in their waits stay, and the
+    /// trials are followed (design §5.5.2 "試しに戻す"). Last it posts the plan's estimate for the clock's ratio
+    /// (<see cref="FrameTick.Post"/>). A frame with no layer entered chooses nothing, and the plan's raw bytes and terms are 0.
     /// </summary>
     public void Decide(ResidencyCache cache)
     {
@@ -449,6 +606,7 @@ internal sealed class PointBudget
             if (_plan is { } drawing)
             {
                 (drawing.Auto, drawing.Points, drawing.Time, drawing.TimeAtFour) = (0, 0, 0, 0);
+                cache.Tick.Post(drawing, 0, raw: false, trial: false);
             }
 
             return;
@@ -523,7 +681,7 @@ internal sealed class PointBudget
             foreach (var layer in raw)
             {
                 sum -= layer.Needed;
-                layer.Hold();
+                layer.Hold(DensitySwitch.Reason.CountOrBudget);
                 if (sum <= cache.Budget)
                 {
                     break;
@@ -540,16 +698,39 @@ internal sealed class PointBudget
             Qualify(CollectionsMarshal.AsSpan(_members));
         }
 
+        // A frame with a mark keeps a density in its wait after a missed trial (design §5.5.2 "次に試すまでの間"); a frame
+        // with none sees no wait (decision 10).
+        var tick = cache.Tick;
+        var now = tick.Clocked ? tick.Now : 0;
+        if (tick.Clocked)
+        {
+            foreach (var layer in entered)
+            {
+                layer.StayInWait(tick, now);
+            }
+        }
+
         if (Nominate(entered, othersTime, othersTimeAtFour, (cache.Budget * DensitySwitch.Back) - sum) is { } back)
         {
             sum += back.Needed;
             back.Release();
         }
 
+        // The trials, in a frame with a mark only (design §5.5.2 "試しに戻す", "印のない使い手"): a layer that went back starts
+        // one, and a frame with a layer on raw points on a trial gives no ratio.
+        var trial = false;
+        if (tick.Clocked)
+        {
+            foreach (var layer in entered)
+            {
+                trial |= layer.Follow(tick, now);
+            }
+        }
+
         // What the plan draws as raw points, which the other plans' choices count (design §5.5.2 "ほかの計画の最後の値", "tick
         // の時間の和" "最後の値"): its Auto layers on raw points, their bytes and their terms of the times, and its Points
         // layers before any is thinned.
-        var (auto, points, time, timeAtFour) = (0L, 0L, 0.0, 0.0);
+        var (auto, points, time, timeAtFour, rawAuto) = (0L, 0L, 0.0, 0.0, false);
         foreach (var layer in entered)
         {
             if (layer.Role == DensitySwitch.Share.Counted)
@@ -558,8 +739,15 @@ internal sealed class PointBudget
             }
             else if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
             {
-                (auto, time, timeAtFour) = (auto + layer.Needed, time + layer.Terms, timeAtFour + layer.TermsAtFour);
+                (auto, time, timeAtFour, rawAuto) = (auto + layer.Needed, time + layer.Terms, timeAtFour + layer.TermsAtFour, true);
             }
+        }
+
+        // The frame's estimate for the clock's ratio (design §5.5.2 "比を取るフレーム"): the terms of the plan's Auto layers on
+        // raw points at the reference machine's speed, no scale; the tick adds the fixed term once a frame.
+        if (_plan is { } poster)
+        {
+            tick.Post(poster, time, rawAuto, trial);
         }
 
         // The share f of the Points layers (design §5.5.2 "`Points` と予算" "f", "キャッシュを分け合う計画" "替える層"): the
@@ -616,7 +804,7 @@ internal sealed class PointBudget
                 break;
             }
 
-            most.Hold();
+            most.Hold(DensitySwitch.Reason.CountOrBudget);
         }
     }
 
@@ -652,7 +840,7 @@ internal sealed class PointBudget
                 break;
             }
 
-            longest.Hold();
+            longest.Hold(DensitySwitch.Reason.Time);
         }
 
         static bool Longer(DensitySwitch a, DensitySwitch b) => a.LastTime > b.LastTime || (a.LastTime == b.LastTime && First(a, b) < 0);
@@ -660,8 +848,9 @@ internal sealed class PointBudget
 
     /// <summary>
     /// Bars from going back each density of a panel whose counts' sum with it as raw points does not let it (design §5.5.2
-    /// "重なる層の和" "戻り"): the counts of the raw layers and its own against 0.8 times the least threshold among them. The
-    /// times are the tick's (<see cref="Nominate"/>).
+    /// "重なる層の和" "戻り"): the counts of the raw layers and its own against 0.8 times the least threshold among them, or
+    /// against that threshold itself for a density a condition of the time made (design §5.5.2 "密度に替わった理由" "戻り",
+    /// <see cref="DensitySwitch.CountLets"/>). The times are the tick's (<see cref="Nominate"/>).
     /// </summary>
     internal static void Qualify(ReadOnlySpan<DensitySwitch> members)
     {
@@ -676,7 +865,11 @@ internal sealed class PointBudget
 
         foreach (var layer in members)
         {
-            if (layer.Density && layer.WasDensity && !(count + layer.LastCount < Math.Min(limit, layer.Threshold) * DensitySwitch.Back))
+            if (
+                layer.Density
+                && layer.WasDensity
+                && !DensitySwitch.CountLets(count + layer.LastCount, Math.Min(limit, layer.Threshold), layer.Why == DensitySwitch.Reason.Time)
+            )
             {
                 layer.Bar();
             }
