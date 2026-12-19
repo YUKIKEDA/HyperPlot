@@ -141,6 +141,10 @@ internal sealed class IndexedPointPlan : LayerPlan
     // The switch the layer's parts share, in every panel, and what they share in this panel (design §5.5.2 "`Auto` の切り替え").
     private readonly DensitySwitch _switch;
     private readonly DensityPanel _panel;
+
+    // Over categories (row R3e1): the index takes the numbers as its x, and the axis maps them to the bands' middles.
+    private readonly bool _categorical;
+
     private SpatialIndex? _index;
     private SpatialSnapshot? _snapshot;
 
@@ -204,6 +208,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         : base(spec, rows)
     {
         SetColumns(spec.X.Column, spec.Y.Column);
+        _categorical = spec.X.Column is CategoricalColumn;
         (_pool, _xTransform, _yTransform, _indexing) = (build.Pool, build.XTransform, build.YTransform, build.Indexing);
         _layer = build.Layer;
         _rowCount = RowCount(spec, rows);
@@ -305,9 +310,13 @@ internal sealed class IndexedPointPlan : LayerPlan
 
     public override void AddRanges(RangeSink sink, bool ofX, DataTable data)
     {
+        // A categorical x is the band's: its domain comes from the categories (design §4.2).
         var point = (PointLayerSpec)Spec;
         var channel = ofX ? point.X : point.Y;
-        AddColumn(sink, channel.Column, data.GetName(channel.Index));
+        if (channel.Column is not CategoricalColumn)
+        {
+            AddColumn(sink, channel.Column, data.GetName(channel.Index));
+        }
     }
 
     /// <summary>
@@ -333,6 +342,20 @@ internal sealed class IndexedPointPlan : LayerPlan
             }
 
             var point = (PointLayerSpec)Spec;
+
+            // Over categories (design §5.5.2 "行 R3e1 のカテゴリの x"), the numbers first, as a numeric column.
+            var x = point.X.Column;
+            if (x is CategoricalColumn categories)
+            {
+                var numbers = categories.Numbers(_pool);
+                if (!indexes.Done(numbers.Completion))
+                {
+                    return LayerReadiness.Pending;
+                }
+
+                x = numbers.Column;
+            }
+
             var input = new SpatialIndexInput
             {
                 Rows = Rows,
@@ -340,7 +363,7 @@ internal sealed class IndexedPointPlan : LayerPlan
                 YTransform = _yTransform,
                 CellLimit = _indexing.CellShare(_layer, _rowCount),
             };
-            _index = ((ISpatialColumn)point.X.Column).BuildSpatialIndex(_pool, point.Y.Column, input);
+            _index = ((ISpatialColumn)x).BuildSpatialIndex(_pool, point.Y.Column, input);
             _indexing.Building = _index;
             _started?.TrySetResult(_index);
         }
@@ -429,7 +452,7 @@ internal sealed class IndexedPointPlan : LayerPlan
             return;
         }
 
-        var x = new AxisMap(context.X, context.Transform, ofX: true, snapshot.XRange.Origin);
+        var x = new AxisMap(context.X, context.Transform, ofX: true, snapshot.XRange.Origin, _categorical);
         var y = new AxisMap(context.Y, context.Transform, ofX: false, snapshot.YRange.Origin);
         var list = context.List;
 
@@ -542,7 +565,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         }
 
         var transform = CartesianTransform.Create(scan.X, scan.Y);
-        var x = new AxisMap(scan.X, transform, ofX: true, snapshot.XRange.Origin);
+        var x = new AxisMap(scan.X, transform, ofX: true, snapshot.XRange.Origin, _categorical);
         var y = new AxisMap(scan.Y, transform, ofX: false, snapshot.YRange.Origin);
         var screen = new DrawnScreen(x, y);
         var scratch = scan.Scratch ??= new SpatialNearestScratch();
@@ -646,7 +669,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         }
 
         var transform = CartesianTransform.Create(x, y);
-        mapX = new AxisMap(x, transform, ofX: true, snapshot.XRange.Origin);
+        mapX = new AxisMap(x, transform, ofX: true, snapshot.XRange.Origin, _categorical);
         mapY = new AxisMap(y, transform, ofX: false, snapshot.YRange.Origin);
         return TryBin(snapshot, mapX.DifferenceOfValue(hit.X), mapY.DifferenceOfValue(hit.Y), out bin);
     }
@@ -665,7 +688,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         }
 
         var transform = CartesianTransform.Create(scan.X, scan.Y);
-        var x = new AxisMap(scan.X, transform, ofX: true, snapshot.XRange.Origin);
+        var x = new AxisMap(scan.X, transform, ofX: true, snapshot.XRange.Origin, _categorical);
         var y = new AxisMap(scan.Y, transform, ofX: false, snapshot.YRange.Origin);
         if (!TryBin(snapshot, x.DifferenceAt(scan.Along), y.DifferenceAt(scan.Across), out var bin))
         {
@@ -740,11 +763,11 @@ internal sealed class IndexedPointPlan : LayerPlan
     }
 
     // The screen of a hit test: the record's map of each axis, as the recording makes it for the same frame.
-    private static DrawnScreen Screen(in GeomFrame.Axis x, in GeomFrame.Axis y, SpatialSnapshot snapshot)
+    private DrawnScreen Screen(in GeomFrame.Axis x, in GeomFrame.Axis y, SpatialSnapshot snapshot)
     {
         var transform = CartesianTransform.Create(x, y);
         return new DrawnScreen(
-            new AxisMap(x, transform, ofX: true, snapshot.XRange.Origin),
+            new AxisMap(x, transform, ofX: true, snapshot.XRange.Origin, _categorical),
             new AxisMap(y, transform, ofX: false, snapshot.YRange.Origin)
         );
     }
@@ -856,7 +879,7 @@ internal sealed class IndexedPointPlan : LayerPlan
             return;
         }
 
-        var x = new AxisMap(context.X, context.Transform, ofX: true, snapshot.XRange.Origin);
+        var x = new AxisMap(context.X, context.Transform, ofX: true, snapshot.XRange.Origin, _categorical);
         var y = new AxisMap(context.Y, context.Transform, ofX: false, snapshot.YRange.Origin);
         var (_, _, rangeX, rangeY) = snapshot.CellBox(0, 0);
         _tileLevel = DensityMath.TileLevel(rangeX * x.PerUnit, rangeY * y.PerUnit);
@@ -1133,7 +1156,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         }
 
         var snapshot = (_snapshot ?? _coarse)!;
-        var x = new AxisMap(context.X, context.Transform, ofX: true, snapshot.XRange.Origin);
+        var x = new AxisMap(context.X, context.Transform, ofX: true, snapshot.XRange.Origin, _categorical);
         var y = new AxisMap(context.Y, context.Transform, ofX: false, snapshot.YRange.Origin);
         var color = point.Color ?? SeriesColor;
         if (point.DensityMap is null && (_ramp is null || _rampColor != color))
@@ -1333,6 +1356,11 @@ internal sealed class IndexedPointPlan : LayerPlan
         private readonly long _origin;
         private readonly IScale? _scale;
 
+        // Over categories (row R3e1): the pixel of a category's number c is _k · c + _m, the middle of its band.
+        private readonly bool _band;
+        private readonly double _k;
+        private readonly double _m;
+
         /// <summary>Gets the view's lower end as a difference from the snapshot's origin.</summary>
         public double Low => _low;
 
@@ -1343,9 +1371,14 @@ internal sealed class IndexedPointPlan : LayerPlan
         public double PerUnit => _perUnit;
 
         /// <summary>Returns the pixel of a difference from the snapshot's origin along this axis.</summary>
-        public double Pixel(double difference) => Map(difference + _shift);
+        public double Pixel(double difference) => At(difference + _shift);
 
-        public AxisMap(in GeomFrame.Axis axis, CartesianTransform transform, bool ofX, long snapshotOrigin)
+        /// <summary>
+        /// Initializes a new instance of the <see cref="AxisMap"/> struct: the map of an axis. Over categories (design §5.5.2 "行 R3e1 のカテゴリの x", Issue #800 Decision 2), the copy's
+        /// x is the category's number and the map is the line that takes a number to the middle of its band, made from the
+        /// band's start, step, and width in place of the scale's map.
+        /// </summary>
+        public AxisMap(in GeomFrame.Axis axis, CartesianTransform transform, bool ofX, long snapshotOrigin, bool categories = false)
         {
             (_transform, _ofX, _clamps, _origin, _scale) = (transform, ofX, axis.Clamp, snapshotOrigin, axis.Transform);
 
@@ -1361,6 +1394,25 @@ internal sealed class IndexedPointPlan : LayerPlan
             (ClampLow, ClampHigh) = axis.Clamp
                 ? ((float)Math.Min(atLower, atUpper), (float)Math.Max(atLower, atUpper))
                 : (float.MinValue, float.MaxValue);
+            if (!categories || axis.Band is not { } band)
+            {
+                return;
+            }
+
+            // A band's pixel of position j is a · j + b; category c is at position c, or n − 1 − c reversed, and its middle
+            // half a width further: a line in c either way. The view's ends, positions, become numbers the same way.
+            var b = Map(0 - (double)axis.Domain.Origin);
+            var a = Map(1 - (double)axis.Domain.Origin) - b;
+            var (lowPosition, highPosition) = (axis.Domain.Origin + lower, axis.Domain.Origin + upper);
+            var last = band.Count - 1 + (band.Width / 2);
+            (_band, _shift) = (true, snapshotOrigin);
+            (_k, _m) = band.Reverse ? (-a, b + (a * last)) : (a, b + (a * band.Width / 2));
+            var (lowCode, highCode) = band.Reverse
+                ? (last - highPosition, last - lowPosition)
+                : (lowPosition - (band.Width / 2), highPosition - (band.Width / 2));
+            (_low, _high) = (lowCode - snapshotOrigin, highCode - snapshotOrigin);
+            _atLow = At(lowCode);
+            _perUnit = _k;
         }
 
         public float ClampLow { get; }
@@ -1428,7 +1480,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         {
             if (!(extent > 0))
             {
-                return (0, (float)Map(corner + _shift), 0);
+                return (0, (float)At(corner + _shift), 0);
             }
 
             var unit = Math.Floor((_low - corner) / extent * SpatialSnapshot.CellUnits);
@@ -1437,8 +1489,11 @@ internal sealed class IndexedPointPlan : LayerPlan
                 : unit > 0 ? (uint)unit
                 : 0;
             var value = corner + (at / SpatialSnapshot.CellUnits * extent);
-            return (at, (float)Map(value + _shift), (float)(_perUnit * extent / SpatialSnapshot.CellUnits));
+            return (at, (float)At(value + _shift), (float)(_perUnit * extent / SpatialSnapshot.CellUnits));
         }
+
+        // The pixel of a value of the copy plus the shift: the scale's map, or over categories the band's line.
+        private double At(double value) => _band ? (_k * value) + _m : Map(value);
 
         private double Map(double difference) => _ofX ? _transform.MapX(difference) : _transform.MapY(difference);
     }

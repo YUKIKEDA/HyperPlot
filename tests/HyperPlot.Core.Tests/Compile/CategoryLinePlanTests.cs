@@ -5,7 +5,7 @@ using static HyperPlot.Tests.GeomTesting;
 
 namespace HyperPlot.Tests;
 
-/// <summary>Lines, steps, and points over a categorical x of row R3e1 (design §4.2, §5.5.3, §10 R3e1 row, Issue #504).</summary>
+/// <summary>Lines, steps, and points over a categorical x of row R3e1 (design §4.2, §5.5.2, §5.5.3, §6.3, §10 R3e1 row, Issues #504 and #800).</summary>
 public sealed class CategoryLinePlanTests
 {
     /// <summary>
@@ -362,6 +362,348 @@ public sealed class CategoryLinePlanTests
                     },
                     scenario: $"{layer.GetType().Name}, {count} categories"
                 );
+            }
+        }
+    }
+
+    /// <summary>
+    /// A step over categories does not turn across a break, and the categories just outside the view carry the line to the
+    /// panel's edges (design §5.5.3, §10 R3e1 row, Issue #800 Decision 4).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A 100 × 100 target without guides, y domain [0, 100], Band(0, 0); for the step, categories a to d with rows a 10,
+    ///   b NaN, c 30, d 40; for the view, 10 categories of one row each, y = 10 · (number + 1), and a user's geom that reads
+    ///   the bands.
+    ///
+    /// Steps:
+    /// - Render the step After. Render a line over the 10 categories with the x view [2.25, 5.75].
+    ///
+    /// Expected:
+    /// - The step: (12.5, 90) alone, then (62.5, 70), (87.5, 70), (87.5, 60): no turn from a to c.
+    /// - The view: the points of categories 1 to 6 at their bands' middles, 1 and 6 outside the panel; none of 0, 7, 8, 9.
+    /// </remarks>
+    [Fact]
+    public void Step_DoesNotTurnAcrossABreak_AndTheViewsNeighborsAreDrawn()
+    {
+        using var pool = new PlotWorkerPool(1);
+        using var plan = TestPlans.Create(pool, Size, Size);
+        using var y = Column.Wrap(new double[] { 10, double.NaN, 30, 40 });
+        var t = DataTable.Create().Add("c", Column.Categorical(["a", "b", "c", "d"])).Add("y", y).Build();
+        var step = new StepLayerSpec { X = t.Cat("c").ToColumnRef(), Y = t.Col<double>("y") };
+        var list = plan.Render(Spec(t, step) with { ScaleX = Scale.Band(0, 0) });
+        Assert.Equal([(new Vector2(62.5f, 70), new Vector2(87.5f, 70)), (new Vector2(87.5f, 70), new Vector2(87.5f, 60))], SegmentsOf(list, 0));
+
+        using var ten = Column.Wrap(Enumerable.Range(0, 10).Select(i => 10.0 * (i + 1)).ToArray());
+        var wide = DataTable.Create().Add("c", Column.Categorical([.. Enumerable.Range(0, 10).Select(i => (string?)$"k{i}")])).Add("y", ten).Build();
+        var probe = new BandProbe(10);
+        var spec = Spec(wide, new LineLayerSpec { X = wide.Cat("c").ToColumnRef(), Y = wide.Col<double>("y") }, new CustomLayerSpec(probe)) with
+        {
+            ScaleX = Scale.Band(0, 0),
+        };
+        _ = plan.Render(spec);
+        var origin = plan.Panels[0].X.Origin;
+        plan.SetViews([new PanelDomains(new ScaleRange(origin, 2.25 - origin, 5.75 - origin), ScaleRange.None, ScaleRange.None, ScaleRange.None)]);
+
+        var segments = SegmentsOf(plan.Render(spec), 0);
+
+        var points = segments.Select(s => s.Start).Append(segments[^1].End).ToArray();
+        Assert.Equal(6, points.Length);
+        for (var i = 0; i < 6; i++)
+        {
+            Close(probe.Starts[i + 1] + (probe.Width / 2), points[i].X);
+            Close(100 - (10 * (i + 2)), points[i].Y);
+        }
+
+        Assert.True(points[0].X < 0 && points[^1].X > Size);
+    }
+
+    /// <summary>
+    /// The compile refuses a stat on a categorical line or step, and a categorical line split by color into more than 2^24
+    /// cells (design §5.5.3, §10 R3e1 row, Issue #800 Decision 4).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A table of 3 rows: x over 65,537 given categories, a color of 256 given categories, and y.
+    ///
+    /// Steps:
+    /// - Render a line and a step with Smooth and with Density over the categories; a line split by the color.
+    ///
+    /// Expected:
+    /// - ArgumentException each time; the last names the bound, 16777216 (2^24).
+    /// </remarks>
+    [Fact]
+    public void Checks_RefuseStatsAndTooManyCells()
+    {
+        using var pool = new PlotWorkerPool(1);
+        using var plan = TestPlans.Create(pool, Size, Size);
+        using var y = Column.Wrap(new double[] { 1, 2, 3 });
+        string[] xs = [.. Enumerable.Range(0, 65_537).Select(i => $"x{i}")];
+        string[] colors = [.. Enumerable.Range(0, 256).Select(i => $"c{i}")];
+        var t = DataTable
+            .Create()
+            .Add("x", Column.Categorical(["x0", "x1", "x2"], xs))
+            .Add("k", Column.Categorical(["c0", "c1", "c2"], colors))
+            .Add("y", y)
+            .Build();
+        var (x, v) = (t.Cat("x").ToColumnRef(), t.Col<double>("y"));
+        foreach (StatSpec stat in new StatSpec[] { Stat.Smooth(1), Stat.Density() })
+        {
+            _ = Assert.Throws<ArgumentException>(() =>
+                plan.Render(
+                    Line(
+                        t,
+                        new LineLayerSpec
+                        {
+                            X = x,
+                            Y = v,
+                            Stat = stat,
+                        }
+                    )
+                )
+            );
+            _ = Assert.Throws<ArgumentException>(() =>
+                plan.Render(
+                    Line(
+                        t,
+                        new StepLayerSpec
+                        {
+                            X = x,
+                            Y = v,
+                            Stat = stat,
+                        }
+                    )
+                )
+            );
+        }
+
+        var split = new LineLayerSpec
+        {
+            X = x,
+            Y = v,
+            ColorBy = t.Cat("k").ToColumnRef(),
+        };
+        Assert.Contains("16777216 (2^24)", Assert.Throws<ArgumentException>(() => plan.Render(Line(t, split))).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The builder's Line, Step, and Point over categories make the spec's layers and check their columns as
+    /// <c>Bar(CategoryRef, …)</c> does (design §4.9, §10 R3e1 row, Issue #800 Decision 1).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A table of a categorical column, a stored y, and a uniform column; another table of a categorical column.
+    ///
+    /// Steps:
+    /// - Build each over the categories; call each with the default reference, the other table's column, and, for Line,
+    ///   Step, and Bar, the uniform column as y.
+    ///
+    /// Expected:
+    /// - The layers' X is the categorical column, Y the y, the step's mode the one given, the point a marker layer.
+    ///   ArgumentException in each bad call, from all four alike.
+    /// </remarks>
+    [Fact]
+    public void Builder_TakesCategoriesAsBarDoes()
+    {
+        using var y = Column.Wrap(new double[] { 1, 2, 3 });
+        var t = DataTable.Create().Add("c", Column.Categorical(["a", "b", "a"])).Add("y", y).Add("u", Column.Uniform(0, 1, 3)).Build();
+        var other = DataTable.Create().Add("c", Column.Categorical(["a", "b", "a"])).Build();
+        var (c, v) = (t.Cat("c"), t.Col<double>("y"));
+
+        var layers = Plot.Create(t).Line(c, v).Step(c, v, StepMode.Before).Point(c, v).Build().Layers;
+
+        var line = Assert.IsType<LineLayerSpec>(layers[0]);
+        var step = Assert.IsType<StepLayerSpec>(layers[1]);
+        var point = Assert.IsType<PointLayerSpec>(layers[2]);
+        Assert.Equal((c.ToColumnRef(), (ColumnRef)v), (line.X, line.Y));
+        Assert.Equal((c.ToColumnRef(), (ColumnRef)v, StepMode.Before), (step.X, step.Y, step.Mode));
+        Assert.Equal((c.ToColumnRef(), (ColumnRef)v), (point.X, point.Y));
+
+        var u = t.Col<double>("u");
+        foreach (var bad in new (CategoryRef X, ColumnRef<double> Y, bool Stored)[] { (default, v, false), (other.Cat("c"), v, false), (c, u, true) })
+        {
+            _ = Assert.Throws<ArgumentException>(() => Plot.Create(t).Bar(bad.X, bad.Y));
+            _ = Assert.Throws<ArgumentException>(() => Plot.Create(t).Line(bad.X, bad.Y));
+            _ = Assert.Throws<ArgumentException>(() => Plot.Create(t).Step(bad.X, bad.Y));
+            if (!bad.Stored)
+            {
+                _ = Assert.Throws<ArgumentException>(() => Plot.Create(t).Point(bad.X, bad.Y));
+            }
+        }
+    }
+
+    /// <summary>
+    /// A categorical line or step answers a hit test with the drawn point nearest the cursor, as a brute force over the drawn
+    /// points finds it, in both modes, with bands wide and under a pixel; never a NaN row nor a step's turn (design §6.3,
+    /// §10 R3e1 row, Issue #800 Decision 3).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A 100 × 100 target without guides, y domain [−10, 10]; 5 categories (bands 20 pixels wide) and 400 (a quarter pixel),
+    ///   Band(0, 0); 2,000 seeded rows, the numbers mixed, NaN y every 7th row.
+    ///
+    /// Steps:
+    /// - Render a line, then a step, and hit test a grid of 17 × 13 cursors in X mode and in XY mode with a radius of 6.
+    ///
+    /// Expected:
+    /// - Each answer's row, x (the number), and y are those of the brute force: of the drawn points (each category's first,
+    ///   least, greatest, and last row, or each pixel column's four, NaN y left out, at the band's middle or the column's),
+    ///   the nearest in x and then in y in X mode, the nearest within the radius in XY mode, none when none is.
+    /// </remarks>
+    [Fact]
+    public void Hit_AnswersTheNearestDrawnPoint()
+    {
+        const int Rows = 2_000;
+        using var pool = new PlotWorkerPool(2);
+        using var plan = TestPlans.Create(pool, Size, Size);
+        var random = new Random(5);
+        var values = Enumerable.Range(0, Rows).Select(i => i % 7 == 0 ? double.NaN : (random.NextDouble() * 18) - 9).ToArray();
+        using var y = Column.Wrap(values);
+        var hits = new Interaction.SeriesHit[4];
+        foreach (var categories in new[] { 5, 400 })
+        {
+            var codes = Enumerable.Range(0, Rows).Select(_ => random.Next(categories)).ToArray();
+            string[] names = [.. Enumerable.Range(0, categories).Select(c => $"k{c:000}")];
+            var t = DataTable.Create().Add("c", Column.Categorical(codes.Select(c => (string?)names[c]).ToArray(), names)).Add("y", y).Build();
+            var drawn = Drawn(categories, codes, values);
+            var (x, v) = (t.Cat("c").ToColumnRef(), t.Col<double>("y"));
+            foreach (
+                var layer in new LayerSpec[]
+                {
+                    new LineLayerSpec { X = x, Y = v },
+                    new StepLayerSpec { X = x, Y = v },
+                }
+            )
+            {
+                _ = plan.Render(Line(t, layer) with { ScaleX = Scale.Band(0, 0) });
+                for (var i = 0; i < 17; i++)
+                {
+                    for (var j = 0; j < 13; j++)
+                    {
+                        var cursor = new Vector2(3.1f + (5.9f * i), 2.3f + (7.7f * j));
+                        foreach (var mode in new[] { Interaction.HitMode.X, Interaction.HitMode.XY })
+                        {
+                            var found = plan.HitTest(0, 0, cursor, 6, mode, hits);
+                            var expected = Nearest(drawn, cursor, mode, 6);
+                            if (expected is not { } point)
+                            {
+                                Assert.Equal(0, found);
+                                continue;
+                            }
+
+                            var hit = Assert.Single(hits[..found]);
+                            Assert.Equal((point.Row, (double)codes[point.Row], values[point.Row]), (hit.Row, hit.X, hit.Y));
+                        }
+                    }
+                }
+            }
+        }
+
+        // The drawn points of the brute force, in the order of their numbers and then rows: each category's at its band's
+        // middle, or each pixel column's four at the column's middle; y in pixels.
+        static List<(double X, double Y, long Row)> Drawn(int categories, int[] codes, double[] values)
+        {
+            var points = new List<(double X, double Y, long Row)>();
+            var perColumn = Math.Max(1, categories / Size);
+            for (var group = 0; group < categories; group += perColumn)
+            {
+                var mine = Enumerable
+                    .Range(0, codes.Length)
+                    .Where(i => codes[i] >= group && codes[i] < group + perColumn)
+                    .OrderBy(i => codes[i])
+                    .ToArray();
+                if (mine.Length == 0)
+                {
+                    continue;
+                }
+
+                var numbers = mine.Where(i => !double.IsNaN(values[i])).ToArray();
+                var rows =
+                    numbers.Length == 0
+                        ? [mine[0], mine[^1]]
+                        : new[] { mine[0], numbers.MinBy(i => values[i]), numbers.MaxBy(i => values[i]), mine[^1] };
+                var along = perColumn == 1 ? (group + 0.5) * Size / categories : (group / perColumn) + 0.5;
+                foreach (var row in rows.Distinct().Where(i => !double.IsNaN(values[i])).OrderBy(i => Array.IndexOf(mine, i)))
+                {
+                    points.Add((along, 50 - (values[row] * 5), row));
+                }
+            }
+
+            return points;
+        }
+
+        static (double X, double Y, long Row)? Nearest(
+            List<(double X, double Y, long Row)> points,
+            Vector2 cursor,
+            Interaction.HitMode mode,
+            double radius
+        )
+        {
+            (double X, double Y, long Row)? best = null;
+            var (least, leastAcross) = (mode == Interaction.HitMode.X ? double.PositiveInfinity : radius, double.PositiveInfinity);
+            foreach (var p in points)
+            {
+                var (dx, dy) = (Math.Abs(p.X - cursor.X), Math.Abs(p.Y - cursor.Y));
+                var (d, across) = mode == Interaction.HitMode.X ? (dx, dy) : (Math.Sqrt((dx * dx) + (dy * dy)), 0);
+                if (d < least || (mode == Interaction.HitMode.X && d == least && across < leastAcross))
+                {
+                    (best, least, leastAcross) = (p, d, across);
+                }
+            }
+
+            return best;
+        }
+    }
+
+    /// <summary>
+    /// A point layer over categories of more than 131,072 rows is drawn from its index, each point at its band's middle, a
+    /// row of no category left out; its hit's x is the number (design §5.5.2 "行 R3e1 のカテゴリの x", §10 R3e1 row, Issue
+    /// #800 Decision 2).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A 100 × 100 target without guides, y domain [0, 100]; 131,073 rows over 4 categories, the numbers mixed, every
+    ///   10th row of no name; each row's y 10 · (number + 1); the default band and the band reversed; a user's geom that reads
+    ///   the bands.
+    ///
+    /// Steps:
+    /// - Render the points; hit test at each category's band middle and y in XY mode with a radius of 1.
+    ///
+    /// Expected:
+    /// - The layer is on the index path; its runs hold 131,073 − 13,108 points (the rows of no name left out). Each hit is
+    ///   the category's: x its number, y its value, drawn within 1e-3 pixels of the cursor.
+    /// </remarks>
+    [Fact]
+    public void IndexPath_DrawsAtTheBandMiddles()
+    {
+        const int Rows = LayerPlan.MaxElements + 1;
+        using var pool = new PlotWorkerPool(2);
+        using var plan = TestPlans.Create(pool, Size, Size);
+        var random = new Random(9);
+        var codes = Enumerable.Range(0, Rows).Select(i => i % 10 == 0 ? -1 : random.Next(4)).ToArray();
+        string[] names = ["a", "b", "c", "d"];
+        using var y = Column.Wrap(codes.Select(c => 10.0 * (c + 1)).ToArray());
+        var t = DataTable.Create().Add("c", Column.Categorical(codes.Select(c => c < 0 ? null : names[c]).ToArray(), names)).Add("y", y).Build();
+        var hits = new Interaction.SeriesHit[4];
+        foreach (var reverse in new[] { false, true })
+        {
+            var probe = new BandProbe(4);
+            var spec = Spec(t, new PointLayerSpec { X = t.Cat("c").ToColumnRef(), Y = t.Col<double>("y") }, new CustomLayerSpec(probe)) with
+            {
+                ScaleX = Scale.Band() with { Reverse = reverse },
+            };
+
+            var list = plan.Render(spec);
+
+            _ = Assert.IsType<IndexedPointPlan>(plan.Layers[0]);
+            Assert.Equal(0, list.Markers.Length);
+            Assert.Equal(codes.Count(c => c >= 0), list.ResidentRuns.ToArray().Sum(r => r.Count));
+            for (var c = 0; c < 4; c++)
+            {
+                var cursor = new Vector2((float)(probe.Starts[c] + (probe.Width / 2)), Size - (10 * (c + 1)));
+                var hit = Assert.Single(hits[..plan.HitTest(0, 0, cursor, 1, Interaction.HitMode.XY, hits)]);
+                Assert.Equal(((double)c, 10.0 * (c + 1)), (hit.X, hit.Y));
+                Assert.InRange(hit.Distance, 0, 1e-3);
             }
         }
     }

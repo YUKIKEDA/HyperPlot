@@ -307,6 +307,29 @@ public sealed class PlotWorkerPool : IDisposable
     }
 
     /// <summary>
+    /// Starts writing a column of categories' numbers as a numeric column (design §5.5.2 "行 R3e1 のカテゴリの x", Issue #800
+    /// Decision 2), a chunk a job. Does not wait.
+    /// </summary>
+    internal void StartCategoryNumbers(CategoricalColumn x, CategoryNumbers result)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (x.ChunkCount == 0)
+        {
+            result.Source.TrySetResult();
+            return;
+        }
+
+        var work = new CategoryNumbersWork(this, x, result);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _works = [.. _works, work];
+        }
+
+        Wake();
+    }
+
+    /// <summary>
     /// Starts the pass that finds each category's first, last, least, and greatest y (design §5.5.3 "カテゴリの x の line と
     /// step", row R3e1): a chunk of the Y column a worker turn, at the version the column has now. A Y column of no chunk ends
     /// at once.

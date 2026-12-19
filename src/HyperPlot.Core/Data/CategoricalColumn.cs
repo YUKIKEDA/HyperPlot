@@ -13,6 +13,9 @@ public sealed class CategoricalColumn : Column
     /// <summary>Where each category's rows lie, found once (row G7c): the column never changes.</summary>
     internal CategoryRuns? Runs;
 
+    // The numbers as a numeric column for the index path (row R3e1), written once: the column never changes.
+    private CategoryNumbers? _numbers;
+
     private CategoricalColumn(int[] codes, string[] categories)
         : base(codes.Length) => (_codes, _categories) = (codes, categories);
 
@@ -153,6 +156,29 @@ public sealed class CategoricalColumn : Column
     /// <inheritdoc />
     internal override int AddSeries<TY>(M4Batch batch, MinMaxPyramid<TY> y, M4Point[] destination, RowRange rows) =>
         throw new InvalidOperationException("A categorical column is not an X of M4: the compile keeps it to a band scale's bars.");
+
+    /// <summary>
+    /// Returns the column's numbers as a numeric column for the index path (design §5.5.2 "行 R3e1 のカテゴリの x", Issue #800
+    /// Decision 2), started on the pool's workers the first time; NaN for a missing value. Made again when a pass failed, as
+    /// when its pool was disposed.
+    /// </summary>
+    internal CategoryNumbers Numbers(PlotWorkerPool pool)
+    {
+        var made = Volatile.Read(ref _numbers);
+        if (made is not null && !made.Completion.IsFaulted)
+        {
+            return made;
+        }
+
+        var numbers = new CategoryNumbers(Length);
+        if (Interlocked.CompareExchange(ref _numbers, numbers, made) != made)
+        {
+            return Volatile.Read(ref _numbers)!;
+        }
+
+        pool.StartCategoryNumbers(this, numbers);
+        return numbers;
+    }
 
     /// <inheritdoc />
     internal override GatherChannel MakeGather(ReadOnlySpan<long> counts) => new GatherChannel.CategoryGather(this, counts);

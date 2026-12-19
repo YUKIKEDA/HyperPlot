@@ -146,6 +146,10 @@ internal sealed class CategoryLinePlan : LayerPlan
     private CategoryPath? _done;
     private CategoryPath? _making;
 
+    // The points the last recording drew, kept for the hit test (design §6.3, Issue #800 Decision 3).
+    private Drawn[] _drawn = [];
+    private int _drawnCount;
+
     public CategoryLinePlan(LineLayerSpec spec, RowRange rows)
         : base(spec, rows) => SetColumns(spec.X.Column, spec.Y.Column);
 
@@ -162,6 +166,63 @@ internal sealed class CategoryLinePlan : LayerPlan
     public override LayerReadiness Poll(LayerIndexes indexes) => CategoryPath.Step(ref _done, ref _making, Columns[1], Categories, Rows, indexes);
 
     internal override Color HitColor(int series) => Stroke(Style).Color;
+
+    /// <summary>
+    /// Answers from the points the last recording drew (design §6.3 "カテゴリの x の line・step", Issue #800 Decision 3): in
+    /// <see cref="Interaction.HitMode.X"/> the point nearest the cursor's x, the one nearest its y among those as near in x;
+    /// in <see cref="Interaction.HitMode.XY"/> the point nearest the cursor within the radius. At most four points a category
+    /// in view, or a pixel column when bands are under a pixel. The statistics of a range read no categorical line.
+    /// </summary>
+    internal override void Hit(ref HitScan scan)
+    {
+        if (scan.Summing || _drawnCount == 0)
+        {
+            return;
+        }
+
+        var xMode = scan.Mode == Interaction.HitMode.X;
+        var (best, bestAcross, index) = (xMode ? double.PositiveInfinity : scan.Radius, double.PositiveInfinity, -1);
+        for (var i = 0; i < _drawnCount; i++)
+        {
+            var (dx, dy) = (Math.Abs(_drawn[i].Along - scan.Along), Math.Abs(_drawn[i].Across - scan.Across));
+            if (xMode)
+            {
+                if (dx < best || (dx == best && dy < bestAcross))
+                {
+                    (best, bestAcross, index) = (dx, dy, i);
+                }
+            }
+            else
+            {
+                var distance = Math.Sqrt((dx * dx) + (dy * dy));
+                if (distance < best)
+                {
+                    (best, index) = (distance, i);
+                }
+            }
+        }
+
+        if (index >= 0)
+        {
+            var point = _drawn[index];
+            scan.Add(0, point.Row, point.Code, point.Y, scan.Distance(point.Along, point.Across), derived: false, provisional: false);
+        }
+    }
+
+    /// <summary>
+    /// Returns where a hover marks a hit: the middle of its category's band, or the middle of the pixel column the band starts
+    /// in when bands are under a pixel, as the recording draws the point.
+    /// </summary>
+    internal override double HitAlong(in GeomFrame.Axis x, in Interaction.SeriesHit hit)
+    {
+        if (x.Band is not { } band)
+        {
+            return double.NaN;
+        }
+
+        var (a, b) = CategoryHits.Line(x);
+        return CategoryHits.Wide(a, band) ? BandAlong(x, (int)hit.X) : Math.Floor((a * band.Position((int)hit.X)) + b) + 0.5;
+    }
 
     /// <summary>Gets the rows as a selection reads them (design §6.4): each at the middle of its category's band.</summary>
     internal override SelectionShape? Shape => new(ShapeKind.Point, Columns[0], null, Columns[1], Rows, Sorted: false);
@@ -180,6 +241,7 @@ internal sealed class CategoryLinePlan : LayerPlan
 
     public override void Record(RecordContext context)
     {
+        _drawnCount = 0;
         if (_done is not { } path || context.X.Band is not { Count: > 0 } band)
         {
             return;
@@ -197,6 +259,11 @@ internal sealed class CategoryLinePlan : LayerPlan
         // The categories drawn, by number: those in view, or those whose band starts in one of the panel's pixel columns.
         var (first, last) = wide ? band.Visible(a, b, axis.Offset, axis.Size) : Starting(a, b, axis, band);
         var line = context.Points(8 * ((wide ? Math.Max(last - first + 1, 0) : axis.Size) + 2));
+        if (_drawn.Length < line.Length)
+        {
+            _drawn = new Drawn[line.Length];
+        }
+
         var count = 0;
         var broken = false;
         if (first <= last)
@@ -246,6 +313,7 @@ internal sealed class CategoryLinePlan : LayerPlan
 
     public override void Release()
     {
+        _drawnCount = 0;
         _done?.Free();
         _making?.Free();
         (_done, _making) = (null, null);
@@ -281,7 +349,7 @@ internal sealed class CategoryLinePlan : LayerPlan
     /// categories from the pyramids' levels, and the last row of its last category, in the order of the categories' numbers
     /// and then the rows. The column's points stand at its middle, as the other geoms over categories draw such a column.
     /// </summary>
-    private static void PixelColumns(
+    private void PixelColumns(
         RecordContext context,
         CategoryPath path,
         double a,
@@ -333,7 +401,7 @@ internal sealed class CategoryLinePlan : LayerPlan
     }
 
     /// <summary>Writes one category's points at a pixel along.</summary>
-    private static void Cell(RecordContext context, CategoryCells cells, long c, double along, Span<Vector2> line, ref int count, ref bool broken) =>
+    private void Cell(RecordContext context, CategoryCells cells, long c, double along, Span<Vector2> line, ref int count, ref bool broken) =>
         Four(
             context,
             along,
@@ -350,17 +418,7 @@ internal sealed class CategoryLinePlan : LayerPlan
     /// Writes up to four points at a pixel along, in the order of their categories and then their rows, a row once (design
     /// §5.5.1 "出力"): a NaN y is not written and breaks the line before the next point written (M4's <c>Break</c>).
     /// </summary>
-    private static void Four(
-        RecordContext context,
-        double along,
-        Entry e0,
-        Entry e1,
-        Entry e2,
-        Entry e3,
-        Span<Vector2> line,
-        ref int count,
-        ref bool broken
-    )
+    private void Four(RecordContext context, double along, Entry e0, Entry e1, Entry e2, Entry e3, Span<Vector2> line, ref int count, ref bool broken)
     {
         Span<Entry> entries = [e0, e1, e2, e3];
         for (var i = 1; i < entries.Length; i++)
@@ -392,7 +450,9 @@ internal sealed class CategoryLinePlan : LayerPlan
             }
 
             broken = false;
-            line[count++] = new Vector2(x, (float)context.PixelY(entry.Y - context.YOrigin));
+            var across = context.PixelY(entry.Y - context.YOrigin);
+            line[count++] = new Vector2(x, (float)across);
+            _drawn[_drawnCount++] = new Drawn(along, across, entry.Row, entry.Cell, entry.Y);
         }
     }
 
@@ -431,6 +491,9 @@ internal sealed class CategoryLinePlan : LayerPlan
 
         return buffer[..count];
     }
+
+    /// <summary>A point drawn: its pixels along and across, its row, its category, and its y.</summary>
+    private readonly record struct Drawn(double Along, double Across, long Row, long Code, double Y);
 
     /// <summary>A point of a category: its category, its row (−1 for none), and its y.</summary>
     private readonly record struct Entry(long Cell, long Row, double Y)

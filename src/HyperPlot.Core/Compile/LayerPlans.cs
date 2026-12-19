@@ -1525,8 +1525,12 @@ internal abstract class LayerPlan
             );
         }
 
-        // The index is built over the stored values of both columns.
-        CheckStored(data, point.X, index, "the x of a point layer of more than 131,072 rows");
+        // The index is built over the stored values of both columns, or over the numbers of a categorical x (row R3e1).
+        if (point.X.Column is not CategoricalColumn)
+        {
+            CheckStored(data, point.X, index, "the x of a point layer of more than 131,072 rows");
+        }
+
         CheckStored(data, point.Y, index, "the y of a point layer of more than 131,072 rows");
     }
 

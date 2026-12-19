@@ -43,36 +43,25 @@ public sealed class PlotBuilder
     /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
     public PlotBuilder Line<TX, TY>(ColumnRef<TX> x, ColumnRef<TY> y, Action<LineBuilder>? configure = null)
         where TX : unmanaged, INumber<TX>
-        where TY : unmanaged, INumber<TY>
-    {
-        ThrowIfBuilt();
-        CheckReference(x, nameof(x));
-        CheckReference(y, nameof(y));
-        if (y.Column is not Column<TY>)
-        {
-            throw new ArgumentException(
-                $"The Y column \"{_data.GetName(y.Index)}\" is a {y.Column.KindName}; a line's Y is a stored column.",
-                nameof(y)
-            );
-        }
+        where TY : unmanaged, INumber<TY> => AddLine(x, y, configure);
 
-        var style = new LineBuilder();
-        configure?.Invoke(style);
-        RenderList.ValidateStyle(style.Style.Resolve(default));
-        _layers.Add(
-            new LineLayerSpec
-            {
-                X = x,
-                Y = y,
-                Style = style.Style,
-                Label = style.LabelText,
-                ColorBy = Channel(style.ColorByRef),
-                Position = style.PositionValue,
-            }
-        );
-        Secondary(style.SecondaryXValue, style.SecondaryYValue);
-        return this;
-    }
+    /// <summary>
+    /// Adds a line layer over categories (design §4.2, §5.5.3, row R3e1): its points joined in the order of the categories'
+    /// numbers, the rows of one category in row order, each at the middle of its category's band. Put a band scale on x
+    /// (<see cref="Scale.Band"/>).
+    /// </summary>
+    /// <typeparam name="TY">The element type of the Y column.</typeparam>
+    /// <param name="x">The categorical X column.</param>
+    /// <param name="y">The Y column: a stored <see cref="Column{T}"/>.</param>
+    /// <param name="configure">Sets the stroke; called once, here.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentException">
+    /// A reference is <see langword="default"/> or names another table, <paramref name="y"/> is not a <see cref="Column{T}"/>,
+    /// or the stroke is out of range (design §5.1).
+    /// </exception>
+    /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
+    public PlotBuilder Line<TY>(CategoryRef x, ColumnRef<TY> y, Action<LineBuilder>? configure = null)
+        where TY : unmanaged, INumber<TY> => AddLine(x.ToColumnRef(), y, configure);
 
     /// <summary>Adds a step layer, drawn after the layers added before it (design §5.5.3).</summary>
     /// <typeparam name="TX">The element type of the X column.</typeparam>
@@ -90,32 +79,27 @@ public sealed class PlotBuilder
     /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
     public PlotBuilder Step<TX, TY>(ColumnRef<TX> x, ColumnRef<TY> y, StepMode mode = StepMode.After, Action<LineBuilder>? configure = null)
         where TX : unmanaged, INumber<TX>
-        where TY : unmanaged, INumber<TY>
-    {
-        ThrowIfBuilt();
-        CheckReference(x, nameof(x));
-        CheckStored(y, nameof(y), "a step's Y");
-        if ((uint)mode > (uint)StepMode.Middle)
-        {
-            throw new ArgumentOutOfRangeException(nameof(mode), mode, "The mode is a named value.");
-        }
+        where TY : unmanaged, INumber<TY> => AddStep(x, y, mode, configure);
 
-        var style = Stroke(configure);
-        _layers.Add(
-            new StepLayerSpec
-            {
-                X = x,
-                Y = y,
-                Style = style.Style,
-                Mode = mode,
-                Label = style.LabelText,
-                ColorBy = Channel(style.ColorByRef),
-                Position = style.PositionValue,
-            }
-        );
-        Secondary(style.SecondaryXValue, style.SecondaryYValue);
-        return this;
-    }
+    /// <summary>
+    /// Adds a step layer over categories (design §4.2, §5.5.3, row R3e1): its points in the order of the categories' numbers,
+    /// the rows of one category in row order, each at the middle of its category's band, and the turns between them. Put a
+    /// band scale on x (<see cref="Scale.Band"/>).
+    /// </summary>
+    /// <typeparam name="TY">The element type of the Y column.</typeparam>
+    /// <param name="x">The categorical X column.</param>
+    /// <param name="y">The Y column: a stored <see cref="Column{T}"/>.</param>
+    /// <param name="mode">Where the line turns between two points.</param>
+    /// <param name="configure">Sets the stroke and the label; called once, here.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentException">
+    /// A reference is <see langword="default"/> or names another table, <paramref name="y"/> is not a <see cref="Column{T}"/>,
+    /// or the stroke is out of range (design §5.1).
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="mode"/> is not a named value.</exception>
+    /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
+    public PlotBuilder Step<TY>(CategoryRef x, ColumnRef<TY> y, StepMode mode = StepMode.After, Action<LineBuilder>? configure = null)
+        where TY : unmanaged, INumber<TY> => AddStep(x.ToColumnRef(), y, mode, configure);
 
     /// <summary>Adds an area layer: the region between y and a baseline, filled (design §5.5.3).</summary>
     /// <typeparam name="TX">The element type of the X column.</typeparam>
@@ -295,7 +279,24 @@ public sealed class PlotBuilder
     /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
     public PlotBuilder Point<TX, TY>(ColumnRef<TX> x, ColumnRef<TY> y, Action<PointBuilder>? configure = null)
         where TX : unmanaged, INumber<TX>
-        where TY : unmanaged, INumber<TY>
+        where TY : unmanaged, INumber<TY> => AddPoint(x, y, configure);
+
+    /// <summary>
+    /// Adds a point layer over categories (design §4.2, §5.5.2, row R3e1): a marker at the middle of each row's category's
+    /// band and its y. Put a band scale on x (<see cref="Scale.Band"/>).
+    /// </summary>
+    /// <typeparam name="TY">The element type of the y column.</typeparam>
+    /// <param name="x">The categorical column of the points' x.</param>
+    /// <param name="y">The column of the points' y.</param>
+    /// <param name="configure">Sets the color, the size, the shape, the opacity, the label, and the density; called once, here.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentException">A reference is <see langword="default"/> or names another table.</exception>
+    /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
+    public PlotBuilder Point<TY>(CategoryRef x, ColumnRef<TY> y, Action<PointBuilder>? configure = null)
+        where TY : unmanaged, INumber<TY> => AddPoint(x.ToColumnRef(), y, configure);
+
+    /// <summary>Adds a point layer over an x of any kind; <see cref="Point{TX, TY}"/> says what it checks.</summary>
+    private PlotBuilder AddPoint(ColumnRef x, ColumnRef y, Action<PointBuilder>? configure)
     {
         ThrowIfBuilt();
         CheckReference(x, nameof(x));
@@ -1143,6 +1144,68 @@ public sealed class PlotBuilder
         {
             throw new ArgumentOutOfRangeException(name, value, "The value is finite.");
         }
+    }
+
+    /// <summary>Adds a line layer over an x of any kind; <see cref="Line{TX, TY}"/> says what it checks.</summary>
+    private PlotBuilder AddLine<TY>(ColumnRef x, ColumnRef<TY> y, Action<LineBuilder>? configure)
+        where TY : unmanaged, INumber<TY>
+    {
+        ThrowIfBuilt();
+        CheckReference(x, nameof(x));
+        CheckReference(y, nameof(y));
+        if (y.Column is not Column<TY>)
+        {
+            throw new ArgumentException(
+                $"The Y column \"{_data.GetName(y.Index)}\" is a {y.Column.KindName}; a line's Y is a stored column.",
+                nameof(y)
+            );
+        }
+
+        var style = new LineBuilder();
+        configure?.Invoke(style);
+        RenderList.ValidateStyle(style.Style.Resolve(default));
+        _layers.Add(
+            new LineLayerSpec
+            {
+                X = x,
+                Y = y,
+                Style = style.Style,
+                Label = style.LabelText,
+                ColorBy = Channel(style.ColorByRef),
+                Position = style.PositionValue,
+            }
+        );
+        Secondary(style.SecondaryXValue, style.SecondaryYValue);
+        return this;
+    }
+
+    /// <summary>Adds a step layer over an x of any kind; <see cref="Step{TX, TY}"/> says what it checks.</summary>
+    private PlotBuilder AddStep<TY>(ColumnRef x, ColumnRef<TY> y, StepMode mode, Action<LineBuilder>? configure)
+        where TY : unmanaged, INumber<TY>
+    {
+        ThrowIfBuilt();
+        CheckReference(x, nameof(x));
+        CheckStored(y, nameof(y), "a step's Y");
+        if ((uint)mode > (uint)StepMode.Middle)
+        {
+            throw new ArgumentOutOfRangeException(nameof(mode), mode, "The mode is a named value.");
+        }
+
+        var style = Stroke(configure);
+        _layers.Add(
+            new StepLayerSpec
+            {
+                X = x,
+                Y = y,
+                Style = style.Style,
+                Mode = mode,
+                Label = style.LabelText,
+                ColorBy = Channel(style.ColorByRef),
+                Position = style.PositionValue,
+            }
+        );
+        Secondary(style.SecondaryXValue, style.SecondaryYValue);
+        return this;
     }
 
     private static LineBuilder Stroke(Action<LineBuilder>? configure)
