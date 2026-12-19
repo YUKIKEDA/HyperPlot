@@ -162,7 +162,9 @@ internal abstract class LayerPlan
     public static LayerPlan CreateGeom(LayerSpec spec, PlanBuild build, RowRange rows) =>
         spec switch
         {
+            LineLayerSpec { X.Column: CategoricalColumn } line => new CategoryLinePlan(line, rows),
             LineLayerSpec line => new LinePlan(line, build, rows),
+            StepLayerSpec { X.Column: CategoricalColumn } step => new CategoryLinePlan(step, rows),
             StepLayerSpec step => new StepPlan(step, build, rows),
             AreaLayerSpec area => new AreaPlan(area, build, rows),
             BandLayerSpec band => new BandPlan(band, build, rows),
@@ -309,11 +311,12 @@ internal abstract class LayerPlan
             {
                 CheckReference(data, buffer[c], index, ofX ? "x channel" : "y channel");
 
-                // Categories go on x of bars, text, error bars, and vertical rules only (design §4.2, rows G7b, G8, G5a).
-                if (buffer[c].Column is CategoricalColumn && !(ofX && layer is BarLayerSpec or TextLayerSpec or ErrorBarLayerSpec or RuleLayerSpec))
+                // Categories go on x of bars, text, error bars, vertical rules, lines, steps, and points only (design §4.2, rows
+                // G7b, G8, G5a, R3e1); never on y, which a flip draws (Issue #504 Decision 3).
+                if (buffer[c].Column is CategoricalColumn && !(ofX && TakesCategories(layer)))
                 {
                     throw new ArgumentException(
-                        $"The {(ofX ? "x" : "y")} column \"{data.GetName(buffer[c].Index)}\" of layer {index} is a CategoricalColumn; categories go on x of bars, text, error bars, and vertical rules only (a {layer.GetType().Name} here)."
+                        $"The {(ofX ? "x" : "y")} column \"{data.GetName(buffer[c].Index)}\" of layer {index} is a CategoricalColumn; categories go on x of bars, text, error bars, vertical rules, lines, steps, and points only, and a flip puts them up the side (a {layer.GetType().Name} here)."
                     );
                 }
             }
@@ -416,6 +419,10 @@ internal abstract class LayerPlan
         ValidateStat(layer, index);
     }
 
+    /// <summary>Returns whether a geom takes categories on x (design §4.2, rows G7b, G8, G5a, R3e1).</summary>
+    private static bool TakesCategories(LayerSpec layer) =>
+        layer is BarLayerSpec or TextLayerSpec or ErrorBarLayerSpec or RuleLayerSpec or LineLayerSpec or StepLayerSpec or PointLayerSpec;
+
     /// <summary>
     /// Returns how a layer places its elements (design §4.1, row G5a): its position's kind, or the geom's default, a stack for
     /// a bar or an area split by categories. Allocates nothing.
@@ -430,13 +437,18 @@ internal abstract class LayerPlan
             _ => PositionKind.Identity,
         };
 
-    /// <summary>Returns the categorical x of a bar, an error bar, or a vertical rule, or null (rows G7b and G5a).</summary>
+    /// <summary>
+    /// Returns the categorical x of a geom that keeps a cell a category (rows G7b, G5a, R3e1): a bar, an error bar, a vertical
+    /// rule, a line, or a step; or null.
+    /// </summary>
     public static CategoricalColumn? CategoricalX(LayerSpec layer) =>
         layer switch
         {
             BarLayerSpec { X.Column: CategoricalColumn x } => x,
             ErrorBarLayerSpec { X.Column: CategoricalColumn x } => x,
             RuleLayerSpec { X.IsDefault: false, X.Column: CategoricalColumn x } => x,
+            LineLayerSpec { X.Column: CategoricalColumn x } => x,
+            StepLayerSpec { X.Column: CategoricalColumn x } => x,
             _ => null,
         };
 
@@ -483,6 +495,14 @@ internal abstract class LayerPlan
         {
             throw new ArgumentException(
                 $"The Stat of layer {index} is a {layer.Stat.GetType().Name}; the plot compiles the stats of rows G5b and G5c (Bin, Count, Summary, Density, Smooth, Bin2D)."
+            );
+        }
+
+        // A line's and a step's stats read a numeric x: over categories they draw the rows as they are (row R3e1).
+        if (layer is LineLayerSpec { X.Column: CategoricalColumn } or StepLayerSpec { X.Column: CategoricalColumn })
+        {
+            throw new ArgumentException(
+                $"Layer {index} is a {layer.GetType().Name} over a categorical x with a {layer.Stat.GetType().Name}; a line's and a step's stats read a numeric x (design §4.1)."
             );
         }
 
@@ -782,7 +802,7 @@ internal abstract class LayerPlan
                 if (CategoricalX(layer) is { } x && (long)categories.CategoryCount * x.CategoryCount > MaxCategoryCells)
                 {
                     throw new ArgumentException(
-                        $"Layer {index} splits {x.CategoryCount} categories of x by {categories.CategoryCount} of {name}; the cells of bars, error bars, and rules over categories split by color hold at most {MaxCategoryCells} (2^24) of them (design §5.5.3). Data of more is drawn as a density (row R3g)."
+                        $"Layer {index} splits {x.CategoryCount} categories of x by {categories.CategoryCount} of {name}; the cells of bars, error bars, rules, lines, and steps over categories split by color hold at most {MaxCategoryCells} (2^24) of them (design §5.5.3). Data of more is drawn as a density (row R3g)."
                     );
                 }
             }
@@ -1747,6 +1767,7 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     private double[] _values = new double[64];
     private double[] _mapped = new double[64];
     private Vector2[] _points = new Vector2[64];
+    private Vector2[] _stepPoints = [];
     private Color[] _markerColors = [];
     private float[] _markerSizes = [];
     private MarkerShape[] _markerShapes = [];
@@ -2138,6 +2159,34 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     }
 
     /// <summary>
+    /// Writes the pixels along of the middles of the bands of a run of a categorical column's rows, <paramref name="length"/>
+    /// from <paramref name="first"/>, into a buffer kept from frame to frame (row R3e1, Issue #504 Decision 10): row
+    /// <paramref name="first"/> + i at i, NaN for a missing category or an x that is not a band.
+    /// </summary>
+    public ReadOnlySpan<double> BandMiddlesInto(CategoricalColumn column, ref double[] pixels, int first, int length)
+    {
+        Ensure(ref pixels, length);
+        var mapped = pixels.AsSpan(0, length);
+        if (X.Band is not { } band)
+        {
+            mapped.Fill(double.NaN);
+            return mapped;
+        }
+
+        // A band's pixels are linear in its position: pixel(j) = a · j + b, its middle at j + Width / 2.
+        var b = PixelX(0 - XOrigin);
+        var a = PixelX(1 - XOrigin) - b;
+        b += a * band.Width / 2;
+        for (var i = 0; i < length; i++)
+        {
+            var code = column.GetCode(first + i);
+            mapped[i] = code < 0 ? double.NaN : (a * band.Position(code)) + b;
+        }
+
+        return mapped;
+    }
+
+    /// <summary>
     /// Maps a run of a column's elements, <paramref name="length"/> from <paramref name="first"/>, to pixels on one axis into
     /// one of four buffers kept from frame to frame (a segment's and a text's columns, design §5.5.3): element
     /// <paramref name="first"/> + i at i. A part of a split layer maps only its run (Issue #459).
@@ -2173,6 +2222,16 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     {
         Ensure(ref _points, length);
         return _points;
+    }
+
+    /// <summary>
+    /// Gets a second point buffer of at least a length, kept from frame to frame: a step over categories turns the points of
+    /// <see cref="Points"/> into it (row R3e1).
+    /// </summary>
+    public Span<Vector2> StepPoints(int length)
+    {
+        Ensure(ref _stepPoints, length);
+        return _stepPoints;
     }
 
     /// <summary>Gets a trapezoid buffer of at least a length.</summary>

@@ -496,6 +496,10 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
         pool.StartCategoryExtremes(x, this, rows);
 
     /// <inheritdoc />
+    internal override CategoryCells StartCategoryCells(CategoricalColumn x, PlotWorkerPool pool, RowRange rows) =>
+        pool.StartCategoryCells(x, this, rows);
+
+    /// <inheritdoc />
     internal override GatherChannel MakeGather(ReadOnlySpan<long> counts) => new GatherChannel.StoredGather<T>(this, counts);
 
     /// <summary>Returns a chunk's generation, which <see cref="Invalidate(long, long)"/> raises (design §3.2).</summary>

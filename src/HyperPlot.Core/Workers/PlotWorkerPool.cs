@@ -307,6 +307,33 @@ public sealed class PlotWorkerPool : IDisposable
     }
 
     /// <summary>
+    /// Starts the pass that finds each category's first, last, least, and greatest y (design §5.5.3 "カテゴリの x の line と
+    /// step", row R3e1): a chunk of the Y column a worker turn, at the version the column has now. A Y column of no chunk ends
+    /// at once.
+    /// </summary>
+    internal CategoryCells StartCategoryCells<T>(CategoricalColumn x, Column<T> y, RowRange rows)
+        where T : unmanaged, INumber<T>
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var result = new CategoryCells(x.CategoryCount, y.Version);
+        if (y.ChunkCount == 0)
+        {
+            result.Source.TrySetResult();
+            return result;
+        }
+
+        var work = new CategoryCellsWork<T>(this, x, y, result, rows);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _works = [.. _works, work];
+        }
+
+        Wake();
+        return result;
+    }
+
+    /// <summary>
     /// Extracts M4 for every series of a batch between the same boundaries, the series spread over the workers and the
     /// calling thread, and returns when all have ended (design §5.5.1, §8.1). The workers take these jobs before pyramid
     /// chunks, and the caller takes jobs too, so the wait is at most one chunk a worker is building. Allocates nothing.
