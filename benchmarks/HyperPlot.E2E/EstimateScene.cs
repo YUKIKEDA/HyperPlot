@@ -30,8 +30,9 @@ namespace HyperPlot.E2E;
 /// missed, and hit so far over the engines, with the layer's trial, wait, and reason. The product counts no trial, so the
 /// scene follows the layer's state after each frame as <c>DensitySwitch.Follow</c> does, on the frame's start time: a trial
 /// starts when the layer goes on one; a trial that ran out (off it on raw points, or a density 1.5 s or more after it began)
-/// starts the watch; a density by the time in the watch, under 3 s after the trial began, is a miss; raw points through 3 s
-/// a hit. The column of the band reads 1 for a density the time made and 0.8 otherwise.
+/// starts the watch; a density that makes the wait grow is a miss (at the cap of the wait, a density by the time in the
+/// watch, under 3 s after the trial began); raw points through 3 s a hit. A trial the layer was on before the scene
+/// recorded counts no hit. The column of the band reads 1 for a density the time made and 0.8 otherwise.
 /// </remarks>
 internal static class EstimateScene
 {
@@ -351,7 +352,10 @@ internal static class EstimateScene
 
     /// <summary>
     /// Follows one engine's layer through its trials from its state after each drawn frame, as <c>DensitySwitch.Follow</c>
-    /// moves it (design §5.5.2 "試しに戻す", "外れと当たり"), and counts the trials started, the misses, and the hits.
+    /// moves it (design §5.5.2 "試しに戻す", "外れと当たり"), and counts the trials started, the misses, and the hits. A miss
+    /// is a wait that grew, or a density by the time in the watch at the cap of the wait, where the wait stays. A trial
+    /// already on at the first frame seen began before the scene recorded: its start is not known, so its watch counts no
+    /// hit, and its miss is read off the wait alone.
     /// </summary>
     private struct Follower
     {
@@ -359,15 +363,17 @@ internal static class EstimateScene
         private bool _on;
         private bool _density;
         private bool _watching;
+        private bool _unknown;
         private long _start;
+        private TimeSpan _wait;
 
         /// <summary>Takes the layer's state after a drawn frame that began at a timestamp of <see cref="Stopwatch"/>.</summary>
         public void See(DensitySwitch layer, long now, ref Counts counts)
         {
-            var (on, density) = (layer.OnTrial, layer.Density);
+            var (on, density, wait) = (layer.OnTrial, layer.Density, layer.Wait);
             if (!_seen)
             {
-                (_seen, _on, _density) = (true, on, density);
+                (_seen, _on, _density, _unknown, _wait) = (true, on, density, on, wait);
                 return;
             }
 
@@ -376,26 +382,28 @@ internal static class EstimateScene
 
             // Off the trial on raw points, or a density at or past its end: the trial ran out and the watch began; a density
             // before its end cut it short.
-            if (_on && !on && (!density || elapsed >= trial))
+            if (_on && !on && (!density || _unknown || elapsed >= trial))
             {
                 _watching = true;
             }
 
             if (!_on && on)
             {
-                (counts.Trials, _start, _watching) = (counts.Trials + 1, now, false);
+                (counts.Trials, _start, _watching, _unknown) = (counts.Trials + 1, now, false, false);
             }
             else if (!_density && density)
             {
-                counts.Misses += _watching && layer.Why == DensitySwitch.Reason.Time && elapsed < 2 * trial ? 1 : 0;
-                _watching = false;
+                var capped = wait == _wait && wait == TimeSpan.FromSeconds(8);
+                var watched = _watching && !_unknown && layer.Why == DensitySwitch.Reason.Time && elapsed < 2 * trial;
+                counts.Misses += wait > _wait || (capped && watched) ? 1 : 0;
+                (_watching, _unknown) = (false, false);
             }
-            else if (_watching && !density && elapsed >= 2 * trial)
+            else if (_watching && !_unknown && !density && elapsed >= 2 * trial)
             {
                 (counts.Hits, _watching) = (counts.Hits + 1, false);
             }
 
-            (_on, _density) = (on, density);
+            (_on, _density, _wait) = (on, density, wait);
         }
 
         /// <summary>The counts over the engines so far.</summary>
