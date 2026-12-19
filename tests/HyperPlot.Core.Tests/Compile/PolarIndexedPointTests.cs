@@ -525,6 +525,71 @@ public sealed class PolarIndexedPointTests : IDisposable
     }
 
     /// <summary>
+    /// A cell's density in the ring takes its points as even along its radius pixels and counts those of the part in
+    /// [0, R − r0] only (design §5.5.2 "ρ", Issue #806 Decision 13): a cell that barely touches the ring gives the density
+    /// its own points have there, that of a cell holding just them, not its whole count over the sliver.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The polar transform of R = 540, r0 = 0 (L = 3,393).
+    ///
+    /// Steps:
+    /// - Take the densities of (count, Δa, c0, c1): (1,100, 10, 539, 649), a pixel of 110 in the ring, and (10, 10, 539,
+    ///   540), its share alone; (1,000, 10, −99, 1) and (10, 10, 0, 1) at the inner edge; (1,000, 10, 100, 110), inside;
+    ///   (5, 10, 100, 100), of no width; and (1,000, 10, 545, 560), past the ring.
+    ///
+    /// Expected:
+    /// - The cell past the outer edge has its share's density, 10 ÷ 9.99 ≈ 1.0 (its whole count over the sliver would be
+    ///   about 110), and the one past the inner edge its share's, 10 (the sliver's 0.009 square pixels count as 1).
+    /// - Inside, 1,000 ÷ 19.444; of no width, 5 (all its points at one radius, over a pixel); past the ring, 0.
+    /// </remarks>
+    [Fact]
+    public void SectorDensity_OfACellAtTheEdge_IsItsOwnPointsDensity()
+    {
+        var polar = new PolarTransform(0, 0, 540, 0, Coord.Polar());
+        var sliver = DensityMath.SectorDensity(1_100, 10, 539, 649, polar);
+        Assert.Equal(DensityMath.SectorDensity(10, 10, 539, 540, polar), sliver, 1e-12);
+        Assert.Equal(10 / DensityMath.SectorArea(10, 539, 540, polar), sliver, 1e-12);
+        Assert.InRange(sliver, 0.99, 1.01);
+        Assert.Equal(DensityMath.SectorDensity(10, 10, 0, 1, polar), DensityMath.SectorDensity(1_000, 10, -99, 1, polar), 1e-12);
+        Assert.Equal(10, DensityMath.SectorDensity(1_000, 10, -99, 1, polar), 1e-12);
+        Assert.Equal(1_000 / 19.444, DensityMath.SectorDensity(1_000, 10, 100, 110, polar), 1e-2);
+        Assert.Equal(5, DensityMath.SectorDensity(5, 10, 100, 100, polar));
+        Assert.Equal(0, DensityMath.SectorDensity(1_000, 10, 545, 560, polar));
+    }
+
+    /// <summary>
+    /// The same density in the ring gives the same ρ whether the points stop at the ring's edge or go on past it (design
+    /// §5.5.2 "ρ", Issue #806 Decision 13): the cells that straddle the outer edge count only their points in the ring.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 131,073 seeded points with x over [0, 100] and y over [0, 100], the ring; then 262,146 with y over [0, 200], half
+    ///   of them past the ring, the same density in it.
+    ///
+    /// Steps:
+    /// - Render each headless as a polar Auto layer; read the part's largest bin.
+    ///
+    /// Expected:
+    /// - The second's ρ is within 1.5 times the first's, both above 0.
+    /// </remarks>
+    [Fact]
+    public void Rho_PointsPastTheRing_LeaveItAsInTheRing()
+    {
+        double RhoOf(int rows, double height)
+        {
+            var random = new Random(89);
+            var xs = Enumerable.Range(0, rows).Select(_ => random.NextDouble() * 100).ToArray();
+            var table = Table(xs, Enumerable.Range(0, rows).Select(_ => random.NextDouble() * height).ToArray());
+            using var renderer = Render(new NullBackend(), Polar(table, Layer()));
+            return Part(renderer).ScannedLargestBin;
+        }
+
+        var (inRing, past) = (RhoOf(Over, 100), RhoOf(2 * Over, 200));
+        Assert.True(inRing > 0 && past > 0 && past <= 1.5 * inRing, $"ρ {past} with points past the ring, {inRing} without.");
+    }
+
+    /// <summary>
     /// ρ comes from the cells that touch [0, R − r0] without the markers' reach, and n from the cells drawn (Issue #806
     /// Decision 7): a layer whose points lie just past the outer edge draws them, and has a ρ of 0.
     /// </summary>

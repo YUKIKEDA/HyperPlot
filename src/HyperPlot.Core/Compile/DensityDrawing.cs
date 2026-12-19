@@ -1336,6 +1336,25 @@ internal static class DensityMath
     }
 
     /// <summary>
+    /// Returns the points a square physical pixel of a polar panel's cell in the ring (design §5.5.2 "予算と時間の段" "ρ",
+    /// Issue #806 Decision 13): the cell's points taken as even along its radius pixels, those of the part cut to
+    /// [0, R − r0], over the area of that part's sector (<see cref="SectorArea"/>), at least a square pixel. A cell that
+    /// barely touches the ring gives the density its own points have there, not its whole count over a sliver.
+    /// </summary>
+    /// <param name="count">The cell's points.</param>
+    /// <param name="angle">The cell's width Δa in angle pixels.</param>
+    /// <param name="c0">The cell's least radius pixel.</param>
+    /// <param name="c1">The cell's greatest radius pixel.</param>
+    /// <param name="polar">The panel's polar transform.</param>
+    public static double SectorDensity(long count, double angle, double c0, double c1, in PolarTransform polar)
+    {
+        // A cell of no radius width holds its points at one radius: all of them are in the ring when it touches it.
+        var (low, high) = (Math.Max(0, c0), Math.Min(polar.Radius - polar.Inner, c1));
+        var share = c1 > c0 ? Math.Max(0, high - low) / (c1 - c0) : 1;
+        return count * share / Math.Max(1, SectorArea(angle, c0, c1, polar));
+    }
+
+    /// <summary>
     /// Returns a count normalized to the points of a square physical pixel: the count over the area of its bin or cell on
     /// the screen (design §5.5.2 "広さで正規化する"), so that the same density has the same value whatever the bin's level
     /// and whatever the part's range.

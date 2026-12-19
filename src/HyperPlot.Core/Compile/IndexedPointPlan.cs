@@ -1005,8 +1005,8 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// writes each cell's record of the view, its angle axis's base pixel wrapped into [0, L) unless the axis clamps
     /// (<see cref="AxisMap.Of"/>); keeps the cells whose points the recording draws, every cell whose box reaches the radius
     /// pixels drawn widened by a marker's reach, whatever its angle; and takes the load of the time step: n, the points of
-    /// the cells drawn, and ρ, the greatest count over its sector's area of the cells that touch [0, R − r0] without the
-    /// reach (Issue #806 Decision 7).
+    /// the cells drawn, and ρ, the greatest density in the ring (<see cref="DensityMath.SectorDensity"/>, Issue #806
+    /// Decision 13) of the cells that touch [0, R − r0] without the reach (Decision 7).
     /// </summary>
     private void ScanPolarCells(ReadOnlySpan<ResidentCell> cells, in AxisMap x, in AxisMap y, float diameter, in PolarTransform polar)
     {
@@ -1047,8 +1047,10 @@ internal sealed class IndexedPointPlan : LayerPlan
             if (radius.Touches(radiusCorner, radiusExtent))
             {
                 var (c0, c1) = (radius.Pixel(radiusCorner), radius.Pixel(radiusCorner + radiusExtent));
-                var area = DensityMath.SectorArea(Math.Abs(angleExtent * angle.PerUnit), Math.Min(c0, c1), Math.Max(c0, c1), polar);
-                rho = Math.Max(rho, cell.Count / Math.Max(1, area));
+                rho = Math.Max(
+                    rho,
+                    DensityMath.SectorDensity(cell.Count, Math.Abs(angleExtent * angle.PerUnit), Math.Min(c0, c1), Math.Max(c0, c1), polar)
+                );
             }
         }
 
