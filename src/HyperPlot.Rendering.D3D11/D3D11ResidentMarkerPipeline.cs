@@ -39,6 +39,11 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
     private ID3D11ShaderResourceView* _cellView;
     private int _cellCapacity;
 
+    // The turns of the polar cells' angle axes (row R3e2, Issue #806 Decision 9), one a cell of a polar run.
+    private ID3D11Buffer* _turns;
+    private ID3D11ShaderResourceView* _turnView;
+    private int _turnCapacity;
+
     // The buffer and the view of each slot of the cache's pages, 0 where the slot holds none. Pointers kept as integers:
     // an array cannot hold pointers.
     private nint[] _pages = [];
@@ -135,7 +140,7 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         ID3D11Buffer* buffer;
         _backend.Check(device->CreateBuffer(&constants, null, &buffer), "CreateBuffer");
         _constants = buffer;
-        _cellCapacity = 0;
+        (_cellCapacity, _turnCapacity) = (0, 0);
     }
 
     internal void Release()
@@ -154,6 +159,8 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         _tables.Clear();
         Release(ref _cellView);
         Release(ref _cells);
+        Release(ref _turnView);
+        Release(ref _turns);
         Release(ref _constants);
         Release(ref _rasterizer);
         Release(ref _overBlend);
@@ -166,7 +173,7 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         // compare against a freed address, which a new shader may take.
         _boundPixelShader = null;
         _boundVertexShader = null;
-        _cellCapacity = 0;
+        (_cellCapacity, _turnCapacity) = (0, 0);
     }
 
     /// <summary>
@@ -232,51 +239,65 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         }
     }
 
-    /// <summary>Sends the frame's cells' records, growing the buffer to twice its size when they do not fit.</summary>
-    internal void Upload(ReadOnlySpan<ResidentCellRecord> cells)
+    /// <summary>
+    /// Sends the frame's cells' records and its polar cells' turns (row R3e2), growing each buffer to twice its size when they
+    /// do not fit.
+    /// </summary>
+    internal void Upload(ReadOnlySpan<ResidentCellRecord> cells, ReadOnlySpan<ResidentCellTurn> turns)
     {
         // A list begins: the tables it draws with from now on are not the ones a new circle takes.
         _list++;
-        if (cells.IsEmpty)
+        Send(cells, ref _cells, ref _cellView, ref _cellCapacity);
+        Send(turns, ref _turns, ref _turnView, ref _turnCapacity);
+    }
+
+    // Sends the frame's structures into a dynamic structured buffer, made again at twice its capacity when they do not fit.
+    private void Send<T>(ReadOnlySpan<T> items, ref ID3D11Buffer* buffer, ref ID3D11ShaderResourceView* view, ref int capacity)
+        where T : unmanaged
+    {
+        if (items.IsEmpty)
         {
             return;
         }
 
-        if (cells.Length > _cellCapacity)
+        if (items.Length > capacity)
         {
-            Release(ref _cellView);
-            Release(ref _cells);
-            var capacity = Math.Max(cells.Length, Math.Max(64, _cellCapacity * 2));
+            Release(ref view);
+            Release(ref buffer);
+            var grown = Math.Max(items.Length, Math.Max(64, capacity * 2));
             var description = new D3D11_BUFFER_DESC
             {
-                ByteWidth = (uint)(capacity * sizeof(ResidentCellRecord)),
+                ByteWidth = (uint)(grown * sizeof(T)),
                 Usage = D3D11_USAGE.D3D11_USAGE_DYNAMIC,
                 BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
                 CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_WRITE,
                 MiscFlags = (uint)D3D11_RESOURCE_MISC_FLAG.D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
-                StructureByteStride = (uint)sizeof(ResidentCellRecord),
+                StructureByteStride = (uint)sizeof(T),
             };
-            ID3D11Buffer* buffer;
-            _backend.Check(_backend.Device->CreateBuffer(&description, null, &buffer), "CreateBuffer");
-            _cells = buffer;
-            var view = new D3D11_SHADER_RESOURCE_VIEW_DESC
+            ID3D11Buffer* made;
+            _backend.Check(_backend.Device->CreateBuffer(&description, null, &made), "CreateBuffer");
+            buffer = made;
+            var viewDescription = new D3D11_SHADER_RESOURCE_VIEW_DESC
             {
                 Format = DXGI_FORMAT.DXGI_FORMAT_UNKNOWN,
                 ViewDimension = D3D_SRV_DIMENSION.D3D11_SRV_DIMENSION_BUFFER,
             };
-            view.Buffer.FirstElement = 0;
-            view.Buffer.NumElements = (uint)capacity;
+            viewDescription.Buffer.FirstElement = 0;
+            viewDescription.Buffer.NumElements = (uint)grown;
             ID3D11ShaderResourceView* resourceView;
-            _backend.Check(_backend.Device->CreateShaderResourceView((ID3D11Resource*)_cells, &view, &resourceView), "CreateShaderResourceView");
-            _cellView = resourceView;
-            _cellCapacity = capacity;
+            _backend.Check(
+                _backend.Device->CreateShaderResourceView((ID3D11Resource*)made, &viewDescription, &resourceView),
+                "CreateShaderResourceView"
+            );
+            view = resourceView;
+            capacity = grown;
         }
 
-        // The mapped memory holds capacity records; the span bounds the copy to the records there are.
+        // The mapped memory holds capacity structures; the span bounds the copy to the ones there are.
         D3D11_MAPPED_SUBRESOURCE mapped;
-        _backend.Check(_backend.Context->Map((ID3D11Resource*)_cells, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
-        cells.CopyTo(new Span<ResidentCellRecord>(mapped.pData, _cellCapacity));
-        _backend.Context->Unmap((ID3D11Resource*)_cells, 0);
+        _backend.Check(_backend.Context->Map((ID3D11Resource*)buffer, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+        items.CopyTo(new Span<T>(mapped.pData, capacity));
+        _backend.Context->Unmap((ID3D11Resource*)buffer, 0);
     }
 
     /// <summary>
@@ -302,6 +323,8 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         context->PSSetConstantBuffers(1, 1, &constants);
         var cellView = _cellView;
         context->VSSetShaderResources(2, 1, &cellView);
+        var turnView = _turnView;
+        context->VSSetShaderResources(6, 1, &turnView);
 
         // The regions of the list's selections, which the vertex shader judges each center by (row R3c).
         var regions = _backend.Highlights.Regions;
@@ -388,6 +411,7 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
             values.PolarInverseLength = (float)(1.0 / circle.Length);
             values.PolarLength = (uint)circle.Length;
             values.PolarThetaIsY = circle.ThetaIsY ? 1u : 0u;
+            values.PolarTurns = (uint)circle.Turns;
         }
 
         D3D11_MAPPED_SUBRESOURCE mapped;
@@ -526,6 +550,7 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         context->VSSetShaderResources(3, 1, &noView);
         context->VSSetShaderResources(4, 1, &noView);
         context->VSSetShaderResources(5, 1, &noView);
+        context->VSSetShaderResources(6, 1, &noView);
         context->OMSetRenderTargets(0, null, null);
     }
 
@@ -670,9 +695,10 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         public float PolarInverseLength;
         public uint PolarLength;
         public uint PolarThetaIsY;
+        public uint PolarTurns;
 
         // The rest of the last 16 bytes, which a constant buffer's size is a multiple of.
-        public Vector3 Padding;
+        public Vector2 Padding;
     }
 
     /// <summary>A table of the directions of a polar circle on the GPU, and the circle it is of (row R3e2).</summary>

@@ -124,13 +124,15 @@ public sealed class PolarIndexedRenderTests
     }
 
     /// <summary>
-    /// Angles past a turn are wrapped and drawn on the circle, as close to the double map as angles inside the domain
-    /// (design §5.5.2 "基準の画素", §10 R3e2 row): at most 2.2e-3 pixels.
+    /// Angles past a turn are wrapped and drawn on the circle, as close to the double map as angles inside the domain, also
+    /// in cells that span many turns (design §5.5.2 "基準の画素", Issue #806 Decision 9, §10 R3e2 row): the base pixel is
+    /// wrapped on the CPU, and the whole turns between a point and its cell's base are taken out before the float.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - The spike's sets: 131,073 seeded points with the angle over [−200, 300] (−2 to 3 turns of the domain [0, 100]), and
-    ///   131,073 with the angle over [10,000, 10,100] (100 turns on); the radius uniform over [0, 100].
+    /// - 131,073 seeded points with the radius uniform over [0, 100] and the angle over [−200, 300] (−2 to 3 turns of the
+    ///   domain [0, 100]), over [0, 100,000] (1,000 turns), or over [0, 10,000,000] (1e5 turns): the cells of the last two
+    ///   span many turns each.
     /// - The four circles of the test above.
     ///
     /// Steps:
@@ -147,7 +149,7 @@ public sealed class PolarIndexedRenderTests
     public void Centers_PastATurn_AreWrappedOntoTheCircle(int radius, double inner, double start, bool clockwise, PolarTheta theta)
     {
         var circle = new Circle(radius, inner, start, clockwise, theta);
-        foreach (var (low, width) in new[] { (-200.0, 500.0), (10_000.0, 100.0) })
+        foreach (var (low, width) in new[] { (-200.0, 500.0), (0.0, 100_000.0), (0.0, 10_000_000.0) })
         {
             var random = new Random(1);
             var (angles, radii) = (new double[Rows], new double[Rows]);
@@ -158,7 +160,7 @@ public sealed class PolarIndexedRenderTests
 
             var result = Centers(circle, angles, radii);
             Assert.Equal((Rows, 0, 0), (result.Drawn, result.Undrawn, result.Mismatched));
-            Assert.True(result.Worst <= 2.2e-3, $"Angles from {low}: the largest distance is {result.Worst:E3} px.");
+            Assert.True(result.Worst <= 2.2e-3, $"Angles over {width} from {low}: the largest distance is {result.Worst:E3} px.");
         }
     }
 

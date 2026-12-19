@@ -229,6 +229,63 @@ public sealed class PolarIndexedPointTests : IDisposable
             Assert.Equal((0f, (float)Length, float.MinValue, float.MaxValue), (run.ClampLow.X, run.ClampHigh.X, run.ClampLow.Y, run.ClampHigh.Y))
         );
         Assert.Contains(list.ResidentCells.ToArray(), record => record.PixelX > Length + 1 || record.PixelX < -1);
+        Assert.All(list.ResidentTurns.ToArray(), turn => Assert.Equal(default, turn));
+    }
+
+    /// <summary>
+    /// Each cell of a polar run carries the units of a turn of its angle axis, U = L ÷ |scale|, as its whole part and its
+    /// fraction (design §5.5.2 "基準の画素", Issue #806 Decision 9): the shader takes whole turns out of a point's units from
+    /// the cell's base by them before the float conversion. A cell no point of which lies a turn from its base has none.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 131,073 seeded points with x over [0, 100,000] (1,000 turns of the domain [0, 100]) and y over [0, 100]; then the
+    ///   same with x over [0, 50], half a turn.
+    ///
+    /// Steps:
+    /// - Render each headless as a polar Points layer, theta = x; read the turns from where the run's circle names them.
+    ///
+    /// Expected:
+    /// - A turn a cell. For each, U = L ÷ |the x scale in double| = 100 × 2^32 ÷ the cell's x extent, not of the record's
+    ///   float scale: under 2^32, the whole part is ⌊U⌋ and the fraction U − ⌊U⌋ as a float; 2^32 or more, both 0.
+    /// - 1,000 turns: every cell's whole part is above 0 and its cell spans more than a turn. Half a turn: every turn is 0.
+    /// </remarks>
+    [Fact]
+    public void Cells_TurnsAreTheUnitsOfATurn()
+    {
+        foreach (var (width, wraps) in new[] { (100_000.0, true), (50.0, false) })
+        {
+            var random = new Random(61);
+            var xs = Enumerable.Range(0, Over).Select(_ => random.NextDouble() * width).ToArray();
+            var table = Table(xs, Enumerable.Range(0, Over).Select(_ => random.NextDouble() * 100).ToArray());
+            using var renderer = Render(new NullBackend(), Polar(table, Layer() with { Draw = PointDraw.Points }));
+            var list = renderer.Plan!.List;
+            var run = list.ResidentRuns[0];
+            var snapshot = Part(renderer).SpatialIndex!.Acquire();
+            try
+            {
+                var cells = snapshot.ResidentCells;
+                Assert.Equal(cells.Length, list.ResidentTurns.Length);
+                var records = list.ResidentCells.Slice(run.Cells, cells.Length);
+                var turns = list.ResidentTurns.Slice(run.Polar.Turns, cells.Length);
+                for (var c = 0; c < cells.Length; c++)
+                {
+                    // L pixels a turn of the domain [0, 100], so a unit of the cell is L ÷ 100 × extent ÷ 2^32 pixels.
+                    var units = 100.0 * SpatialSnapshot.CellUnits / cells[c].ExtentX;
+                    var expected =
+                        units < SpatialSnapshot.CellUnits
+                            ? new ResidentCellTurn((uint)Math.Floor(units), (float)(units - Math.Floor(units)))
+                            : default;
+                    Assert.Equal(expected, turns[c]);
+                    Assert.Equal(wraps, turns[c].Whole > 0);
+                    Assert.Equal(wraps, cells[c].ExtentX > 100);
+                }
+            }
+            finally
+            {
+                snapshot.Release();
+            }
+        }
     }
 
     /// <summary>

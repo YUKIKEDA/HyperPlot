@@ -137,6 +137,7 @@ cbuffer ResidentMarkers : register(b1)
     float PolarInverseLength;     // 1 / L
     uint PolarLength;             // L
     uint PolarThetaIsY;           // not 0 when y is the angle
+    uint PolarTurns;              // where the part's cells' turns begin in Turns
 };
 
 struct ResidentPoint
@@ -259,16 +260,43 @@ float2 PolarDirection(float a)
     return float2(entry.x * cosine + entry.y * sine, entry.y * cosine - entry.x * sine);
 }
 
+// Each cell's units of a turn on a polar panel's angle axis, U = L ÷ |scale|, as its whole part and its fraction (asuint);
+// a whole part of 0 for a cell no point of which lies a turn from its base, or an axis that clamps (design §5.5.2 "基準の
+// 画素", Issue #806 Decision 9).
+StructuredBuffer<uint2> Turns : register(t6);
+
+// The units from a cell's base to a point on a polar panel's angle axis, less the whole turns among them: d − m U with
+// m = ⌊d ÷ U_whole⌋, taken in integers and the fraction before the float conversion, so that the float holds less than
+// a turn of units and a point many turns from its base keeps the precision of one inside a turn. Signed as UnitsFrom.
+float AngleUnitsFrom(uint position, uint base, uint2 turn)
+{
+    bool up = position >= base;
+    uint units = up ? position - base : base - position;
+    float rest = (float)units;
+    if (turn.x != 0 && units >= turn.x)
+    {
+        uint whole = units / turn.x;
+        rest = (float)(units - whole * turn.x) - (float)whole * asfloat(turn.y);
+    }
+
+    return up ? rest : -rest;
+}
+
 // A resident marker of a polar panel (design §5.5.2 "索引の道の polar" "写し方", row R3e2): placed in its cell as
 // ResidentMarkerVS places it, in the stretched space (along the data's x and y axes, held where an axis clamps), then mapped
-// as PolarTransform.Map maps it: a the angle pixel and c the radius pixel, r = r0 + c, the center + r · (sin θ, −cos θ). A
+// as PolarTransform.Map maps it: a the angle pixel and c the radius pixel, r = r0 + c, the center + r · (sin θ, −cos θ). The
+// angle's units from the base lose their whole turns first (AngleUnitsFrom), which move no point. A
 // point with c below 0 or past R − r0 + OuterTolerance is not drawn: its four vertices lie outside the clip space, and its
 // center is NaN, which a test reads through a stream output. A polar panel takes no selection, so the share is 1.
 ResidentVertex PolarMarkerVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 {
     ResidentPoint p = Points[ResidentFirst + instance];
     ResidentCell cell = Cells[ResidentCells + p.Cell];
-    float2 along = cell.Pixel + float2(UnitsFrom(p.X, cell.Base.x), UnitsFrom(p.Y, cell.Base.y)) * cell.Scale;
+    uint2 turn = Turns[PolarTurns + p.Cell];
+    float2 units = PolarThetaIsY != 0
+        ? float2(UnitsFrom(p.X, cell.Base.x), AngleUnitsFrom(p.Y, cell.Base.y, turn))
+        : float2(AngleUnitsFrom(p.X, cell.Base.x, turn), UnitsFrom(p.Y, cell.Base.y));
+    float2 along = cell.Pixel + units * cell.Scale;
     along = clamp(along, ResidentClampLow, ResidentClampHigh);
     float2 ac = PolarThetaIsY != 0 ? along.yx : along;
     ResidentVertex output;

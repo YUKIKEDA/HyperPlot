@@ -191,6 +191,9 @@ internal sealed class IndexedPointPlan : LayerPlan
     // cells, and copied into the list when the part records raw points.
     private ResidentCellRecord[] _records = new ResidentCellRecord[64];
 
+    // A polar part's cells' turns on the angle axis, one a record (design §5.5.2 "基準の画素", Issue #806 Decision 9).
+    private ResidentCellTurn[] _turns = new ResidentCellTurn[64];
+
     // The density's color table of the layer's own color, made again when the color changes.
     private ColorMap? _ramp;
     private Color _rampColor;
@@ -439,9 +442,18 @@ internal sealed class IndexedPointPlan : LayerPlan
         // The cells' records the scan before the recording wrote for this view (design §5.5.2 "記録の前の走査").
         var offset = list.AddResidentCells(cells.Length, out var records);
         _records.AsSpan(0, cells.Length).CopyTo(records);
+
+        // A polar panel's runs carry its circle, which the vertex shader maps the stretched space's centers to, and where its
+        // cells' turns begin (row R3e2).
+        var polar = default(ResidentPolar);
+        if (context.Polar)
+        {
+            polar = ResidentPolar.Of(context.PolarMap) with { Turns = list.AddResidentTurns(cells.Length, out var turns) };
+            _turns.AsSpan(0, cells.Length).CopyTo(turns);
+        }
+
         var color = point.Color ?? SeriesColor;
 
-        // A polar panel's runs carry its circle, which the vertex shader maps the stretched space's centers to (row R3e2).
         var style = new ResidentMarkerRun(
             Slot: -1,
             First: 0,
@@ -455,7 +467,7 @@ internal sealed class IndexedPointPlan : LayerPlan
             ClampHigh: new Vector2(x.ClampHigh, y.ClampHigh),
             Clip: default,
             Highlight: context.Highlight,
-            Polar: context.Polar ? ResidentPolar.Of(context.PolarMap) : default
+            Polar: polar
         );
         var pages = context.Images.Points;
 
@@ -1004,6 +1016,11 @@ internal sealed class IndexedPointPlan : LayerPlan
             _records = new ResidentCellRecord[_visible.Length];
         }
 
+        if (_turns.Length < cells.Length)
+        {
+            _turns = new ResidentCellTurn[_visible.Length];
+        }
+
         var reach = (diameter / 2) + 0.5;
         var (angle, radius) = polar.ThetaIsX ? (x, y) : (y, x);
         var reachRadius = radius.UnitsOf(reach);
@@ -1017,6 +1034,10 @@ internal sealed class IndexedPointPlan : LayerPlan
             var (angleCorner, angleExtent, radiusCorner, radiusExtent) = polar.ThetaIsX
                 ? (cell.CornerX, cell.ExtentX, cell.CornerY, cell.ExtentY)
                 : (cell.CornerY, cell.ExtentY, cell.CornerX, cell.ExtentX);
+
+            // The turn by the scale in double: the record's float scale is off by up to 2^-24 of itself, which a turn of it
+            // would carry over every turn it takes out.
+            _turns[c] = ResidentCellTurn.Of(angle.PerUnit * angleExtent / SpatialSnapshot.CellUnits, angle.Turn);
             if (radius.Sees(radiusCorner, radiusExtent, reachRadius))
             {
                 _visible[count++] = c;
@@ -1461,6 +1482,9 @@ internal sealed class IndexedPointPlan : LayerPlan
             var polar = context.PolarMap;
             return new AxisMap(axis, context.Transform, ofX, snapshotOrigin, angle: polar.ThetaIsX == ofX, turn: polar.Circumference);
         }
+
+        /// <summary>Gets the pixels L of a turn of a polar panel's angle axis that does not clamp; 0 for any other axis.</summary>
+        public int Turn => (int)_turn;
 
         /// <summary>Returns a pixel held where the axis clamps, as the vertex shader holds a center (row R3c).</summary>
         public double Held(double pixel) => Math.Clamp(pixel, ClampLow, ClampHigh);

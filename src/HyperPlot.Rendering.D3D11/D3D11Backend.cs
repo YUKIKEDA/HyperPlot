@@ -302,7 +302,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         _rects.Upload(list.Rects);
         _columns.Upload(list.Columns);
         _markers.Upload(list.Markers);
-        _residentMarkers.Upload(list.ResidentCells);
+        _residentMarkers.Upload(list.ResidentCells, list.ResidentTurns);
         _highlights.Upload(list.Highlights, list.HighlightMasks);
         var residentRuns = list.ResidentRuns;
         _sectors.Upload(list.Sectors);
