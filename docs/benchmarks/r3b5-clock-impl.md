@@ -172,7 +172,7 @@ spike #784 の数（`mr_out.txt` の `alloc` と `holds_alloc`）は、k = 2 で
 
 ## 限界
 
-- 今の実装では、比に入れるフレームの見積もりは、生の点で描く `Auto` の層の項だけを持つ（`DensityDrawing.cs` の `PointBudget.Decide` の、コメント「The frame's estimate for the clock's ratio」の箇所、設計 §5.5.2 の「比を取るフレーム」）。デカルトの `Points` の層を同じフレームに描くと、その層の GPU 時間は測った時間に入るが見積もりには入らないので、比が大きく出すぎる。`Points` の層や極座標の層だけのフレームは、比に入らない。この記録の場面は生の点の `Auto` の層だけで、この形は測っていない。行 R3e2 の実装が、それらの層の予測時間を見積もりに足して、これを変える（Issue #806 の決定 5）
+- 比に入れるフレームの見積もりは、生の点で描く `Auto` の層の項だけを持つ（`DensityDrawing.cs` の `PointBudget.Decide` の、コメント「The frame's estimate for the clock's ratio」の箇所、設計 §5.5.2 の「比を取るフレーム」）。デカルトの `Points` の層の GPU 時間は、測った時間には入るが見積もりには入らない。そのため、`Points` の層を描く計画が 1 つでも入ったいちばん外のフレームは、比に入れない（Issue #759 の決定 39。試験 `ClockRatioTests.Frame_APointsLayerOfAnyPlan_GivesNoRatio`）。`Points` の層と `Auto` の層を一緒に描く間は、比が上がらない。この記録の場面は生の点の `Auto` の層だけで、この形は測っていない。行 R3e2 の実装が、それらの層の予測時間を見積もりに足し、このフレームも比に入れる形に置き換える（Issue #806 の決定 5）
 
 ## 分からないこと
 
