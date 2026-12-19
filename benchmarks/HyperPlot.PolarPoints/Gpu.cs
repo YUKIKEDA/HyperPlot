@@ -22,6 +22,12 @@ internal enum Variant
 
     /// <summary>The CPU's double table at ⌊a⌋, turned by the fraction's angle.</summary>
     Rotate,
+
+    /// <summary>
+    /// The product's cartesian ResidentMarkerVS over the polar points' target points, placed by the CPU in double, in the
+    /// polar points' order: the same pixels as the polar variants with no polar map in the vertex shader.
+    /// </summary>
+    Control,
 }
 
 /// <summary>Takes the GPU time of a frame's points, in milliseconds.</summary>
@@ -87,9 +93,10 @@ internal sealed unsafe class Gpu : IDisposable
     private readonly nint[] _stamps = new nint[Sets * 3];
     private readonly long[] _setFrame = new long[Sets];
     private readonly bool[] _pending = new bool[Sets];
-    private readonly nint[] _vertexShaders = new nint[5];
-    private readonly nint[] _streamShaders = new nint[5];
+    private readonly nint[] _vertexShaders = new nint[6];
+    private readonly nint[] _streamShaders = new nint[6];
     private readonly List<(nint Buffer, nint View, int Count)> _pages = [];
+    private readonly List<(nint Buffer, nint View, int Count)> _control = [];
     private int _nextSet;
 
     private ID3D11Device* _device;
@@ -137,15 +144,20 @@ internal sealed unsafe class Gpu : IDisposable
     public bool IsWarp { get; }
 
     /// <summary>Puts the points on the GPU, a buffer a page of <see cref="PointData.PagePoints"/>, replacing those there.</summary>
-    public void SetPoints(PointData data)
+    /// <remarks>
+    /// The <see cref="Variant.Control"/> draws its own points, set apart: the target points of the polar points, placed as
+    /// cartesian points in the same order.
+    /// </remarks>
+    public void SetPoints(PointData data, bool control = false)
     {
-        ReleasePages();
+        var pages = control ? _control : _pages;
+        ReleasePages(pages);
         var points = data.Points.AsSpan();
         for (var start = 0; start < points.Length; start += PointData.PagePoints)
         {
             var page = points.Slice(start, Math.Min(PointData.PagePoints, points.Length - start));
             var buffer = MakeStructured(page, sizeof(Resident), immutable: true);
-            _pages.Add(((nint)buffer, (nint)MakeView(buffer, page.Length), page.Length));
+            pages.Add(((nint)buffer, (nint)MakeView(buffer, page.Length), page.Length));
         }
     }
 
@@ -184,7 +196,7 @@ internal sealed unsafe class Gpu : IDisposable
         context->PSSetShader(_residentPS, null, 0);
         var targetView = _targetView;
         context->OMSetRenderTargets(1, &targetView, null);
-        foreach (var (_, view, count) in _pages)
+        foreach (var (_, view, count) in variant == Variant.Control ? _control : _pages)
         {
             var pageView = (ID3D11ShaderResourceView*)view;
             context->VSSetShaderResources(1, 1, &pageView);
@@ -232,7 +244,7 @@ internal sealed unsafe class Gpu : IDisposable
         var stream = _stream;
         var offset = 0u;
         context->SOSetTargets(1, &stream, &offset);
-        foreach (var (_, view, pageCount) in _pages)
+        foreach (var (_, view, pageCount) in variant == Variant.Control ? _control : _pages)
         {
             var pageView = (ID3D11ShaderResourceView*)view;
             context->VSSetShaderResources(1, 1, &pageView);
@@ -365,7 +377,8 @@ internal sealed unsafe class Gpu : IDisposable
             ReleaseNint(ref _streamShaders[i]);
         }
 
-        ReleasePages();
+        ReleasePages(_pages);
+        ReleasePages(_control);
         Release(ref _rasterizer);
         Release(ref _over);
         Release(ref _markerPS);
@@ -609,6 +622,7 @@ internal sealed unsafe class Gpu : IDisposable
     {
         ReadOnlySpan<byte> cartesian = Shaders.ResidentMarkerVS;
         MakeVertex(Variant.Cartesian, cartesian);
+        MakeVertex(Variant.Control, cartesian);
         MakeVertex(Variant.Sincos, Shaders.PolarSincosVS);
         MakeVertex(Variant.Turns, Shaders.PolarTurnsVS);
         MakeVertex(Variant.Table, Shaders.PolarTableVS);
@@ -726,16 +740,16 @@ internal sealed unsafe class Gpu : IDisposable
         return query;
     }
 
-    private void ReleasePages()
+    private static void ReleasePages(List<(nint Buffer, nint View, int Count)> pages)
     {
-        foreach (var (buffer, view, _) in _pages)
+        foreach (var (buffer, view, _) in pages)
         {
             var (b, v) = (buffer, view);
             ReleaseNint(ref v);
             ReleaseNint(ref b);
         }
 
-        _pages.Clear();
+        pages.Clear();
     }
 
     // Starts a timed frame on the next set, or returns -1 when that set is still pending (the frame is not timed).

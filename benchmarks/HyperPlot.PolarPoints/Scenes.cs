@@ -379,6 +379,24 @@ internal static class Scenes
         var cartesianCells = new CellRecord[PointData.Grid * PointData.Grid];
         Axis.Records(data, new Axis(data.MinX, data.MinX + (data.ExtentX * PointData.Grid), 0, Width), new Axis(data.MinY, data.MinY + (data.ExtentY * PointData.Grid), Height, 0), cartesianCells);
 
+        // The control: the polar points' target points as cartesian points in the same order, a point the circle does not
+        // draw placed outside the target, and the cells' records the identity from a target pixel to itself.
+        var controlCells = new CellRecord[PointData.Grid * PointData.Grid];
+        if (methods.Contains(Variant.Control))
+        {
+            var (tx, ty) = (new double[count], new double[count]);
+            for (var i = 0; i < count; i++)
+            {
+                var reference = circle.Reference(data.X[i], data.Y[i]);
+                (tx[i], ty[i]) = reference.Drawn ? (reference.X, reference.Y) : (-1000, -1000);
+            }
+
+            var control = PointData.Place(tx, ty, ordered: false);
+            gpu.SetPoints(control, control: true);
+            var identity = new Axis(0, 1, 0, 1);
+            Axis.Records(control, identity, identity, controlCells);
+        }
+
         // The polar view is the circle's [0, 100]² of the data: the whole of the uniform points, and the blob's points out of
         // it are not drawn. The cartesian view is the points' bounds, as the whole view of row R3a.
         var resident = Resident(diameter, alpha);
@@ -392,7 +410,7 @@ internal static class Scenes
         // A scene records what it says it draws (.cursor/rules/bench.mdc): the points each method's vertex shader keeps.
         foreach (var method in methods)
         {
-            gpu.SetFrame(method == Variant.Cartesian ? cartesianCells : polarCells, resident, circle.Constants);
+            gpu.SetFrame(method switch { Variant.Cartesian => cartesianCells, Variant.Control => controlCells, _ => polarCells }, resident, circle.Constants);
             var centers = gpu.Capture(method, count);
             var kept = centers.Count(c => !float.IsNaN(c.X) && c.X > -0.5f * diameter && c.X < Width + (0.5f * diameter) && c.Y > -0.5f * diameter && c.Y < Height + (0.5f * diameter));
             Console.WriteLine($"check {method}: points drawn in the target {kept} of {count}");
@@ -416,16 +434,17 @@ internal static class Scenes
                     for (var f = 0; f < warmup + frames; f++)
                     {
                         var start = Stopwatch.GetTimestamp();
-                        gpu.SetFrame(method == Variant.Cartesian ? cartesianCells : polarCells, resident, circle.Constants);
+                        gpu.SetFrame(method switch { Variant.Cartesian => cartesianCells, Variant.Control => controlCells, _ => polarCells }, resident, circle.Constants);
                         gpu.Draw(method, f);
                         gpu.Poll(take, wait: false);
                         cpuTimes[f] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                        TickTimer.Record(start);
                         var left = period - Stopwatch.GetElapsedTime(start);
                         if (left > TimeSpan.Zero)
                         {
                             TickTimer.Sleep(left);
                         }
+
+                        TickTimer.Record(start);
                     }
                 }
                 finally

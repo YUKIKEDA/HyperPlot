@@ -15,13 +15,14 @@
 param(
     [ValidateSet('check', 'gpu')] [string] $Step = 'check',
     [string] $Methods = 'cartesian,sincos,turns,table,rotate',
-    [int] $Rounds = 3
+    [int] $Rounds = 3,
+    [string] $Name = '514'
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $exe = Join-Path $root '.dev\pp\HyperPlot.PolarPoints.exe'
-$out = Join-Path $root '.dev\out\514'
+$out = Join-Path $root ".dev\out\$Name"
 New-Item -ItemType Directory -Force $out | Out-Null
 
 $block = {
@@ -74,6 +75,6 @@ $block = {
 }
 
 $timeout = if ($Step -eq 'check') { '00:30:00' } else { '01:30:00' }
-& (Join-Path $root 'tools\queue-run.ps1') -Prefix s514 -Label $Step -Timeout $timeout -Command ([scriptblock]::Create(
+& (Join-Path $root 'tools\queue-run.ps1') -Prefix s514 -Label "$Step-$Name" -Timeout $timeout -Command ([scriptblock]::Create(
         "& { $block } '$root' '$exe' '$out' '$Step' '$Methods' $Rounds"))
 exit $LASTEXITCODE
