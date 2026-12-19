@@ -281,6 +281,27 @@ internal static class PolarScene
         }
 
         var changes = kept.Skip(1).Count(f => steps[f] != steps[f - 1]);
+
+        // The steps in order as runs, "step×frames" with the predicted time of the run's first frame, for a zoom's way there
+        // and back.
+        if (zoom)
+        {
+            var runs = new List<string>();
+            for (var at = Warmup; at < total; )
+            {
+                var end = at;
+                while (end < total && steps[end] == steps[at])
+                {
+                    end++;
+                }
+
+                runs.Add(string.Create(CultureInfo.InvariantCulture, $"{steps[at]}x{end - at}@{(at - Warmup) % 300}({predicted[at]:F2})"));
+                at = end;
+            }
+
+            Console.WriteLine($"step runs (step x frames @ frame of the period (predicted ms)): {string.Join(' ', runs)}");
+        }
+
         Console.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
