@@ -141,8 +141,8 @@ public sealed class PolarIndexedRenderTests
     /// Expected:
     /// - Every point is drawn, and the largest distance is at most the bound: 1.6e-7 × L pixels, 5.4e-4 at R = 540 and 4.0e-3
     ///   at R = 4,000, whatever the turns a cell spans: a point's step from its cell's base, its turns taken out, spans up to a
-    ///   turn, so the float of the step and of the scale each round it by up to 2^-24 × L (the spike's 2.3e-3 at R = 4,000 was of cells
-    ///   of the spike, a small part of a turn each).
+    ///   turn, so the float of the step and of the scale each round it by up to 2^-24 × L (the spike's 2.3e-3 at R = 4,000
+    ///   was of cells a small part of a turn each).
     /// </remarks>
     [Theory]
     [InlineData(540, 0.0, 0.0, true, PolarTheta.X, 5.4e-4)]

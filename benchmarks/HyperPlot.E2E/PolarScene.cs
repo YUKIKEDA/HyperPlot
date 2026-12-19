@@ -20,7 +20,8 @@ internal static class PolarScene
     /// <param name="args">
     /// "drift", the count, the turns the angles span, R (540 or 4000), and "warp" or "hardware"; or "frames", the count, the
     /// diameter in DIPs, "uniform" or "cluster", "auto" or "points", the frames measured (600 by default), the turns the
-    /// angles span (1 by default), and "whole" or "zoom" (the whole view by default).
+    /// angles span (1 by default), and "whole" or "zoom" (the whole view by default); or "count", the count, and "uniform" or
+    /// "cluster".
     /// </param>
     public static int Run(ReadOnlySpan<string> args)
     {
@@ -47,8 +48,13 @@ internal static class PolarScene
             );
         }
 
+        if (args.Length >= 3 && args[0] == "count")
+        {
+            return Counts(int.Parse(args[1], CultureInfo.InvariantCulture), args[2] == "cluster");
+        }
+
         Console.Error.WriteLine(
-            "polar drift <count> <turns> <540|4000> <warp|hardware>, or polar frames <count> <diameter> <uniform|cluster> <auto|points> [frames] [turns] [whole|zoom]"
+            "polar drift <count> <turns> <540|4000> <warp|hardware>, polar frames <count> <diameter> <uniform|cluster> <auto|points> [frames] [turns] [whole|zoom], or polar count <count> <uniform|cluster>"
         );
         return 2;
     }
@@ -189,6 +195,7 @@ internal static class PolarScene
         }
 
         var (cpu, allocated, steps, predicted, gpuOf) = (new double[total], new long[total], new int[total], new double[total], new double[total]);
+        var sent = new long[total];
         var timedAt = new Dictionary<long, double>();
         var numbers = new long[total];
         var period = TimeSpan.FromMilliseconds(1000.0 / 60);
@@ -206,7 +213,7 @@ internal static class PolarScene
             allocated[f] = GC.GetAllocatedBytesForCurrentThread() - bytes;
             numbers[f] = device.FramesBegun > number ? number : -1;
             var layer = ((IndexedPointPlan)engine.Plan!.Panels[0].Layers[0]).Switch;
-            (steps[f], predicted[f]) = (layer.DrawnStep, layer.LastTime);
+            (steps[f], predicted[f], sent[f]) = (layer.DrawnStep, layer.LastTime, device.Images.BytesThisTick);
             if (device.LastFrameTime is { } time)
             {
                 timedAt[time.Frame] = time.Duration.TotalMilliseconds;
@@ -276,9 +283,73 @@ internal static class PolarScene
         Console.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"step changes: {changes}; allocated after warm-up: {kept.Sum(f => allocated[f])} bytes, frames that allocated: {kept.Count(f => allocated[f] > 0)}; tables made: {device.ResidentMarkers.PolarTablesMade}"
+                $"step changes: {changes}; sent after warm-up: {kept.Sum(f => sent[f])} bytes, the most a frame {kept.Max(f => sent[f])}; allocated after warm-up: {kept.Sum(f => allocated[f])} bytes, frames that allocated: {kept.Count(f => allocated[f] > 0)}; tables made: {device.ResidentMarkers.PolarTablesMade}"
             )
         );
+        return 0;
+    }
+
+    /// <summary>
+    /// Times the count of the view (<see cref="SpatialSnapshot.Count"/>) that a cartesian Points layer's scan takes for the
+    /// estimate of the clock's ratio (design §5.5.2 "比を取るフレーム", Issue #806 Decision 6), over the views of the zoom of
+    /// <see cref="Frames"/> at 1,920 × 1,080: the same rectangle and level as the scan's.
+    /// </summary>
+    private static int Counts(int count, bool cluster)
+    {
+        var (angles, radii) = Points(count, 1, cluster);
+        using var x = Column.Wrap(angles);
+        using var y = Column.Wrap(radii);
+        var table = DataTable.Create().Add("x", x).Add("y", y).Build();
+        using var device = D3D11Backend.Create();
+        using var engine = new PlotEngine(device, 1920, 1080);
+        var spec = Plot.Create(table)
+            .Point(table.Col<double>("x"), table.Col<double>("y"), p => p.Size(6).Opacity(0.6).Draw(PointDraw.Points))
+            .ScaleX(Scale.Linear().WithDomain(0, 100))
+            .ScaleY(Scale.Linear().WithDomain(0, 100))
+            .Build() with
+        {
+            Theme = Theme.Light with { ShowAxes = false, ShowGrid = false, Padding = 0 },
+        };
+        engine.SetPlot(spec);
+        engine.RenderFrame();
+        while (engine.IsProvisional || ((IndexedPointPlan)engine.Plan!.Panels[0].Layers[0]).SpatialIndex is not { IsComplete: true })
+        {
+            Thread.Sleep(1);
+            engine.RenderFrame();
+        }
+
+        var part = (IndexedPointPlan)engine.Plan!.Panels[0].Layers[0];
+        var snapshot = part.SpatialIndex!.Acquire();
+        try
+        {
+            var origin = (X: (double)snapshot.XRange.Origin, Y: (double)snapshot.YRange.Origin);
+            var (_, _, rangeX, rangeY) = snapshot.CellBox(0, 0);
+            var times = new double[Warmup + 600];
+            var counted = 0L;
+            for (var f = 0; f < times.Length; f++)
+            {
+                var half = 50 * Math.Pow(10, -Math.Sin((f % 300) / 300.0 * Math.PI));
+                var view = new SpatialRect(50 - half - origin.X, 50 + half - origin.X, 50 - half - origin.Y, 50 + half - origin.Y);
+                var level = DensityMath.PixelLevel(rangeX * 1920 / (2 * half), rangeY * 1080 / (2 * half));
+                var start = Stopwatch.GetTimestamp();
+                var result = snapshot.Count(view, level);
+                times[f] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                counted += result.Inside + result.Touching;
+            }
+
+            var kept = times.AsSpan(Warmup).ToArray();
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"count points={count} dist={(cluster ? "cluster" : "uniform")} cells={snapshot.ResidentCells.Length} calls={kept.Length} (after {Warmup}) p50={Percentile(kept, 0.5):F4} p95={Percentile(kept, 0.95):F4} max={kept.Max():F4} ms; counted {counted}"
+                )
+            );
+        }
+        finally
+        {
+            snapshot.Release();
+        }
+
         return 0;
     }
 
