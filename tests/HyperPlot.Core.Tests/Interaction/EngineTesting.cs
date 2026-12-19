@@ -79,11 +79,29 @@ internal sealed class NullBackend : IGpuBackend
     public FrameScope BeginFrame()
     {
         Frames++;
-        _depth++;
         DrawsInFrame = 0;
         CopiesInFrame = 0;
+        if (_depth++ == 0)
+        {
+            OuterFrame = _frame + 1;
+        }
+
         return new(this, ++_frame);
     }
+
+    /// <summary>
+    /// Gets the number of the last outermost frame begun (design §5.2), which the tick pairs with its plans' estimate when
+    /// it closes (design §5.5.2 "環"), and which <see cref="Deliver"/> gives a GPU time.
+    /// </summary>
+    public long OuterFrame { get; private set; }
+
+    /// <summary>
+    /// Delivers the GPU time of an outermost frame to the tick, as a backend's timer does when it reads it (design §5.5.2
+    /// "環"): the frames whose times are not delivered are those whose times never come.
+    /// </summary>
+    /// <param name="frame">The outermost frame's number (<see cref="OuterFrame"/>).</param>
+    /// <param name="milliseconds">Its GPU time, in ms.</param>
+    public void Deliver(long frame, double milliseconds) => Tick.Timed(new GpuFrameTime(frame, TimeSpan.FromMilliseconds(milliseconds)));
 
     /// <summary>Gets the pages of points the draws sent, as a backend sends them (row R3b2): their reads are free again after.</summary>
     public int PagesSent { get; private set; }
@@ -113,9 +131,14 @@ internal sealed class NullBackend : IGpuBackend
 
     public void EndFrame(long token)
     {
-        if (_depth > 0 && --_depth == 0 && CountsFrames)
+        if (_depth > 0 && --_depth == 0)
         {
-            _framesInFlight++;
+            // The estimate the frame's plans posted pairs with its number (design §5.5.2 "環").
+            Tick.Pair(OuterFrame);
+            if (CountsFrames)
+            {
+                _framesInFlight++;
+            }
         }
     }
 
