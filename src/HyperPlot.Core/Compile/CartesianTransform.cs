@@ -72,7 +72,10 @@ internal readonly struct CartesianTransform
         public static Factors Of(in GeomFrame.Axis axis, bool descending) =>
             new(axis.Domain.Lower, axis.Domain.Upper - axis.Domain.Lower, axis.Size, axis.Offset, descending);
 
-        // A point past the domain by more than double.MaxValue takes its share in halves (design §4.8 "範囲の幅").
+        /// <summary>
+        /// Returns the pixel of a difference d from the domain's origin. A point past the domain by more than double.MaxValue
+        /// takes its share in halves, and maps to a finite pixel outside the panel (design §4.8 "範囲の幅").
+        /// </summary>
         public double Map(double d) => Pixel(ScaleRange.ShareOf(d, Lower, Width) * Size);
 
         /// <summary>Returns the pixel of a distance from the lower end that is finite: the same double as <see cref="Map"/>.</summary>

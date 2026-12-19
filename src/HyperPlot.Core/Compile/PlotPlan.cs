@@ -2211,7 +2211,9 @@ internal sealed partial class PlotPlan : IDisposable
     /// <summary>
     /// Throws unless the sink, with the layer just added, makes a domain: its baselines and its mapped ends included, so that a
     /// width past double or an end the scale maps to no finite value fails the layer that brings it, not the frame (design
-    /// §4.2, §4.8 "範囲の幅"). The sink is left as it was.
+    /// §4.2, §4.8 "範囲の幅"). The sink is left as it was. The layer that fails is the one whose addition, in the spec's order,
+    /// makes the width past double: which layer that is depends on the order, and reordering the layers changes the layer
+    /// <see cref="Interaction.PlotEngine.WorkFailed"/> names.
     /// </summary>
     private void CheckDomain(ContinuousScaleSpec scale, IScale? transform)
     {
