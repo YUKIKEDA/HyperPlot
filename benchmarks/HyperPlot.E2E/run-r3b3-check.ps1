@@ -6,7 +6,9 @@
 # (<output>.<head>.<scene>-r<round>.csv) and the pile scene's exact piles (<output>.<head>.<scene>-r<round>.csv.piles.csv).
 # Usage, from PowerShell 7, through tools/queue-run.ps1 (its -Timeout bounds the whole script):
 #   pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b3-check.ps1 -Out <file> -Fix <exe> -Main <exe> -Data <folder>
-#     [-Rounds 2] [-ClockMs 200]
+#     [-Rounds 2] [-ClockMs 200] [-Only <scene names>]
+# The "back-" scenes draw a pile view that makes a density and then one whose predicted time is under the threshold, to
+# see whether the layer goes back to raw points; they run only when -Only names them.
 # The data files are made by the first run in -Data and kept; delete them after.
 # Each run is a new process at High priority (the scenes set it), started in this shell, not in a window of its own. The
 # GPU clock is read every -ClockMs ms by a background job (<output>.clocks.csv), one nvidia-smi query at a time, until the
@@ -18,7 +20,8 @@ param(
     [Parameter(Mandatory)] [string] $Main,
     [Parameter(Mandatory)] [string] $Data,
     [int] $Rounds = 2,
-    [int] $ClockMs = 200
+    [int] $ClockMs = 200,
+    [string[]] $Only = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,8 +48,16 @@ $scenes = @(
     @('triangle-8e6', 'pile', '8e6', '{file}', 'forward', 'shape=Triangle', 'views=corner,edgex,box30', 'diameters=4,12'),
     @('diamond-8e6', 'pile', '8e6', '{file}', 'forward', 'shape=Diamond', 'views=corner,edgex,box30', 'diameters=4,12'),
     @('x-shape-8e6', 'pile', '8e6', '{file}', 'forward', 'shape=X', 'views=corner,edgex,box30', 'diameters=4,12'),
-    @('estimate-1.6e7', 'estimate', '1.6e7', 'one', '{file}', 'clamp')
+    @('estimate-1.6e7', 'estimate', '1.6e7', 'one', '{file}', 'clamp'),
+    @('back-square-8e6', 'pile', '8e6', '{file}', 'forward', 'shape=Square', 'views=corner,edgex', 'diameters=4'),
+    @('back-cross-8e6', 'pile', '8e6', '{file}', 'forward', 'shape=Cross', 'views=corner,edgex', 'diameters=4'),
+    @('back-triangle-8e6', 'pile', '8e6', '{file}', 'forward', 'shape=Triangle', 'views=corner,edgex', 'diameters=4'),
+    @('back-diamond-8e6', 'pile', '8e6', '{file}', 'forward', 'shape=Diamond', 'views=corner,edgex', 'diameters=4'),
+    @('back-x-shape-8e6', 'pile', '8e6', '{file}', 'forward', 'shape=X', 'views=corner,edgex', 'diameters=4'),
+    @('back-one-8e6', 'pile', '8e6', '{file}', 'forward', 'views=corner1,edge1', 'diameters=1,6')
 )
+$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$scenes = if ($Only.Count -gt 0) { @($scenes | Where-Object { $Only -contains $_[0] }) } else { @($scenes | Where-Object { -not $_[0].StartsWith('back-') }) }
 
 function Write-Out([string] $text) {
     $text | Out-File -FilePath $Out -Append -Encoding utf8

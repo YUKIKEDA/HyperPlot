@@ -431,6 +431,53 @@ public sealed class ClockRatioTests : IDisposable
     }
 
     /// <summary>
+    /// The estimate of a frame whose Auto layer clamps both axes takes the terms of the piles at the view's corners and edges
+    /// too (design §5.5.2 "比を取るフレーム", "端の山", §10 R3b3 row).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine of one Auto layer on a null backend whose view is [30, 60]² with both axes clamping, settled at 1 DIP,
+    ///   then sized to 6 ms with its piles.
+    ///
+    /// Steps:
+    /// - Draw a frame with a mark; give it 9 ms.
+    ///
+    /// Expected:
+    /// - The layer draws raw points at 6 ms with piles at the corners and edges; the fed ratio is 9 over 1.56 plus the
+    ///   layer's terms, which are more than the terms of its view's points alone.
+    /// </remarks>
+    [Fact]
+    public void Frame_ClampingLayer_EstimateTakesThePiles()
+    {
+        var backend = Backend();
+        var table = Table(Count);
+        PlotSpec Clamped(float size) =>
+            Spec(table, Auto(table, 0, size)) with
+            {
+                ScaleX = Scale.Linear().WithDomain(30, 60) with { Clamp = true },
+                ScaleY = Scale.Linear().WithDomain(30, 60) with { Clamp = true },
+            };
+
+        using var engine = Engine(backend, Clamped(1));
+        Settle(backend, engine);
+        var choice = Layer(engine).Switch;
+        var (count, (inView, corner, edge), bin) = (choice.LastCount, choice.LastCounts, choice.LastLargestBin);
+        var unit = PredictedTime.PointsUnit;
+        var rest = 6 - PredictedTime.Fixed - (PredictedTime.PerPoints * count / unit) - (PredictedTime.Corner * corner / unit);
+        var perArea = (PredictedTime.Overlap * inView / unit * Math.Pow(bin, PredictedTime.Exponent)) + (PredictedTime.Edge * edge / unit);
+        var size = (float)Math.Sqrt(rest / perArea * 4 / Math.PI);
+        engine.SetPlot(Clamped(size));
+        Draw(backend, engine);
+        backend.Deliver(backend.OuterFrame, 9);
+
+        choice = Layer(engine).Switch;
+        Assert.True(choice.LastCounts.Corner > 0 && choice.LastCounts.Edge > 0);
+        Assert.Equal((false, 6), (Layer(engine).DrewDensity, Math.Round(choice.LastTime, 4)));
+        Assert.Equal(9 / (PredictedTime.Fixed + choice.Terms), backend.Tick.LastFed);
+        Assert.True(PredictedTime.Terms(choice.LastCounts.InView, size, choice.LastLargestBin) < choice.Terms);
+    }
+
+    /// <summary>
     /// No ratio comes from a frame with no Auto layer on raw points or under the floor (design §5.5.2 "比を取るフレーム"): a
     /// Points layer, a Density layer, an Auto layer drawn as a density, and an Auto layer of 3 ms; one of 6 ms gives one.
     /// </summary>
