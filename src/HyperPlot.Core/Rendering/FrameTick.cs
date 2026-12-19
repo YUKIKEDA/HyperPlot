@@ -249,18 +249,17 @@ public sealed class FrameTick
 
     /// <summary>
     /// Posts a plan's estimate for the outermost frame open now, at the end of its choice (design §5.5.2 "比を取るフレーム",
-    /// "環", decisions 12, 14, 18, 21, and 39): the terms past the fixed one of its Auto layers on raw points, at the
-    /// reference machine's speed with no scale, whether it has such a layer, whether a layer of it draws raw points on a
-    /// trial, and whether it draws a Points layer, whose time the estimate does not hold. A plan's later post in the same
-    /// outermost frame replaces its earlier one. Only a user that passed a mark posts. Allocates nothing once the list of
-    /// the posters has grown.
+    /// "環", decisions 12, 14, 18, and 21, Issue #806 Decision 5): the terms past the fixed one of its Auto layers on raw
+    /// points and of its Points and polar layers at the step each draws, at the reference machine's speed with no scale,
+    /// whether it has a layer on raw points, and whether a layer of it draws raw points on a trial. A plan's later post in
+    /// the same outermost frame replaces its earlier one. Only a user that passed a mark posts. Allocates nothing once the
+    /// list of the posters has grown.
     /// </summary>
     /// <param name="plan">The plan that chose.</param>
-    /// <param name="terms">The terms of its Auto layers on raw points, in ms.</param>
-    /// <param name="raw">Whether it has an Auto layer on raw points.</param>
+    /// <param name="terms">The terms of its layers on raw points, in ms.</param>
+    /// <param name="raw">Whether it has a layer on raw points: an Auto layer, or a Points or polar layer at a step that draws.</param>
     /// <param name="trial">Whether one of its layers draws raw points on a trial.</param>
-    /// <param name="points">Whether it draws a Points layer.</param>
-    internal void Post(ResidencyCache.SharingPlan plan, double terms, bool raw, bool trial, bool points)
+    internal void Post(ResidencyCache.SharingPlan plan, double terms, bool raw, bool trial)
     {
         if (!_clocked)
         {
@@ -273,15 +272,14 @@ public sealed class FrameTick
             _posters.Add(plan);
         }
 
-        (plan.PostTerms, plan.PostRaw, plan.PostTrial, plan.PostPoints) = (terms, raw, trial, points);
+        (plan.PostTerms, plan.PostRaw, plan.PostTrial) = (terms, raw, trial);
     }
 
     /// <summary>
     /// Pairs the outermost frame that closes with the estimate its plans posted (design §5.5.2 "環", "比を取るフレーム",
-    /// decisions 12, 14, and 39): the fixed term once and every plan's last terms. A frame with no post, with no Auto layer
-    /// on raw points, with a layer on a trial, with a Points layer of any plan, or whose estimate is under
-    /// <see cref="ClockFloor"/> is not kept. A full ring lets
-    /// its oldest pair go. The backend calls it when it closes an outermost frame that saw no loss. Allocates nothing.
+    /// decisions 12 and 14, Issue #806 Decision 5): the fixed term once and every plan's last terms. A frame with no post,
+    /// with no layer on raw points, with a layer on a trial, or whose estimate is under <see cref="ClockFloor"/> is not
+    /// kept. A full ring lets its oldest pair go. The backend calls it when it closes an outermost frame that saw no loss. Allocates nothing.
     /// </summary>
     /// <param name="frame">The outermost frame's number, as <see cref="GpuFrameTime.Frame"/> will give it.</param>
     internal void Pair(long frame)
@@ -291,14 +289,14 @@ public sealed class FrameTick
             return;
         }
 
-        var (estimate, raw, trial, points) = (PredictedTime.Fixed, false, false, false);
+        var (estimate, raw, trial) = (PredictedTime.Fixed, false, false);
         foreach (var plan in CollectionsMarshal.AsSpan(_posters))
         {
-            (estimate, raw, trial, points) = (estimate + plan.PostTerms, raw || plan.PostRaw, trial || plan.PostTrial, points || plan.PostPoints);
+            (estimate, raw, trial) = (estimate + plan.PostTerms, raw || plan.PostRaw, trial || plan.PostTrial);
         }
 
         Unpost();
-        if (!raw || trial || points || estimate < ClockFloor)
+        if (!raw || trial || estimate < ClockFloor)
         {
             return;
         }

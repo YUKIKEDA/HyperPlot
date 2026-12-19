@@ -40,6 +40,9 @@ internal sealed class DensitySwitch(int layer)
     // The load a test sets in place of the parts' scans (SetLoad), or null.
     private (long Points, double Rho)? _load;
 
+    // The markers' diameter in physical pixels a Points or polar layer read last, for its terms at the step it draws.
+    private double _diameter;
+
     // What the panels' and the tick's sums read of the layer this frame (design §5.5.2 "重なる層の和", "tick の時間の和"): its
     // two terms of the predicted time, with the largest bin and with four times it, whether it drew a density in the last
     // frame, and whether every panel of the layer lets it go back.
@@ -188,6 +191,24 @@ internal sealed class DensitySwitch(int layer)
     /// that of fewer points, of its <see cref="Step"/> and its <see cref="TimeStep"/>, 0 for neither.
     /// </summary>
     public int DrawnStep => Math.Max(0, Math.Max(Step, TimeStep));
+
+    /// <summary>
+    /// Returns the terms of the predicted time past the fixed one, in ms, of a <see cref="Share.Counted"/> layer at the step
+    /// it draws, s of its count and of its largest bin (design §5.5.2 "比を取るフレーム", Issue #806 Decision 5): the
+    /// reference machine's, no scale; null at the step past the least, which draws no point.
+    /// </summary>
+    /// <param name="perHalving">The steps a halving (<see cref="ResidencyCache.StepsPerHalving"/>).</param>
+    internal double? DrawnTerms(int perHalving)
+    {
+        var step = DrawnStep;
+        if (step > PointPages.LeastStep(perHalving))
+        {
+            return null;
+        }
+
+        var share = PointPages.Fraction(step, perHalving);
+        return PredictedTime.Terms(share * LastCount, _diameter, share * LastLargestBin);
+    }
 
     /// <summary>
     /// Sets a <see cref="PointDraw.Points"/> layer's step from the frame's share of the budget (design §5.5.2 "`Points` と予算"
@@ -554,6 +575,7 @@ internal sealed class DensitySwitch(int layer)
             }
 
             var size = point.Size * scale;
+            _diameter = size;
             TimeStep = point.Draw == PointDraw.Points ? -1 : NextTimeStep(TimeStep, count, size, largest, timeScale, _perHalving);
             (LastTime, LastTimeAtFourBins) =
                 TimeStep < 0
@@ -565,9 +587,11 @@ internal sealed class DensitySwitch(int layer)
             return Share.Counted;
         }
 
+        // A Points layer's count and largest bin are an Auto layer's (Issue #806 Decision 6): the clock's estimate takes its
+        // terms at the step it draws.
         if (point.Draw != PointDraw.Auto)
         {
-            (_density, Needed) = (point.Draw == PointDraw.Density, needed);
+            (_density, Needed, LastCount, LastLargestBin, _diameter) = (point.Draw == PointDraw.Density, needed, count, largest, point.Size * scale);
             return _density || !full ? Share.None : Share.Counted;
         }
 
@@ -722,7 +746,7 @@ internal sealed class PointBudget
             if (_plan is { } drawing)
             {
                 (drawing.Auto, drawing.Points, drawing.Time, drawing.TimeAtFour) = (0, 0, 0, 0);
-                cache.Tick.Post(drawing, 0, raw: false, trial: false, points: false);
+                cache.Tick.Post(drawing, 0, raw: false, trial: false);
             }
 
             return;
@@ -846,25 +870,17 @@ internal sealed class PointBudget
         // What the plan draws as raw points, which the other plans' choices count (design §5.5.2 "ほかの計画の最後の値", "tick
         // の時間の和" "最後の値"): its Auto layers on raw points, their bytes and their terms of the times, and its Points
         // layers before any is thinned.
-        var (auto, points, time, timeAtFour, rawAuto, counted) = (0L, 0L, 0.0, 0.0, false, false);
+        var (auto, points, time, timeAtFour, rawAuto) = (0L, 0L, 0.0, 0.0, false);
         foreach (var layer in entered)
         {
             if (layer.Role == DensitySwitch.Share.Counted)
             {
-                (points, counted) = (points + layer.Needed, true);
+                points += layer.Needed;
             }
             else if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
             {
                 (auto, time, timeAtFour, rawAuto) = (auto + layer.Needed, time + layer.Terms, timeAtFour + layer.TermsAtFour, true);
             }
-        }
-
-        // The frame's estimate for the clock's ratio (design §5.5.2 "比を取るフレーム"): the terms of the plan's Auto layers on
-        // raw points at the reference machine's speed, no scale; the tick adds the fixed term once a frame. A Points layer
-        // keeps the whole frame out of the ratio, as the estimate holds no time of it (Issue #759 decision 39, until row R3e2).
-        if (_plan is { } poster)
-        {
-            tick.Post(poster, time, rawAuto, trial, counted);
         }
 
         // The share f of the Points layers (design §5.5.2 "`Points` と予算" "f", "キャッシュを分け合う計画" "替える層"): the
@@ -887,6 +903,24 @@ internal sealed class PointBudget
         }
 
         ShareTicks = TimeProvider.System.GetTimestamp() - shared;
+
+        // The frame's estimate for the clock's ratio (design §5.5.2 "比を取るフレーム", Issue #806 Decision 5): the terms of the
+        // plan's Auto layers on raw points, and those of its Points and polar layers at the step each draws, at the reference
+        // machine's speed with no scale; the tick adds the fixed term once a frame. A frame with any layer on raw points gives
+        // a ratio. The Points and polar layers' terms are in the estimate alone, not in the tick's sum.
+        if (_plan is { } poster)
+        {
+            var (estimate, raw) = (time, rawAuto);
+            foreach (var layer in entered)
+            {
+                if (layer.Role == DensitySwitch.Share.Counted && layer.DrawnTerms(cache.StepsPerHalving) is { } terms)
+                {
+                    (estimate, raw) = (estimate + terms, true);
+                }
+            }
+
+            tick.Post(poster, estimate, raw, trial);
+        }
 
         if (_plan is { } own)
         {
