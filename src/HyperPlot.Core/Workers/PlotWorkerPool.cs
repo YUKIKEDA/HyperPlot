@@ -281,6 +281,35 @@ public sealed class PlotWorkerPool : IDisposable
     }
 
     /// <summary>
+    /// Starts the pass that counts each category's rows in a layer's run (design §5.5.3, the vertical rule over categories,
+    /// Issue #798 Decision 12): the chunks of the column taken one at a time by a job a part, as row G7b's extremes. A column
+    /// of no chunk ends at once.
+    /// </summary>
+    /// <param name="x">The categories.</param>
+    /// <param name="rows">The layer's run of rows.</param>
+    /// <param name="parts">The number of parts, or <see langword="null"/> for the design's: tests choose it.</param>
+    internal CategoryCounts StartCategoryCounts(CategoricalColumn x, RowRange rows, int? parts = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var result = new CategoryCounts(x.CategoryCount);
+        if (x.ChunkCount == 0)
+        {
+            result.Source.TrySetResult();
+            return result;
+        }
+
+        var work = new CategoryCountsWork(this, x, result, rows, parts);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _works = [.. _works, work];
+        }
+
+        Wake();
+        return result;
+    }
+
+    /// <summary>
     /// Starts the pass that finds each category's least and greatest y (design §5.5.3, row G7b): the chunks of the Y column
     /// taken one at a time by a job a part ("なめ方", Issue #798 Decision 7), at the version the column has now. A Y column
     /// of no chunk ends at once.

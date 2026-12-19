@@ -3,11 +3,11 @@ using System.Runtime.InteropServices;
 namespace HyperPlot;
 
 /// <summary>
-/// A group's part of a categories' worker pass (design §5.5.3 "なめ方", Issue #798 Decision 1): one value of
-/// <typeparamref name="T"/> a cell in native memory whose start is aligned to 64 B, so that a cell of 32 or 64 B lies in one
-/// cache line. The pass that makes it frees it; one thread at a time reads or writes it.
+/// A part of a categories' worker pass (design §5.5.3 "なめ方", Issue #798 Decisions 1, 7, and 12): one value of
+/// <typeparamref name="T"/> a cell in native memory whose start is aligned to 64 B, so that a cell of 8, 32, or 64 B lies in
+/// one cache line. The pass that makes it frees it; one thread at a time reads or writes it.
 /// </summary>
-/// <typeparam name="T">The cell: 32 or 64 B, so that no cell crosses a cache line.</typeparam>
+/// <typeparam name="T">The cell: 8, 32, or 64 B, so that no cell crosses a cache line.</typeparam>
 internal sealed unsafe class AlignedCells<T> : IDisposable
     where T : unmanaged
 {

@@ -68,6 +68,12 @@ internal sealed class CategoryCells
     internal TaskCompletionSource Source { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
+    /// Gets or sets the time the last job took to join the parts and free them, in ticks of <see cref="TimeProvider.System"/>:
+    /// the second term of the pass's O(N + parts × cells), which design §9 times apart. Measurements only.
+    /// </summary>
+    internal long JoinTicks { get; set; }
+
+    /// <summary>
     /// Folds a part into the whole: the earlier first row and the later last row stay, extremes join by min and
     /// max, and of two equal extremes the earlier row stays, so that the whole does not depend on the parts, the chunks they took, or their order.
     /// </summary>
@@ -268,6 +274,7 @@ internal sealed class CategoryCellsWork<T> : PoolWork
     private void Join()
     {
         _pool.Unregister(this);
+        var joining = TimeProvider.System.GetTimestamp();
         try
         {
             if (!_result.Completion.IsFaulted)
@@ -290,6 +297,7 @@ internal sealed class CategoryCellsWork<T> : PoolWork
             FreeParts();
         }
 
+        _result.JoinTicks = TimeProvider.System.GetTimestamp() - joining;
         _result.Source.TrySetResult();
     }
 

@@ -14,6 +14,7 @@ namespace HyperPlot.E2E;
 /// <code>
 ///   categorical cells &lt;rows&gt; &lt;categories&gt; [repeats]
 ///   categorical extremes &lt;rows&gt; &lt;categories&gt; [repeats]
+///   categorical counts &lt;rows&gt; &lt;categories&gt; [repeats]
 ///   categorical numbers &lt;rows&gt; [repeats]
 ///   categorical index &lt;rows&gt; [repeats] [folder of a mapped y]
 ///   categorical frame &lt;rows&gt; &lt;categories&gt; &lt;band|numeric&gt; [frames] [one spec's number, built 64 times]
@@ -26,7 +27,7 @@ internal static class CategoricalScene
     {
         if (args.Length < 2)
         {
-            Console.Error.WriteLine("categorical <cells|extremes|numbers|index|frame|hit> <rows> ...");
+            Console.Error.WriteLine("categorical <cells|extremes|counts|numbers|index|frame|hit> <rows> ...");
             return 2;
         }
 
@@ -35,6 +36,7 @@ internal static class CategoricalScene
         {
             "cells" => Cells(rows, Arg(args, 2, 10), Arg(args, 3, 3), extremes: false),
             "extremes" => Cells(rows, Arg(args, 2, 10), Arg(args, 3, 3), extremes: true),
+            "counts" => Counts(rows, Arg(args, 2, 10), Arg(args, 3, 3)),
             "numbers" => Numbers(rows, Arg(args, 2, 3)),
             "index" => Index(rows, Arg(args, 2, 1), args.Length > 3 ? args[3] : null),
             "frame" => Frame(rows, Arg(args, 2, 100), args.Length > 3 && args[3] == "numeric", Arg(args, 4, 600), Arg(args, 5, -1)),
@@ -48,7 +50,7 @@ internal static class CategoricalScene
 
     // The workers' pass of the cells of a categorical line (CategoryCellsWork, design §5.5.3), or of row G7b's least and
     // greatest y a category (CategoryExtremesWork): the time from its start to its end, over the whole Y column, a repeat a
-    // fresh pass.
+    // fresh pass, and apart the time its last job took to join the parts (design §9).
     private static int Cells(long rows, int categories, int repeats, bool extremes)
     {
         var (x, y, _) = Data(rows, categories);
@@ -59,19 +61,54 @@ internal static class CategoricalScene
             {
                 var mark = MachineLoad.Now();
                 var start = Stopwatch.GetTimestamp();
-                var completion = extremes
-                    ? pool.StartCategoryExtremes(x, y, new RowRange(0, rows)).Completion
-                    : pool.StartCategoryCells(x, y, new RowRange(0, rows)).Completion;
-                completion.GetAwaiter().GetResult();
+                long join;
+                if (extremes)
+                {
+                    var pass = pool.StartCategoryExtremes(x, y, new RowRange(0, rows));
+                    pass.Completion.GetAwaiter().GetResult();
+                    join = pass.JoinTicks;
+                }
+                else
+                {
+                    var pass = pool.StartCategoryCells(x, y, new RowRange(0, rows));
+                    pass.Completion.GetAwaiter().GetResult();
+                    join = pass.JoinTicks;
+                }
+
                 var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 var (others, own) = MachineLoad.CoresSince(mark);
                 Console.WriteLine(
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"{(extremes ? "extremes" : "cells")} rows={rows} categories={categories} repeat={r}: {ms:F1} ms ({rows / ms * 1e3:E3} rows/s); cores own={own:F1} others={others:F1}; free memory {FreeMemory() / 1e9:F1} GB"
+                        $"{(extremes ? "extremes" : "cells")} rows={rows} categories={categories} repeat={r}: {ms:F1} ms ({rows / ms * 1e3:E3} rows/s), join {join * 1e3 / Stopwatch.Frequency:F1} ms; cores own={own:F1} others={others:F1}; free memory {FreeMemory() / 1e9:F1} GB"
                     )
                 );
             }
+        }
+
+        return 0;
+    }
+
+    // The workers' count of each category's rows for a vertical rule over categories (CategoryCountsWork, Issue #798
+    // Decision 12): the time from its start to its end, over the whole column, a repeat a fresh pass.
+    private static int Counts(long rows, int categories, int repeats)
+    {
+        var (x, y, _) = Data(rows, categories);
+        y.Dispose();
+        var pool = PlotWorkerPool.Shared;
+        for (var r = 0; r < repeats; r++)
+        {
+            var mark = MachineLoad.Now();
+            var start = Stopwatch.GetTimestamp();
+            pool.StartCategoryCounts(x, new RowRange(0, rows)).Completion.GetAwaiter().GetResult();
+            var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            var (others, own) = MachineLoad.CoresSince(mark);
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"counts rows={rows} categories={categories} repeat={r}: {ms:F1} ms ({rows / ms * 1e3:E3} rows/s); cores own={own:F1} others={others:F1}"
+                )
+            );
         }
 
         return 0;

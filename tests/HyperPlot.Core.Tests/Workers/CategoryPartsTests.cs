@@ -116,6 +116,44 @@ public sealed class CategoryPartsTests
     }
 
     /// <summary>
+    /// Whatever the number of parts, the vertical rule's count of each category's rows in a run equals the count of the names
+    /// given (Issue #798 Decision 12).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 3 × 2^20 + 5 seeded rows (4 chunks) over 7 named categories, a null name every 17th row; a run of rows 700,001 up to
+    ///   2,200,000, which starts and ends inside a chunk.
+    ///
+    /// Steps:
+    /// - Count with 1, 2, 3, and 8 parts and with the design's number, over the whole column and over the run; count the
+    ///   names the column was made from in the same rows, by name.
+    ///
+    /// Expected:
+    /// - Each count equals the names' count: rows with no name count for no category, and rows outside the run for none.
+    /// </remarks>
+    [Fact]
+    public async Task Counts_EqualTheNamesCountedForAnyParts()
+    {
+        var random = new Random(818);
+        string[] names = [.. Enumerable.Range(0, Categories).Select(c => $"k{c}")];
+        var given = Enumerable.Range(0, Rows).Select(i => i % 17 == 0 ? null : names[random.Next(Categories)]).ToArray();
+        var x = Column.Categorical(given, names);
+        using var pool = new PlotWorkerPool(3);
+        foreach (var rows in (RowRange[])[new RowRange(0, Rows), new RowRange(700_001, 2_200_000)])
+        {
+            var expected = names
+                .Select(name => (long)given.Skip((int)rows.Start).Take((int)(rows.EndIn(Rows) - rows.Start)).Count(g => g == name))
+                .ToArray();
+            foreach (int? parts in (int?[])[1, 2, 3, 8, null])
+            {
+                var counts = pool.StartCategoryCounts(x, rows, parts);
+                await counts.Completion;
+                Assert.Equal(expected, counts.Counts);
+            }
+        }
+    }
+
+    /// <summary>
     /// Joining parts keeps the earlier row of equal extremes, the earliest first row and the latest last row, in either order
     /// of the parts: a pass's result does not depend on which part took which chunk.
     /// </summary>
