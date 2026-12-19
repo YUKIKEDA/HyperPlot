@@ -1,0 +1,273 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Numerics;
+using HyperPlot.Interaction;
+using HyperPlot.Rendering.D3D11;
+
+namespace HyperPlot.E2E;
+
+/// <summary>
+/// The scenes of row R3e1 (docs/benchmarks/r3e1-categorical-x.md, Issue #800): the workers' pass of a categorical line's
+/// cells, the pass that writes a categorical x's numbers for the index path, the index's build over them, a frame of the
+/// index path with a band x against a numeric x, and the hit test of a categorical line whose categories outnumber the pixel
+/// columns. No data file: the numbers are an int array spread by a multiplicative hash, the y a native float column.
+/// <code>
+///   categorical cells &lt;rows&gt; &lt;categories&gt; [repeats]
+///   categorical numbers &lt;rows&gt; [repeats]
+///   categorical index &lt;rows&gt; [repeats]
+///   categorical frame &lt;rows&gt; &lt;categories&gt; &lt;band|numeric&gt; [frames]
+///   categorical hit &lt;rows&gt; &lt;categories&gt; [places]
+/// </code>
+/// </summary>
+internal static class CategoricalScene
+{
+    public static int Run(ReadOnlySpan<string> args)
+    {
+        if (args.Length < 2)
+        {
+            Console.Error.WriteLine("categorical <cells|numbers|index|frame|hit> <rows> ...");
+            return 2;
+        }
+
+        var rows = long.Parse(args[1], NumberStyles.Float, CultureInfo.InvariantCulture);
+        return args[0] switch
+        {
+            "cells" => Cells(rows, Arg(args, 2, 10), Arg(args, 3, 3)),
+            "numbers" => Numbers(rows, Arg(args, 2, 3)),
+            "index" => Index(rows, Arg(args, 2, 1)),
+            "frame" => Frame(rows, Arg(args, 2, 100), args.Length > 3 && args[3] == "numeric", Arg(args, 4, 600)),
+            "hit" => Hit(rows, Arg(args, 2, 100_000), Arg(args, 3, 1000)),
+            _ => 2,
+        };
+    }
+
+    private static int Arg(ReadOnlySpan<string> args, int i, int otherwise) =>
+        args.Length > i ? (int)double.Parse(args[i], CultureInfo.InvariantCulture) : otherwise;
+
+    // The workers' pass of the cells of a categorical line (CategoryCellsWork, design §5.5.3): the time from its start to
+    // its end, over the whole Y column, a repeat a fresh pass.
+    private static int Cells(long rows, int categories, int repeats)
+    {
+        var (x, y, _) = Data(rows, categories);
+        using (y)
+        {
+            var pool = PlotWorkerPool.Shared;
+            for (var r = 0; r < repeats; r++)
+            {
+                var mark = MachineLoad.Now();
+                var start = Stopwatch.GetTimestamp();
+                var cells = pool.StartCategoryCells(x, y, new RowRange(0, rows));
+                cells.Completion.GetAwaiter().GetResult();
+                var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                var (others, own) = MachineLoad.CoresSince(mark);
+                Console.WriteLine(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"cells rows={rows} categories={categories} repeat={r}: {ms:F1} ms ({rows / ms * 1e3:E3} rows/s); cores own={own:F1} others={others:F1}"
+                    )
+                );
+            }
+        }
+
+        return 0;
+    }
+
+    // The pass that writes a categorical x's numbers as floats (CategoryNumbersWork, Issue #800 Decision 5): a repeat a
+    // column of the same numbers, so that each makes its own.
+    private static int Numbers(long rows, int repeats)
+    {
+        var (x, y, codes) = Data(rows, 100);
+        y.Dispose();
+        for (var r = 0; r < repeats; r++)
+        {
+            var column = x.WithCodes(codes);
+            var mark = MachineLoad.Now();
+            var start = Stopwatch.GetTimestamp();
+            var numbers = column.Numbers(PlotWorkerPool.Shared);
+            numbers.Completion.GetAwaiter().GetResult();
+            var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            var (others, own) = MachineLoad.CoresSince(mark);
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"numbers rows={rows} repeat={r}: {ms:F1} ms ({rows / ms * 1e3:E3} rows/s, {rows * 8 / ms / 1e6:F2} GB/s read and written); cores own={own:F1} others={others:F1}"
+                )
+            );
+        }
+
+        return 0;
+    }
+
+    // The index's build over the numbers and the y (design §5.5.2 "行 R3e1 のカテゴリの x"): the numbers' pass, then the
+    // build to its full snapshot, timed apart; the index's copy goes to a temporary file, deleted with the index.
+    private static int Index(long rows, int repeats)
+    {
+        var (x, y, codes) = Data(rows, 100);
+        using (y)
+        {
+            for (var r = 0; r < repeats; r++)
+            {
+                var column = x.WithCodes(codes);
+                var mark = MachineLoad.Now();
+                var start = Stopwatch.GetTimestamp();
+                var numbers = column.Numbers(PlotWorkerPool.Shared);
+                numbers.Completion.GetAwaiter().GetResult();
+                var pass = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                var built = Stopwatch.GetTimestamp();
+                using var index = PlotWorkerPool.Shared.BuildSpatialIndex(numbers.Column, y, new SpatialIndexInput { Rows = new RowRange(0, rows) });
+                index.WhenComplete().GetAwaiter().GetResult();
+                var build = Stopwatch.GetElapsedTime(built).TotalMilliseconds;
+                var (others, own) = MachineLoad.CoresSince(mark);
+                Console.WriteLine(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"index rows={rows} repeat={r}: numbers {pass:F1} ms, build {build:F1} ms; cores own={own:F1} others={others:F1}; free memory after {FreeMemory() / 1e9:F1} GB"
+                    )
+                );
+            }
+        }
+
+        return 0;
+    }
+
+    // A frame of the index path at 1,920 × 1,080 on the hardware (design §5.5.2): points over the categories on a band, or
+    // over the numbers as a numeric x, the same rows. After the first display that is not provisional, each frame sets a
+    // spec of another y domain (64 in turn), so that every frame records; the CPU time of RenderFrame, the first 60 left out.
+    private static int Frame(long rows, int categories, bool numeric, int frames)
+    {
+        const int Warmup = 60;
+        var (x, y, codes) = Data(rows, categories);
+        using (y)
+        {
+            using var asNumbers = numeric ? Column.Wrap(codes.Select(c => (float)c).ToArray()) : null;
+            var builder = DataTable.Create().Add("y", y);
+            builder = numeric ? builder.Add("x", asNumbers!) : builder.Add("x", x);
+            var table = builder.Build();
+            var specs = new PlotSpec[64];
+            for (var j = 0; j < specs.Length; j++)
+            {
+                var plot = numeric
+                    ? Plot.Create(table).Point(table.Col<float>("x"), table.Col<float>("y")).ScaleX(Scale.Linear().WithDomain(-0.5, categories - 0.5))
+                    : Plot.Create(table).Point(table.Cat("x"), table.Col<float>("y")).ScaleX(Scale.Band());
+                specs[j] = plot.ScaleY(Scale.Linear().WithDomain(-10, 10 + (0.1 * j))).Theme(Theme.Light).Build();
+            }
+
+            using var backend = D3D11Backend.Create();
+            _ = DensityScene.Warm(backend);
+            using var engine = new PlotEngine(backend, 1920, 1080);
+            if (DensityScene.Show(engine, backend, specs[0]) < 0)
+            {
+                return 1;
+            }
+
+            var times = new double[frames];
+            var mark = MachineLoad.Now();
+            for (var f = 0; f < frames + Warmup; f++)
+            {
+                engine.SetPlot(specs[f % specs.Length]);
+                var start = Stopwatch.GetTimestamp();
+                engine.RenderFrame();
+                if (f >= Warmup)
+                {
+                    times[f - Warmup] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                }
+            }
+
+            var (others, own) = MachineLoad.CoresSince(mark);
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"frame rows={rows} categories={categories} x={(numeric ? "numeric" : "band")} frames={frames}: cpu p50={PointsScene.Percentile(times, 0.5):F3} p95={PointsScene.Percentile(times, 0.95):F3} p99={PointsScene.Percentile(times, 0.99):F3} max={times.Max():F3} ms; density={engine.Plan!.List.Images.Length > 0}; cores own={own:F1} others={others:F1}"
+                )
+            );
+        }
+
+        return 0;
+    }
+
+    // The hit test of a categorical line over more categories than pixel columns (design §6.3): after the first display, one
+    // PlotEngine.HitTest a seeded place in X mode and in XY mode with the hover's radius, each timed.
+    private static int Hit(long rows, int categories, int places)
+    {
+        var (x, y, _) = Data(rows, categories);
+        using (y)
+        {
+            var table = DataTable.Create().Add("x", x).Add("y", y).Build();
+            var spec = Plot.Create(table)
+                .Line(table.Cat("x"), table.Col<float>("y"))
+                .ScaleX(Scale.Band(0, 0))
+                .ScaleY(Scale.Linear().WithDomain(-10, 10))
+                .Theme(Theme.Light)
+                .Build();
+            using var backend = D3D11Backend.Create();
+            using var engine = new PlotEngine(backend, 1920, 1080) { WaitsForIndexes = true };
+            engine.SetPlot(spec);
+            engine.RenderFrame();
+            engine.RenderFrame();
+            var hits = new SeriesHit[8];
+            var random = new Random(504);
+            var area = engine.Plan!.Panels[0].Frames.X;
+            var (left, width) = (area.Offset, area.Size);
+            var (top, height) = (engine.Plan!.Panels[0].Frames.Y.Offset, engine.Plan!.Panels[0].Frames.Y.Size);
+            foreach (var mode in new[] { HitMode.X, HitMode.XY })
+            {
+                var times = new double[places];
+                var found = 0;
+                var mark = MachineLoad.Now();
+                for (var p = -50; p < places; p++)
+                {
+                    var at = new Vector2((float)(left + (random.NextDouble() * width)), (float)(top + (random.NextDouble() * height)));
+                    var start = Stopwatch.GetTimestamp();
+                    var count = engine.HitTest(at, 8, mode, hits);
+                    var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                    if (p >= 0)
+                    {
+                        (times[p], found) = (ms, found + Math.Min(count, 1));
+                    }
+                }
+
+                var (others, own) = MachineLoad.CoresSince(mark);
+                Console.WriteLine(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"hit rows={rows} categories={categories} panel={width}x{height} mode={mode} places={places}: p50={PointsScene.Percentile(times, 0.5) * 1e3:F1} p99={PointsScene.Percentile(times, 0.99) * 1e3:F1} max={times.Max() * 1e3:F1} µs; answered {found}; cores own={own:F1} others={others:F1}"
+                    )
+                );
+            }
+        }
+
+        return 0;
+    }
+
+    // The rows' numbers spread over the categories by a multiplicative hash, as row G7b's scene, and y a sine of the number
+    // with seeded noise, in a native float column.
+    private static (CategoricalColumn X, Column<float> Y, int[] Codes) Data(long rows, int categories)
+    {
+        var names = Enumerable.Range(0, categories).Select(i => (string?)i.ToString("D7", CultureInfo.InvariantCulture)).ToArray();
+        var codes = new int[rows];
+        Parallel.For(0, (int)((rows + Column.ChunkLength - 1) / Column.ChunkLength), chunk =>
+        {
+            var end = Math.Min(rows, (long)(chunk + 1) * Column.ChunkLength);
+            for (var i = (long)chunk * Column.ChunkLength; i < end; i++)
+            {
+                codes[i] = (int)(((ulong)i * 2654435761UL) % (ulong)categories);
+            }
+        });
+        var x = Column.Categorical(names).WithCodes(codes);
+        var y = Column.CreateNative<float>(rows, (start, values) =>
+        {
+            var random = new Random((int)(start >> Column.ChunkShift));
+            for (var i = 0; i < values.Length; i++)
+            {
+                values[i] = (float)((5 * Math.Sin(codes[start + i] * 0.01)) + (random.NextDouble() * 4) - 2);
+            }
+        });
+        return (x, y, codes);
+    }
+
+    private static double FreeMemory()
+    {
+        var info = GC.GetGCMemoryInfo();
+        return info.TotalAvailableMemoryBytes - info.MemoryLoadBytes;
+    }
+}
