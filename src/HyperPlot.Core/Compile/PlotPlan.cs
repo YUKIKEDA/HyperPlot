@@ -1561,16 +1561,20 @@ internal sealed partial class PlotPlan : IDisposable
                 continue;
             }
 
+            var before = _sink.Save();
             try
             {
                 _sink.AddColumn(reference.Column, spec.Data.GetName(reference.Index));
+                CheckDomain(inner, _size.Transform);
             }
             catch (Exception exception) when (!Waits)
             {
+                _sink.Restore(before);
                 Fail(i, exception);
             }
         }
 
+        // The layers left in the sink each passed CheckDomain, so this throws only while the plan waits.
         _size.Domain = FromSink(inner, _size.Transform);
     }
 
@@ -1734,16 +1738,20 @@ internal sealed partial class PlotPlan : IDisposable
                 continue;
             }
 
+            var before = _sink.Save();
             try
             {
                 LearnColor(spec, i);
+                CheckDomain(inner, _color.Transform);
             }
             catch (Exception exception) when (!Waits)
             {
+                _sink.Restore(before);
                 Fail(i, exception);
             }
         }
 
+        // The layers left in the sink each passed CheckDomain, so this throws only while the plan waits.
         _color.Domain = FromSink(inner, _color.Transform);
     }
 
@@ -2182,17 +2190,45 @@ internal sealed partial class PlotPlan : IDisposable
                     continue;
                 }
 
+                var before = _sink.Save();
                 try
                 {
                     layer.AddRanges(_sink, ofX, panel.Table ?? spec.Data);
+                    CheckDomain(scale, transform);
                 }
                 catch (Exception exception) when (!Waits)
                 {
+                    _sink.Restore(before);
                     Fail(i, exception);
                 }
             }
         }
 
+        // The layers left in the sink each passed the check above, so this throws only while the plan waits.
+        return Domain(scale, transform);
+    }
+
+    /// <summary>
+    /// Throws unless the sink, with the layer just added, makes a domain: its baselines and its mapped ends included, so that a
+    /// width past double or an end the scale maps to no finite value fails the layer that brings it, not the frame (design
+    /// §4.2, §4.8 "範囲の幅"). The sink is left as it was.
+    /// </summary>
+    private void CheckDomain(ContinuousScaleSpec scale, IScale? transform)
+    {
+        var ranges = _sink.Save();
+        try
+        {
+            _ = Domain(scale, transform);
+        }
+        finally
+        {
+            _sink.Restore(ranges);
+        }
+    }
+
+    /// <summary>Returns the domain of the sink with its baselines added (design §4.2); throws as <see cref="FromSink"/> does.</summary>
+    private ScaleRange Domain(ContinuousScaleSpec scale, IScale? transform)
+    {
         if (_sink.BaselineMin <= _sink.BaselineMax)
         {
             AddBaseline(transform, _sink.BaselineMin);

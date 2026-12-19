@@ -117,7 +117,33 @@ public sealed class Measurement2D : Measurement
     /// <summary>Returns whether two lists of statistics hold the same values.</summary>
     internal static bool Same(ReadOnlySpan<SeriesStatistics> a, ReadOnlySpan<SeriesStatistics> b) => a.SequenceEqual(b);
 
-    internal static bool Finite(in ViewRange range) => double.IsFinite(range.Lower) && double.IsFinite(range.Upper) && range.Lower <= range.Upper;
+    /// <summary>Returns whether a range's ends are finite and in order, and its width a finite double (design §4.8 "範囲の幅").</summary>
+    internal static bool Finite(in ViewRange range) =>
+        double.IsFinite(range.Lower)
+        && double.IsFinite(range.Upper)
+        && range.Lower <= range.Upper
+        && ScaleRange.IsFiniteWidth(range.Lower, range.Upper);
+
+    /// <summary>
+    /// Returns whether a measurement can be taken (design §6.5, §4.8): its points' or its range's ends finite and in order, and
+    /// its range's width, or its points' distance along each axis, a finite double.
+    /// </summary>
+    internal static bool Measurable(Measurement2D measurement) =>
+        measurement.Kind switch
+        {
+            MeasureKind.Points => Finite(measurement.From.X)
+                && Finite(measurement.From.Y)
+                && Finite(measurement.To.X)
+                && Finite(measurement.To.Y)
+                && Apart(measurement.From.X, measurement.To.X)
+                && Apart(measurement.From.Y, measurement.To.Y),
+            MeasureKind.Range => Finite(measurement.X),
+            _ => false,
+        };
+
+    // Two points' distance as a difference from one's origin: the origins' difference is taken exactly (design §3.6).
+    private static bool Apart(in ViewRange one, in ViewRange other) =>
+        double.IsFinite(ScaleSpace.Difference(other.Origin, one.Origin) + other.Lower - one.Lower);
 }
 
 /// <summary>

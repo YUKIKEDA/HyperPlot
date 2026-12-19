@@ -21,6 +21,21 @@ internal readonly record struct ScaleRange(long Origin, double Lower, double Upp
     public bool HasFiniteWidth => IsFiniteWidth(Lower, Upper);
 
     /// <summary>
+    /// Returns a difference moved by a share of the width, <paramref name="end"/> + <paramref name="share"/> · (Upper −
+    /// Lower), finite whenever the value it stands for is (design §4.8 "範囲の幅"). A share past 1, as of a pixel outside the
+    /// panel or a pan of more than the view, can overflow the product of a width near <see cref="double.MaxValue"/> though
+    /// the sum fits; then the sum is taken in halves, which give the same double. Infinite only for a value past double.
+    /// </summary>
+    /// <param name="end">The difference moved: an end, or any difference from the origin.</param>
+    /// <param name="share">The share of the width it moves by.</param>
+    /// <returns>The difference moved.</returns>
+    public double Moved(double end, double share)
+    {
+        var moved = end + (share * (Upper - Lower));
+        return double.IsFinite(moved) ? moved : 2 * ((end / 2) + (share * ((Upper / 2) - (Lower / 2))));
+    }
+
+    /// <summary>
     /// Returns whether the width from one end to another is a finite double (design §4.8 "範囲の幅"): the one check of a range's
     /// width, which every entry of a domain or a view range calls. Ends that are finite can still be too far apart, as
     /// <see cref="double.MinValue"/> and <see cref="double.MaxValue"/> are.

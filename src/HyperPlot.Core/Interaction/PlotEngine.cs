@@ -951,8 +951,9 @@ public sealed partial class PlotEngine : IDisposable
             }
         }
 
-        var vx = shown.X.Lower + (fx * (shown.X.Upper - shown.X.Lower));
-        var vy = shown.Y.Lower + (fy * (shown.Y.Upper - shown.Y.Lower));
+        // A pixel outside the panel has a share past 1: Moved keeps its value finite whenever it is a double (design §4.8).
+        var vx = shown.X.Moved(shown.X.Lower, fx);
+        var vy = shown.Y.Moved(shown.Y.Lower, fy);
         return (new ViewRange(shown.X.Origin, vx, vx), new ViewRange(shown.Y.Origin, vy, vy));
     }
 
@@ -1211,13 +1212,7 @@ public sealed partial class PlotEngine : IDisposable
     }
 
     private static ScaleRange Shift(in ScaleRange range, double share) =>
-        PlotPlan.IsNone(range)
-            ? range
-            : new ScaleRange(
-                range.Origin,
-                range.Lower + (share * (range.Upper - range.Lower)),
-                range.Upper + (share * (range.Upper - range.Lower))
-            ).Anchor();
+        PlotPlan.IsNone(range) ? range : new ScaleRange(range.Origin, range.Moved(range.Lower, share), range.Moved(range.Upper, share)).Anchor();
 
     private static ScaleRange Part(in ScaleRange range, double a, double b)
     {
@@ -1233,7 +1228,7 @@ public sealed partial class PlotEngine : IDisposable
 
     /// <summary>Returns a point's share of a range: 0 at its low end, 1 at its high end.</summary>
     private static double Fraction(in ScaleRange point, in ScaleRange range) =>
-        ((double)(point.Origin - range.Origin) + point.Lower - range.Lower) / (range.Upper - range.Lower);
+        (ScaleSpace.Difference(point.Origin, range.Origin) + point.Lower - range.Lower) / (range.Upper - range.Lower);
 
     /// <summary>
     /// Returns a secondary range moved as its primary moved, by the same shares of each (row I1b): the primary's new ends as
@@ -1251,8 +1246,7 @@ public sealed partial class PlotEngine : IDisposable
             Fraction(new ScaleRange(to.Origin, to.Upper, to.Upper), from)
         );
         (low, high) = sameDirection ? (low, high) : (1 - high, 1 - low);
-        var width = second.Upper - second.Lower;
-        return new ScaleRange(second.Origin, second.Lower + (low * width), second.Lower + (high * width)).Anchor();
+        return new ScaleRange(second.Origin, second.Moved(second.Lower, low), second.Moved(second.Lower, high)).Anchor();
     }
 
     private static ScaleRange Lerp(in ScaleRange from, in ScaleRange to, in ScaleRange full, double t)
@@ -1268,11 +1262,17 @@ public sealed partial class PlotEngine : IDisposable
             return to;
         }
 
-        // Both ends as differences from the destination's origin: the origins' difference is exact as a long.
-        var shift = (double)(a.Origin - b.Origin);
-        var lower = (a.Lower + shift) + ((b.Lower - (a.Lower + shift)) * t);
-        var upper = (a.Upper + shift) + ((b.Upper - (a.Upper + shift)) * t);
-        return new ScaleRange(b.Origin, lower, upper).Anchor();
+        // Both ends as differences from the destination's origin, the origins' difference taken exactly: two origins clamped
+        // to the ends of long are 2^64 apart (design §3.6).
+        var shift = ScaleSpace.Difference(a.Origin, b.Origin);
+        return new ScaleRange(b.Origin, Between(a.Lower + shift, b.Lower, t), Between(a.Upper + shift, b.Upper, t)).Anchor();
+
+        // Two ends more than double.MaxValue apart overflow their difference: then the weighted sum, each part finite.
+        static double Between(double from, double to, double t)
+        {
+            var value = from + ((to - from) * t);
+            return double.IsFinite(value) ? value : (from * (1 - t)) + (to * t);
+        }
     }
 
     /// <summary>

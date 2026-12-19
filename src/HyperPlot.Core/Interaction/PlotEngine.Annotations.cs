@@ -104,7 +104,11 @@ public sealed partial class PlotEngine
         var (x0, y0) = Change(panel, first, _dragFirst, move);
         var (x1, y1) = Change(panel, second, _dragSecond, move);
         var shift = new AnnotationShift(_dragShift.X0 + x0, _dragShift.Y0 + y0, _dragShift.X1 + x1, _dragShift.Y1 + y1);
-        if (shift == ShiftOf(_dragPlot, _dragIndex))
+
+        // A move whose change of a value is past double, as of a pointer far outside a panel a width near double.MaxValue
+        // wide, is refused as the zoom limits refuse a view (design §4.8 "範囲の幅"): the annotation stays.
+        var finite = double.IsFinite(shift.X0) && double.IsFinite(shift.Y0) && double.IsFinite(shift.X1) && double.IsFinite(shift.Y1);
+        if (!finite || shift == ShiftOf(_dragPlot, _dragIndex))
         {
             return;
         }

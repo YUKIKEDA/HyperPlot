@@ -15,6 +15,8 @@ public sealed class InfiniteWidthTests
     private static readonly double[] Huge = [-Max, -1e308, 0, 1e308, Max];
     private static readonly double[] Wide = [-8e307, -4e307, 0, 4e307, 8e307];
     private static readonly double[] Plain = [10, 30, 50, 70, 90];
+    private static readonly double[] Big = [1e308, 1.1e308, 1.2e308, 1.3e308, 1.4e308];
+    private static readonly double[] Mapped = [-1e8, -5e7, 0, 5e7, 1e8];
 
     /// <summary>
     /// A given domain whose width is past double throws ArgumentException, through WithDomain and through a domain set with
@@ -483,6 +485,240 @@ public sealed class InfiniteWidthTests
         Assert.NotNull(engine.Selection(0));
     }
 
+    /// <summary>
+    /// In an engine that does not wait, a learned domain whose width would be past double fails the layer that brings it and
+    /// RenderFrame does not throw: from a column, from an area's baseline, and from a transform's mapped ends (design §4.2,
+    /// §4.8 "範囲の幅").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Layer 0: points with x and y of [10, 90]. Layer 1, by case: points with y of [−MaxValue, MaxValue]; an area with y
+    ///   of [1e308, 1.4e308] and the baseline −1e308; points with y of [−1e8, 1e8] on a y scale that maps v to v · 1e300.
+    /// - The x domain given as [0, 100]; an engine of 640 × 360 that does not wait for the indexes.
+    ///
+    /// Steps:
+    /// - Render frames until a work failure comes and the frame is not provisional.
+    ///
+    /// Expected:
+    /// - No frame throws; one failure, of layer 1, an InvalidOperationException; the y domain is layer 0's alone ([10, 90],
+    ///   or [1e301, 9e301] mapped), and the five points of layer 0 are drawn.
+    /// </remarks>
+    [Theory]
+    [InlineData("column")]
+    [InlineData("baseline")]
+    [InlineData("mapped")]
+    public void LearnedDomain_WidthPastDouble_FailsTheLayerInAnEngine(string source)
+    {
+        using var plain = Column.Wrap(Plain);
+        using var huge = Column.Wrap(Huge);
+        using var big = Column.Wrap(Big);
+        using var mapped = Column.Wrap(Mapped);
+        var table = DataTable.Create().Add("p", plain).Add("h", huge).Add("big", big).Add("m", mapped).Build();
+        var (p, x) = (table.Col<double>("p"), Scale.Linear().WithDomain(0, 100));
+        var spec = source switch
+        {
+            "column" => Plot.Create(table).Point(p, p).Point(p, table.Col<double>("h")).ScaleX(x).Build(),
+            "baseline" => Plot.Create(table).Point(p, p).Area(p, table.Col<double>("big"), baseline: -1e308).ScaleX(x).Build(),
+            _ => Plot.Create(table).Point(p, p).Point(p, table.Col<double>("m")).ScaleX(x).ScaleY(Scale.Transform(new Times())).Build(),
+        };
+        var backend = new NullBackend();
+        using var engine = new PlotEngine(backend, 640, 360);
+        var failures = new List<WorkFailure>();
+        engine.WorkFailed += (in WorkFailure failure) => failures.Add(failure);
+        engine.SetPlot(spec);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        engine.RenderFrame();
+        while (failures.Count == 0 || engine.IsProvisional)
+        {
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), "No failure came in 60 s.");
+            engine.RenderFrame();
+        }
+
+        var failure = Assert.Single(failures);
+        Assert.Equal(1, failure.Layer);
+        _ = Assert.IsType<InvalidOperationException>(failure.Exception);
+        var expected = source == "mapped" ? ScaleRange.FromDouble(10 * 1e300, 90 * 1e300) : ScaleRange.FromDouble(10, 90);
+        Assert.Equal(expected, engine.Plan!.Guides.Y.Domain);
+        Assert.Equal(5, backend.LastList!.Markers.Length);
+    }
+
+    /// <summary>
+    /// A pan by more than the view, on a view a width near double.MaxValue wide, moves the view when the moved range is a
+    /// double: the share of the width is taken so that its product does not overflow (design §4.8 "範囲の幅", §6.2).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The y view [−MaxValue, −0.6 · MaxValue] (width 0.4 · MaxValue); no zoom animation.
+    ///
+    /// Steps:
+    /// - Pan y by 3 panel heights down, which moves the view up by 3 widths, 1.2 · MaxValue.
+    ///
+    /// Expected:
+    /// - The y view is [0.2 · MaxValue, 0.6 · MaxValue] within 1e-12 of MaxValue; the old product 3 · width was ∞.
+    /// </remarks>
+    [Fact]
+    public void Pan_PastTheViewNearMaxValue_MovesTheView()
+    {
+        using var t = new Table();
+        using var engine = Drawn(NearMax(t));
+        var g = engine.Plan!.Guides;
+        Assert.Equal(double.PositiveInfinity, 3 * (0.4 * Max));
+
+        engine.Views.Pan(Panel, new Vector2(0, 3f * g.Height), ViewAxes.Y);
+        engine.RenderFrame();
+        var y = View(engine).Y;
+        Assert.Equal(0.2, y.LowValue / Max, 1e-12);
+        Assert.Equal(0.6, y.HighValue / Max, 1e-12);
+    }
+
+    /// <summary>
+    /// A pixel outside the panel, on a view a width near double.MaxValue wide, reads its value when that value is a double,
+    /// and the hit test reads the cursor's value the same way (design §4.8 "範囲の幅").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The scene of <see cref="Pan_PastTheViewNearMaxValue_MovesTheView"/>.
+    ///
+    /// Steps:
+    /// - Read the value under the pixel 2 panel heights above the panel's top: 3 heights up from the bottom.
+    ///
+    /// Expected:
+    /// - Its y is 0.2 · MaxValue within 1e-12 of MaxValue.
+    /// </remarks>
+    [Fact]
+    public void PixelToView_PastThePanelNearMaxValue_IsTheValue()
+    {
+        using var t = new Table();
+        using var engine = Drawn(NearMax(t));
+        var g = engine.Plan!.Guides;
+
+        var (_, y) = engine.PixelToView(Panel, new Vector2(g.Left + (g.Width / 2f), g.Top - (2f * g.Height)));
+        Assert.Equal(0.2, y.LowValue / Max, 1e-12);
+    }
+
+    /// <summary>
+    /// A zoom animation between two ranges more than double.MaxValue apart, or with origins clamped to the two ends of long,
+    /// shows finite ranges between them and ends on the destination (design §3.6, §4.8, §6.2).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine on a manual clock, the y view first [from, from + span]; the default 150 ms animation.
+    ///
+    /// Steps:
+    /// - Set the view to [to, to + span] with animation; advance 75 ms and render; advance 100 ms and render.
+    ///
+    /// Expected:
+    /// - Halfway, the y view's ends are from · (1 − e) + to · e, e = 1 − 0.5³ the cubic ease out, within 1e-9 of the larger
+    ///   end; at the end, the view is the destination.
+    /// </remarks>
+    [Theory]
+    [InlineData(-1.7e308, 1.6e308, 1e307)]
+    [InlineData(-1e19, 9.3e18, 7e17)]
+    public void Animation_BetweenRangesFarApart_StaysFinite(double from, double to, double span)
+    {
+        using var t = new Table();
+        var clock = new ManualTime();
+        using var engine = new PlotEngine(new NullBackend(), 640, 360, time: clock) { WaitsForIndexes = true };
+        engine.SetPlot(Plot.Create(t.Data).Point(t.Plain, t.Plain).ScaleX(Scale.Linear().WithDomain(0, 100)).Build());
+        engine.RenderFrame();
+        var x = View(engine).X;
+        engine.Views.SetView(Panel, new PanelView2D(x, ViewRange.FromValues(from, from + span)));
+        engine.RenderFrame();
+        var destination = ViewRange.FromValues(to, to + span);
+
+        engine.Views.SetView(Panel, new PanelView2D(x, destination), animate: true);
+        clock.Advance(TimeSpan.FromMilliseconds(75));
+        engine.RenderFrame();
+        var halfway = View(engine).Y;
+        var eased = 1 - Math.Pow(0.5, 3);
+        var tolerance = 1e-9 * Math.Max(Math.Abs(from), Math.Abs(to));
+        Assert.Equal((from * (1 - eased)) + (to * eased), halfway.LowValue, tolerance);
+        Assert.Equal(((from + span) * (1 - eased)) + ((to + span) * eased), halfway.HighValue, tolerance);
+
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        engine.RenderFrame();
+        Assert.Equal(destination, View(engine).Y);
+    }
+
+    /// <summary>
+    /// A measurement whose range, or whose two points' distance along an axis, is past double throws ArgumentException from
+    /// Measure and Statistics; the measure tool keeps its measurement for a pointer whose value is past double (design §4.8
+    /// "範囲の幅", §6.5).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The scene of <see cref="Pan_PastTheViewNearMaxValue_MovesTheView"/>; a points measure tool.
+    ///
+    /// Steps:
+    /// - Measure the range [−MaxValue, MaxValue], and the points (50, −MaxValue) and (50, MaxValue); ask the statistics over
+    ///   it. Measure with the tool from the middle to a pixel inside the panel, then to one 10 heights above it.
+    ///
+    /// Expected:
+    /// - Each call throws ArgumentException. The tool takes the first measurement and keeps it for the second.
+    /// </remarks>
+    [Fact]
+    public void Measure_WidthPastDouble_IsRefused()
+    {
+        using var t = new Table();
+        using var engine = Drawn(NearMax(t));
+        var (huge, fifty) = (ViewRange.FromValues(-Max, Max), ViewRange.FromValues(50.0, 50.0));
+        var (low, high) = (ViewRange.FromValues(-Max, -Max), ViewRange.FromValues(Max, Max));
+
+        _ = Assert.Throws<ArgumentException>(() => engine.Measure(Measurement2D.OfRange(Panel, huge)));
+        _ = Assert.Throws<ArgumentException>(() => engine.Measure(Measurement2D.OfPoints(Panel, (fifty, low), (fifty, high))));
+        _ = Assert.Throws<ArgumentException>(() => engine.Statistics(Panel, huge, new SeriesStatistics[4]));
+
+        var g = engine.Plan!.Guides;
+        var tool = new MeasureTool();
+        var middle = new Vector2(g.Left + (g.Width / 2f), g.Top + (g.Height / 2f));
+        engine.MeasureAt(tool, Panel, middle, middle + new Vector2(10, 10));
+        var taken = engine.Measurement;
+        Assert.NotNull(taken);
+        engine.MeasureAt(tool, Panel, middle, new Vector2(middle.X, g.Top - (10f * g.Height)));
+        Assert.Same(taken, engine.Measurement);
+    }
+
+    /// <summary>
+    /// A drag of an annotation whose change of a value would be past double leaves the annotation where it is, as the zoom
+    /// limits keep a view; a drag that fits moves it (design §4.8 "範囲の幅", §6.5).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The scene of <see cref="Pan_PastTheViewNearMaxValue_MovesTheView"/> with a draggable marker at (50, −0.9 · MaxValue).
+    ///
+    /// Steps:
+    /// - Take the marker, drag it 3 panel heights up (a change of 1.2 · MaxValue), then 10 pixels up.
+    ///
+    /// Expected:
+    /// - After the first drag, the marker is where it was; after the second, it is higher, and finite.
+    /// </remarks>
+    [Fact]
+    public void AnnotationDrag_ChangePastDouble_IsRefused()
+    {
+        using var t = new Table();
+        var at = new AnnotationPoint(AnnotationValue.Data(50), AnnotationValue.Data(-0.9 * Max));
+        using var engine = Drawn(NearMax(t) with { Annotations = [Annotation.Marker(at) with { Draggable = true }] });
+        var g = engine.Plan!.Guides;
+        var pixel = engine.ViewToPixel(Panel, ViewRange.FromValues(50.0, 50.0), ViewRange.FromValues(-0.9 * Max, -0.9 * Max));
+        Assert.True(engine.BeginAnnotationDrag(engine.HitArea(pixel), pixel));
+        var before = ((MarkerAnnotationSpec)engine.Annotation(0, 0)).At;
+
+        engine.DragAnnotation(pixel - new Vector2(0, 3f * g.Height));
+        Assert.Equal(before, ((MarkerAnnotationSpec)engine.Annotation(0, 0)).At);
+
+        engine.DragAnnotation(pixel - new Vector2(0, 10));
+        var after = ((MarkerAnnotationSpec)engine.Annotation(0, 0)).At.Y;
+        Assert.True(double.IsFinite(after.Offset) && after.Origin + after.Offset > before.Y.Origin + before.Y.Offset, $"{after}");
+    }
+
+    /// <summary>The scene of points over a y domain [−MaxValue, −0.6 · MaxValue], 0.4 · MaxValue wide, and x of [0, 100].</summary>
+    private static PlotSpec NearMax(Table t) =>
+        Plot.Create(t.Data)
+            .Point(t.Plain, t.Plain)
+            .ScaleX(Scale.Linear().WithDomain(0, 100))
+            .ScaleY(Scale.Linear().WithDomain(-Max, -0.6 * Max))
+            .Build();
+
     private static void AssertBoundaries(in ScaleRange domain, ReadOnlySpan<double> boundaries, int pixels)
     {
         Assert.Equal(pixels + 1, boundaries.Length);
@@ -509,6 +745,26 @@ public sealed class InfiniteWidthTests
     {
         var view = (PanelView2D)engine.CurrentView(Panel);
         return (view.X, view.Y);
+    }
+
+    /// <summary>A transform that maps v to v · 1e300.</summary>
+    private sealed class Times : IScale
+    {
+        public void Forward(ReadOnlySpan<double> values, Span<double> destination)
+        {
+            for (var i = 0; i < values.Length; i++)
+            {
+                destination[i] = values[i] * 1e300;
+            }
+        }
+
+        public void Inverse(ReadOnlySpan<double> values, Span<double> destination)
+        {
+            for (var i = 0; i < values.Length; i++)
+            {
+                destination[i] = values[i] / 1e300;
+            }
+        }
     }
 
     /// <summary>A transform that maps each value to itself.</summary>
