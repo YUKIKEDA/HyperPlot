@@ -161,19 +161,52 @@ internal static class CategoricalScene
             }
 
             var times = new double[frames];
+            var bytes = new long[frames];
+            var gpu = Enumerable.Range(0, specs.Length).Select(_ => new List<double>()).ToArray();
+            var lastTimed = 0L;
             var mark = MachineLoad.Now();
             for (var f = 0; f < frames + Warmup; f++)
             {
                 engine.SetPlot(specs[f % specs.Length]);
+                var allocated = GC.GetAllocatedBytesForCurrentThread();
                 var start = Stopwatch.GetTimestamp();
                 engine.RenderFrame();
                 if (f >= Warmup)
                 {
                     times[f - Warmup] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                    bytes[f - Warmup] = GC.GetAllocatedBytesForCurrentThread() - allocated;
+                }
+
+                if (backend.LastFrameTime is { } time && time.Frame > lastTimed)
+                {
+                    lastTimed = time.Frame;
+                    gpu[(int)(time.Frame % specs.Length)].Add(time.Duration.TotalMilliseconds);
                 }
             }
 
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"gpu by frame number mod 64 (ms): {string.Join(' ', Enumerable.Range(0, specs.Length).Select(j => $"{j}:{(gpu[j].Count > 0 ? gpu[j].Average() : double.NaN):F2}"))}"
+                )
+            );
+
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"by spec (ms, bytes): {string.Join(' ', Enumerable.Range(0, specs.Length).Select(j => $"{j}:{Enumerable.Range(0, frames).Where(f => (f + Warmup) % specs.Length == j).Average(f => times[f]):F2}/{Enumerable.Range(0, frames).Where(f => (f + Warmup) % specs.Length == j).Max(f => bytes[f])}"))}"
+                )
+            );
+
             var (others, own) = MachineLoad.CoresSince(mark);
+            var slow = PointsScene.Percentile(times, 0.5) * 1.5;
+            var slowSpecs = Enumerable.Range(0, frames).Where(f => times[f] > slow).Select(f => (f + Warmup) % specs.Length).ToArray();
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"frames over 1.5 × p50: {slowSpecs.Length}, by spec {string.Join(',', slowSpecs.Order().Distinct())}"
+                )
+            );
             Console.WriteLine(
                 string.Create(
                     CultureInfo.InvariantCulture,
