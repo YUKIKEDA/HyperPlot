@@ -47,6 +47,9 @@ using HyperPlot.Samples;
 //     row R3b4's "tick zoom" with one or two engines, then views held at low and risen clocks, one row a frame, of spike
 //     Issue #761 instead, over the density scene's uniform files, both axes clamped with "clamp" (Issue #712)
 //     (EstimateScene).
+//   <dir>/HyperPlot.E2E.exe pile <folder for the data files> <count> <frame file> <forward|reverse>: the piles that clamped
+//     axes put at a view's edges and corners, over diameters of 1 to 12 DIP, one row a frame, of Issue #712's spike instead
+//     (PileScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
 {
@@ -95,6 +98,13 @@ if (args.Length > 0 && args[0] == "estimate")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.EstimateScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "pile")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.PileScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "rounds")
