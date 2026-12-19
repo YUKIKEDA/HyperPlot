@@ -14,8 +14,8 @@ public sealed class CategoryPartsTests
     private const int Categories = 7;
 
     /// <summary>
-    /// The number of parts follows the design's rule: the parts' 256 MB, from 1 to the pool's workers, no more than the
-    /// chunks (Issue #798 Decisions 4 and 7).
+    /// The number of parts follows the design's rule: the parts' 268,435,456 B (256 MiB), from 1 to the pool's workers, no
+    /// more than the chunks (Issue #798 Decisions 4 and 7).
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -114,6 +114,105 @@ public sealed class CategoryPartsTests
             Assert.Equal(expected.Max, cells.Max);
         }
     }
+
+    /// <summary>
+    /// Joining parts keeps the earlier row of equal extremes, the earliest first row and the latest last row, in either order
+    /// of the parts: a pass's result does not depend on which part took which chunk.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Two parts over 3 categories. Category 0: equal least and greatest values in both parts, at rows that interleave
+    ///   (part A rows 10 to 15, part B rows 3 to 20). Category 1: only NaN rows, in part A. Category 2: no row in either part.
+    ///
+    /// Steps:
+    /// - Join the extremes' parts and the cells' parts in the order A, B and in the order B, A.
+    ///
+    /// Expected:
+    /// - Both orders give the same result: category 0's least at row 5 and greatest at row 14 (the earlier of the equal
+    ///   values), its first row 3 with its y and its last row 20 with its y; category 1's first and last rows 30 and 31 with
+    ///   NaN and no least or greatest; category 2 empty.
+    /// </remarks>
+    [Fact]
+    public void Merge_KeepsTheEarlierRowOfEqualExtremesInEitherOrder()
+    {
+        var empty = CategoryCells.Cell.Empty;
+        CategoryCells.Cell[] a =
+        [
+            new()
+            {
+                FirstRow = 10,
+                LastRow = 15,
+                MinRow = 11,
+                MaxRow = 14,
+                First = 2,
+                Last = 4,
+                Min = 1,
+                Max = 5,
+            },
+            new()
+            {
+                FirstRow = 30,
+                LastRow = 31,
+                MinRow = -1,
+                MaxRow = -1,
+                First = double.NaN,
+                Last = double.NaN,
+                Min = double.NaN,
+                Max = double.NaN,
+            },
+            empty,
+        ];
+        CategoryCells.Cell[] b =
+        [
+            new()
+            {
+                FirstRow = 3,
+                LastRow = 20,
+                MinRow = 5,
+                MaxRow = 19,
+                First = 7,
+                Last = 8,
+                Min = 1,
+                Max = 5,
+            },
+            empty,
+            empty,
+        ];
+        foreach (var (first, second) in new[] { (a, b), (b, a) })
+        {
+            var cells = new CategoryCells(3, 0);
+            cells.Merge(first);
+            cells.Merge(second);
+            Assert.Equal((long[])[3, 30, -1], cells.FirstRow);
+            Assert.Equal((long[])[20, 31, -1], cells.LastRow);
+            Assert.Equal((long[])[5, -1, -1], cells.MinRow);
+            Assert.Equal((long[])[14, -1, -1], cells.MaxRow);
+            Assert.Equal((double[])[7, double.NaN, double.NaN], cells.First);
+            Assert.Equal((double[])[8, double.NaN, double.NaN], cells.Last);
+            Assert.Equal((double[])[1, double.NaN, double.NaN], cells.Min);
+            Assert.Equal((double[])[5, double.NaN, double.NaN], cells.Max);
+
+            var extremes = new CategoryExtremes(3, 0);
+            extremes.Merge(Extremes(first));
+            extremes.Merge(Extremes(second));
+            Assert.Equal((long[])[5, -1, -1], extremes.MinRow);
+            Assert.Equal((long[])[14, -1, -1], extremes.MaxRow);
+            Assert.Equal((double[])[1, double.NaN, double.NaN], extremes.Min);
+            Assert.Equal((double[])[5, double.NaN, double.NaN], extremes.Max);
+        }
+    }
+
+    // The extremes' part of the same rows: the least and the greatest with their rows.
+    private static CategoryExtremes.Cell[] Extremes(CategoryCells.Cell[] cells) =>
+        [
+            .. cells.Select(cell => new CategoryExtremes.Cell
+            {
+                Min = cell.Min,
+                Max = cell.Max,
+                MinRow = cell.MinRow,
+                MaxRow = cell.MaxRow,
+            }),
+        ];
 
     // One pass over the rows in order: the first row stays, the last moves, and a strict comparison keeps the first of equal
     // extremes.

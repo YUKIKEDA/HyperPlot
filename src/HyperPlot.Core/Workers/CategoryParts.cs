@@ -8,7 +8,7 @@ namespace HyperPlot;
 /// </summary>
 internal static class CategoryParts
 {
-    /// <summary>The bytes the parts of a pass take together at most, unless one part alone is larger.</summary>
+    /// <summary>The bytes the parts of a pass take together at most, unless one part alone is larger: 268,435,456 B (256 MiB).</summary>
     internal const long PartBytes = 256L << 20;
 
     /// <summary>
