@@ -722,7 +722,7 @@ internal sealed class PointBudget
             if (_plan is { } drawing)
             {
                 (drawing.Auto, drawing.Points, drawing.Time, drawing.TimeAtFour) = (0, 0, 0, 0);
-                cache.Tick.Post(drawing, 0, raw: false, trial: false);
+                cache.Tick.Post(drawing, 0, raw: false, trial: false, points: false);
             }
 
             return;
@@ -846,12 +846,12 @@ internal sealed class PointBudget
         // What the plan draws as raw points, which the other plans' choices count (design §5.5.2 "ほかの計画の最後の値", "tick
         // の時間の和" "最後の値"): its Auto layers on raw points, their bytes and their terms of the times, and its Points
         // layers before any is thinned.
-        var (auto, points, time, timeAtFour, rawAuto) = (0L, 0L, 0.0, 0.0, false);
+        var (auto, points, time, timeAtFour, rawAuto, counted) = (0L, 0L, 0.0, 0.0, false, false);
         foreach (var layer in entered)
         {
             if (layer.Role == DensitySwitch.Share.Counted)
             {
-                points += layer.Needed;
+                (points, counted) = (points + layer.Needed, true);
             }
             else if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
             {
@@ -860,10 +860,11 @@ internal sealed class PointBudget
         }
 
         // The frame's estimate for the clock's ratio (design §5.5.2 "比を取るフレーム"): the terms of the plan's Auto layers on
-        // raw points at the reference machine's speed, no scale; the tick adds the fixed term once a frame.
+        // raw points at the reference machine's speed, no scale; the tick adds the fixed term once a frame. A Points layer
+        // keeps the whole frame out of the ratio, as the estimate holds no time of it (Issue #759 decision 39, until row R3e2).
         if (_plan is { } poster)
         {
-            tick.Post(poster, time, rawAuto, trial);
+            tick.Post(poster, time, rawAuto, trial, counted);
         }
 
         // The share f of the Points layers (design §5.5.2 "`Points` と予算" "f", "キャッシュを分け合う計画" "替える層"): the

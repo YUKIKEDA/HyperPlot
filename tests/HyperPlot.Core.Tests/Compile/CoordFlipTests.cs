@@ -210,6 +210,74 @@ public sealed class CoordFlipTests
     }
 
     /// <summary>
+    /// A selection's highlight lies on the line the layer drew, flipped or not (design §4.4, §6.4, row I3a, Issue #801): a
+    /// line, a step in each mode, and an area's outline keep the target's points, not the points before the swap.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A 100 × 100 target without guides, domains [0, 100]. Layers: a line over 800 points; steps of six points in each
+    ///   mode; an area with Baseline 50 and an outline over 800 points.
+    ///
+    /// Steps:
+    /// - Render each layer alone without flip and with flip; record the layer's highlight into a new list.
+    ///
+    /// Expected:
+    /// - The highlight's segments are the segments of the layer's polyline, both times.
+    /// </remarks>
+    [Fact]
+    public void Flip_HighlightLiesOnTheDrawnLine()
+    {
+        using var pool = new PlotWorkerPool(1);
+        using var data = Data.Create();
+        var (x, y, fx, fy) = (data.Table.Col<double>("x"), data.Table.Col<double>("y"), data.Few.Col<double>("x"), data.Few.Col<double>("y"));
+        var layers = new (DataTable Table, LayerSpec Layer)[]
+        {
+            (data.Table, new LineLayerSpec { X = x, Y = y }),
+            (data.Few, new StepLayerSpec { X = fx, Y = fy }),
+            (
+                data.Few,
+                new StepLayerSpec
+                {
+                    X = fx,
+                    Y = fy,
+                    Mode = StepMode.Before,
+                }
+            ),
+            (
+                data.Few,
+                new StepLayerSpec
+                {
+                    X = fx,
+                    Y = fy,
+                    Mode = StepMode.Middle,
+                }
+            ),
+            (
+                data.Table,
+                new AreaLayerSpec
+                {
+                    X = x,
+                    Y = y,
+                    Baseline = 50,
+                    Outline = new StrokeSpec(Colors.Red),
+                }
+            ),
+        };
+        using var plan = TestPlans.Create(pool, Size, Size);
+        foreach (var (table, layer) in layers)
+        {
+            foreach (var coord in new[] { Coord.Cartesian(), Coord.Cartesian(flip: true) })
+            {
+                var drawn = SegmentsOf(plan.Render(Spec(table, layer) with { Coord = coord }), 0);
+                var highlight = new RenderList();
+                plan.Layers[0].Highlight(highlight);
+                Assert.NotEmpty(drawn);
+                Assert.Equal(drawn, SegmentsOf(highlight, 0));
+            }
+        }
+    }
+
+    /// <summary>
     /// Flipped, a geom along x works per pixel row: the M4 boundaries are H + 1, bars past 4H are drawn per row, and a
     /// horizontal rule (now vertical) is drawn one line an element up to 4W (design §4.4, §5.5.3).
     /// </summary>

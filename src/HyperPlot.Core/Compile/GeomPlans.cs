@@ -108,8 +108,9 @@ internal sealed class StepPlan : LayerPlan
             buffer[count++] = new Vector2((float)xs[i], (float)ys[i]);
         }
 
-        context.DrawPolyline(buffer[..count], Stroke(step.Style));
+        // Kept first: flipped, the record swaps the points in place.
         KeepLine(buffer[..count], Stroke(step.Style), context.Flipped);
+        context.DrawPolyline(buffer[..count], Stroke(step.Style));
     }
 }
 

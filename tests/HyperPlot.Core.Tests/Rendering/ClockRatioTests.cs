@@ -168,7 +168,7 @@ public sealed class ClockRatioTests : IDisposable
         var plan = new ResidencyCache.SharingPlan(1);
         foreach (var (frame, estimate) in new[] { (1L, 8.0), (2L, 16.0), (3L, 32.0), (4L, 64.0) })
         {
-            tick.Post(plan, estimate - PredictedTime.Fixed, raw: true, trial: false);
+            tick.Post(plan, estimate - PredictedTime.Fixed, raw: true, trial: false, points: false);
             tick.Pair(frame);
         }
 
@@ -327,7 +327,7 @@ public sealed class ClockRatioTests : IDisposable
         Fed(tick, plan, 2);
         Fed(tick, plan, 2);
         Close(tick, plan, 8);
-        tick.Post(plan, 8, raw: true, trial: false);
+        tick.Post(plan, 8, raw: true, trial: false, points: false);
         tick.EndTrial();
 
         backend.Images.Reset();
@@ -386,7 +386,7 @@ public sealed class ClockRatioTests : IDisposable
         var backend = Backend();
         var user = 0L;
         backend.Tick.Enter(ref user, Mark());
-        backend.Tick.Post(new ResidencyCache.SharingPlan(1), 10 - PredictedTime.Fixed, raw: true, trial: false);
+        backend.Tick.Post(new ResidencyCache.SharingPlan(1), 10 - PredictedTime.Fixed, raw: true, trial: false, points: false);
         using (backend.BeginFrame())
         {
             using (backend.BeginFrame()) { }
@@ -482,6 +482,76 @@ public sealed class ClockRatioTests : IDisposable
         }
 
         Assert.Equal([0, 0, 0, 0, 1], held);
+    }
+
+    /// <summary>
+    /// A Points layer of any plan keeps its outermost frame out of the ratio (design §5.5.2 "比を取るフレーム", Issue #759
+    /// decision 39, until row R3e2): the estimate holds no time of it, so a raw Auto layer drawn with it gives no ratio, and
+    /// neither does one whose frame holds another plan's Points layer; the Auto layer alone gives one.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Engines A and B of one Auto layer at 1 DIP each on a null backend, settled; the ring emptied before each frame by a
+    ///   time of a later frame.
+    ///
+    /// Steps:
+    /// - Give A an Auto layer of 6 ms and a Points layer, drawn until the Points layer is counted; draw a frame of A.
+    /// - Give A the Auto layer alone; draw a frame of A.
+    /// - Give B a Points layer, drawn until it is counted; draw A and B in one outermost frame.
+    ///
+    /// Expected:
+    /// - The ring holds no pair after the first frame, one after the second, and none after the third.
+    /// </remarks>
+    [Fact]
+    public void Frame_APointsLayerOfAnyPlan_GivesNoRatio()
+    {
+        var backend = Backend();
+        var table = Table(Count, Count);
+        using var a = Engine(backend, Spec(table, Auto(table, 0, 1)));
+        using var b = Engine(backend, Spec(table, Auto(table, 1, 1)));
+        Settle(backend, a, b);
+        var six = Auto(table, 0, SizeFor(a, 6));
+        var points = Auto(table, 1, 1) with { Draw = PointDraw.Points };
+
+        int Held(params PlotEngine[] engines)
+        {
+            backend.Deliver(backend.OuterFrame + 1_000, 1);
+            var mark = Mark();
+            using (backend.BeginFrame())
+            {
+                foreach (var engine in engines)
+                {
+                    backend.Images.Sent();
+                    engine.RenderFrame(mark);
+                    _ = backend.Images.Points.AwaitReads();
+                }
+            }
+
+            return backend.Tick.PairsHeld;
+        }
+
+        // The new spec's plan replaces the old one at a later frame, so the layer may not be there yet.
+        DensitySwitch.Share? Role(PlotEngine engine, int layer) =>
+            engine.Plan?.Panels[0].Layers is { } layers && layers.Length > layer && layers[layer] is IndexedPointPlan part ? part.Switch.Role : null;
+
+        void Counted(PlotEngine engine, int layer) =>
+            Until(
+                () => Role(engine, layer) == DensitySwitch.Share.Counted,
+                () => Draw(backend, engine),
+                () => $"The Points layer is {Role(engine, layer)}"
+            );
+
+        a.SetPlot(Spec(table, six, points));
+        Counted(a, 1);
+        var withPoints = Held(a);
+        a.SetPlot(Spec(table, six));
+        Until(() => a.Plan!.Panels[0].Layers.Length == 1 && Settled(a), () => Draw(backend, a), () => "A kept its Points layer");
+        var alone = Held(a);
+        b.SetPlot(Spec(table, points));
+        Counted(b, 0);
+        var otherPoints = Held(a, b);
+
+        Assert.Equal((0, 1, 0), (withPoints, alone, otherPoints));
     }
 
     /// <summary>
@@ -1677,7 +1747,7 @@ public sealed class ClockRatioTests : IDisposable
     /// <summary>Closes an outermost frame of the tick in which a plan posted, as a backend does: the frame's number is the next.</summary>
     private void Close(FrameTick tick, ResidencyCache.SharingPlan plan, double terms, bool raw = true, bool trial = false)
     {
-        tick.Post(plan, terms, raw, trial);
+        tick.Post(plan, terms, raw, trial, points: false);
         tick.Pair(++_frames);
     }
 
