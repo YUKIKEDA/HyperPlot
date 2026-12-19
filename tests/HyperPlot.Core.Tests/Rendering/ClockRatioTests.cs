@@ -1313,6 +1313,49 @@ public sealed class ClockRatioTests : IDisposable
     }
 
     /// <summary>
+    /// A new spec drops the wait and its watch with the layer's state (design §5.5.2 "次に試すまでの間", Issue #759 decision
+    /// 38): a layer in its wait after a miss draws raw points at once when the spec changes, as a layer with no drawing
+    /// remembered starts (design §5.5.2 "覚えた描き方のない層"), on no trial.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine of an Auto layer of 6 ms on a null backend on the fake clock, settled; fed 3 twice: a density; a first
+    ///   trial missed, its wait 1.5 s.
+    ///
+    /// Steps:
+    /// - Move 1 s and draw. Set a spec of the same layer with a new threshold, and draw.
+    ///
+    /// Expected:
+    /// - After the move: a density in its wait, though the way back lets it. After the new spec: raw points on no trial,
+    ///   the wait 0, and no reason.
+    /// </remarks>
+    [Fact]
+    public void Spec_DropsTheWaitAndItsWatch()
+    {
+        var backend = Backend();
+        var table = Table(Count);
+        using var engine = Engine(backend, Spec(table, Auto(table, 0, 1)));
+        Settle(backend, engine);
+        var size = SizeFor(engine, 6);
+        engine.SetPlot(Spec(table, Auto(table, 0, size)));
+        Draw(backend, engine);
+        Rise(backend, engine);
+        MissOnce(backend, engine);
+        Assert.Equal(TimeSpan.FromSeconds(1.5), Layer(engine).Switch.Wait);
+
+        _clock.Advance(TimeSpan.FromSeconds(1));
+        Draw(backend, engine);
+        Assert.Equal((true, DensitySwitch.Reason.Time), (Layer(engine).DrewDensity, Layer(engine).Switch.Why));
+
+        engine.SetPlot(Spec(table, Auto(table, 0, size) with { DensityThreshold = 9_000_000 }));
+        Draw(backend, engine);
+        Assert.Equal(
+            (false, false, TimeSpan.Zero, DensitySwitch.Reason.None),
+            (Layer(engine).DrewDensity, Layer(engine).Switch.OnTrial, Layer(engine).Switch.Wait, Layer(engine).Switch.Why)
+        );
+    }
+
+    /// <summary>
     /// A RenderFrame with no mark and a headless render try nothing and see no wait (design §5.5.2 "印のない使い手"): a density
     /// that goes back in them is on no trial, and one in its wait goes back.
     /// </summary>
