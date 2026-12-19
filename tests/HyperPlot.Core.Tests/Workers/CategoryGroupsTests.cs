@@ -1,0 +1,149 @@
+using System.Runtime.CompilerServices;
+
+namespace HyperPlot.Tests;
+
+/// <summary>
+/// The pass of the categories' workers in groups of chunks (design §5.5.3 "なめ方", §8.1, §10 G7b and R3e1 rows, Issue #798
+/// Decision 1): row G7b's least and greatest y a category, and row R3e1's four rows a category.
+/// </summary>
+[Collection("Large data")]
+public sealed class CategoryGroupsTests
+{
+    private const int Rows = (3 << 20) + 5;
+    private const int Categories = 7;
+
+    /// <summary>The number of groups follows the design's rule: the parts' 256 MB, from 1 to 8, no more than the chunks.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - None.
+    ///
+    /// Steps:
+    /// - Count the groups of passes of cells of 32 B and 64 B over several categories and chunks.
+    ///
+    /// Expected:
+    /// - 8 for few categories; 4 for 1e6 cells of 64 B (268,435,456 ÷ 64,000,000); 2 for 2^22 cells of 32 B and 1 for one
+    ///   more; 1 for 2^24 cells of 64 B; 3 when there are 3 chunks; 1 when there is none.
+    /// </remarks>
+    [Fact]
+    public void Count_FollowsThePartsBytesAndTheChunks()
+    {
+        Assert.Equal(8, CategoryGroups.Count(10, 32, 954));
+        Assert.Equal(4, CategoryGroups.Count(1_000_000, 64, 954));
+        Assert.Equal(2, CategoryGroups.Count(1 << 22, 32, 954));
+        Assert.Equal(1, CategoryGroups.Count((1 << 22) + 1, 32, 954));
+        Assert.Equal(1, CategoryGroups.Count(1 << 24, 64, 954));
+        Assert.Equal(3, CategoryGroups.Count(10, 32, 3));
+        Assert.Equal(1, CategoryGroups.Count(10, 32, 0));
+    }
+
+    /// <summary>A cell of a part has the bytes the count reads, and a part's cells start on a cache line.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - None.
+    ///
+    /// Steps:
+    /// - Read the layout's size of each cell; make parts of several lengths and read their first cell's address.
+    ///
+    /// Expected:
+    /// - 32 B for the extremes' cell and 64 B for the line's, as their Bytes; every address a multiple of 64.
+    /// </remarks>
+    [Fact]
+    public void Parts_CellsHaveTheirBytesAndStartOnACacheLine()
+    {
+        Assert.Equal(CategoryExtremes.Cell.Bytes, Unsafe.SizeOf<CategoryExtremes.Cell>());
+        Assert.Equal(CategoryCells.Cell.Bytes, Unsafe.SizeOf<CategoryCells.Cell>());
+        foreach (var length in (int[])[0, 1, 3, 1000, 65_537])
+        {
+            using var extremes = new AlignedCells<CategoryExtremes.Cell>(length, CategoryExtremes.Cell.Empty);
+            using var cells = new AlignedCells<CategoryCells.Cell>(length, CategoryCells.Cell.Empty);
+            Assert.Equal(0, extremes.Address % 64);
+            Assert.Equal(0, cells.Address % 64);
+            Assert.All(cells.Span.ToArray(), cell => Assert.Equal(-1, cell.FirstRow));
+        }
+    }
+
+    /// <summary>
+    /// Whatever the number of groups, row G7b's extremes and row R3e1's cells equal a brute force over the rows in order.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 3 × 2^20 + 5 seeded rows (4 chunks) over 7 categories, the number −1 every 17th row and NaN every 13th, the y
+    ///   rounded to 0.5 so that equal least and greatest values fall in different chunks and groups.
+    ///
+    /// Steps:
+    /// - Run each pass with 1, 2, 3, and 8 groups (8 leaves groups with no chunk) and with the design's number; one pass over
+    ///   the rows in order is the reference.
+    ///
+    /// Expected:
+    /// - Each pass's result equals the reference: the first and the last row of a category with their y, and the first row
+    ///   of its least and of its greatest y with NaN left out.
+    /// </remarks>
+    [Fact]
+    public async Task Passes_EqualTheBruteForceForAnyGroups()
+    {
+        var random = new Random(798);
+        string[] names = [.. Enumerable.Range(0, Categories).Select(c => $"k{c}")];
+        var x = Column.Categorical(Enumerable.Range(0, Rows).Select(i => i % 17 == 0 ? null : names[random.Next(Categories)]).ToArray(), names);
+        var values = Enumerable.Range(0, Rows).Select(i => i % 13 == 0 ? double.NaN : Math.Round((random.NextDouble() * 40) - 20) / 2).ToArray();
+        using var y = Column.Wrap(values);
+        var expected = Reference(x, values);
+        using var pool = new PlotWorkerPool(3);
+        foreach (int? groups in (int?[])[1, 2, 3, 8, null])
+        {
+            var extremes = pool.StartCategoryExtremes(x, y, new RowRange(0, Rows), groups);
+            var cells = pool.StartCategoryCells(x, y, new RowRange(0, Rows), groups);
+            await extremes.Completion;
+            await cells.Completion;
+            Assert.Equal(expected.Min, extremes.Min);
+            Assert.Equal(expected.Max, extremes.Max);
+            Assert.Equal(expected.MinRow, extremes.MinRow);
+            Assert.Equal(expected.MaxRow, extremes.MaxRow);
+            Assert.Equal(expected.FirstRow, cells.FirstRow);
+            Assert.Equal(expected.LastRow, cells.LastRow);
+            Assert.Equal(expected.MinRow, cells.MinRow);
+            Assert.Equal(expected.MaxRow, cells.MaxRow);
+            Assert.Equal(expected.First, cells.First);
+            Assert.Equal(expected.Last, cells.Last);
+            Assert.Equal(expected.Min, cells.Min);
+            Assert.Equal(expected.Max, cells.Max);
+        }
+    }
+
+    // One pass over the rows in order: the first row stays, the last moves, and a strict comparison keeps the first of equal
+    // extremes.
+    private static CategoryCells Reference(CategoricalColumn x, double[] values)
+    {
+        var cells = new CategoryCells(x.CategoryCount, 0);
+        for (var i = 0; i < values.Length; i++)
+        {
+            var c = x.GetCode(i);
+            if (c < 0)
+            {
+                continue;
+            }
+
+            if (cells.FirstRow[c] < 0)
+            {
+                (cells.FirstRow[c], cells.First[c]) = (i, values[i]);
+            }
+
+            (cells.LastRow[c], cells.Last[c]) = (i, values[i]);
+            if (double.IsNaN(values[i]))
+            {
+                continue;
+            }
+
+            if (cells.MinRow[c] < 0 || values[i] < cells.Min[c])
+            {
+                (cells.MinRow[c], cells.Min[c]) = (i, values[i]);
+            }
+
+            if (cells.MaxRow[c] < 0 || values[i] > cells.Max[c])
+            {
+                (cells.MaxRow[c], cells.Max[c]) = (i, values[i]);
+            }
+        }
+
+        return cells;
+    }
+}

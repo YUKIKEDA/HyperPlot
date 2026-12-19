@@ -281,10 +281,15 @@ public sealed class PlotWorkerPool : IDisposable
     }
 
     /// <summary>
-    /// Starts the pass that finds each category's least and greatest y (design §5.5.3, row G7b): a chunk of the Y column a
-    /// worker turn, at the version the column has now. A Y column of no chunk ends at once.
+    /// Starts the pass that finds each category's least and greatest y (design §5.5.3, row G7b): a group of chunks of the Y
+    /// column a worker turn ("なめ方", Issue #798 Decision 1), at the version the column has now. A Y column of no chunk ends
+    /// at once.
     /// </summary>
-    internal CategoryExtremes StartCategoryExtremes<T>(CategoricalColumn x, Column<T> y, RowRange rows)
+    /// <param name="x">The categories.</param>
+    /// <param name="y">The values.</param>
+    /// <param name="rows">The layer's run of rows.</param>
+    /// <param name="groups">The number of groups, or <see langword="null"/> for the design's: tests choose it.</param>
+    internal CategoryExtremes StartCategoryExtremes<T>(CategoricalColumn x, Column<T> y, RowRange rows, int? groups = null)
         where T : unmanaged, INumber<T>
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -295,7 +300,7 @@ public sealed class PlotWorkerPool : IDisposable
             return result;
         }
 
-        var work = new CategoryExtremesWork<T>(this, x, y, result, rows);
+        var work = new CategoryExtremesWork<T>(this, x, y, result, rows, groups);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -331,10 +336,14 @@ public sealed class PlotWorkerPool : IDisposable
 
     /// <summary>
     /// Starts the pass that finds each category's first, last, least, and greatest y (design §5.5.3 "カテゴリの x の line と
-    /// step", row R3e1): a chunk of the Y column a worker turn, at the version the column has now. A Y column of no chunk ends
-    /// at once.
+    /// step", row R3e1): a group of chunks of the Y column a worker turn (as row G7b's extremes, Issue #798 Decision 1), at the
+    /// version the column has now. A Y column of no chunk ends at once.
     /// </summary>
-    internal CategoryCells StartCategoryCells<T>(CategoricalColumn x, Column<T> y, RowRange rows)
+    /// <param name="x">The categories.</param>
+    /// <param name="y">The values.</param>
+    /// <param name="rows">The layer's run of rows.</param>
+    /// <param name="groups">The number of groups, or <see langword="null"/> for the design's: tests choose it.</param>
+    internal CategoryCells StartCategoryCells<T>(CategoricalColumn x, Column<T> y, RowRange rows, int? groups = null)
         where T : unmanaged, INumber<T>
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -345,7 +354,7 @@ public sealed class PlotWorkerPool : IDisposable
             return result;
         }
 
-        var work = new CategoryCellsWork<T>(this, x, y, result, rows);
+        var work = new CategoryCellsWork<T>(this, x, y, result, rows, groups);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
