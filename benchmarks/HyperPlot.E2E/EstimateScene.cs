@@ -24,6 +24,17 @@ namespace HyperPlot.E2E;
 /// GPU (a run of a page not on the GPU yet draws nothing); the bytes the frame staged; and the provisional mark. With
 /// "clamp", both scales clamp, so that the raw path draws every point outside a view at the view's edges (Issue #712).
 /// </summary>
+/// <remarks>
+/// Row R3b5 (Issue #759, docs/benchmarks/r3b5-clock-impl.md) adds the columns of the ratio that follows the GPU's clock, in
+/// the form of spike #784's scene so that its analysis reads both: the ratio the layer used (its time scale over the
+/// user's), the ratio a time fed in the frame's call, the bytes the call allocated, and the counts of the trials started,
+/// missed, and hit so far over the engines, with the layer's trial, wait, and reason. The product counts no trial, so the
+/// scene follows the layer's state after each frame as <c>DensitySwitch.Follow</c> does, on the frame's start time: a trial
+/// starts when the layer goes on one; a trial that ran out (off it on raw points, or a density 1.5 s or more after it began)
+/// starts the watch; a density that makes the wait grow is a miss (at the cap of the wait, a density by the time in the
+/// watch, under 3 s after the trial began); raw points through 3 s a hit. A trial the layer was on before the scene
+/// recorded counts no hit. The column of the band reads 1 for a density the time made and 0.8 otherwise.
+/// </remarks>
 internal static class EstimateScene
 {
     private const int Warmup = 120;
@@ -163,6 +174,10 @@ internal static class EstimateScene
             var first = device.FramesBegun;
             var gpu = new double[(engineCount * (total + Flush)) + 64];
             Array.Fill(gpu, double.NaN);
+            var tick = device.Tick;
+
+            // The hook runs after the tick took the time: a fed frame moves the tick's last fed ratio and the one before it.
+            var (lastFed, earlierFed, fed) = (double.NaN, double.NaN, double.NaN);
             device.Timer.TestTimed = time =>
             {
                 var slot = time.Frame - first;
@@ -170,7 +185,17 @@ internal static class EstimateScene
                 {
                     gpu[slot] = time.Duration.TotalMilliseconds;
                 }
+
+                if (!Same(tick.LastFed, lastFed) || !Same(tick.EarlierFed, earlierFed))
+                {
+                    (lastFed, earlierFed, fed) = (tick.LastFed, tick.EarlierFed, tick.LastFed);
+                }
             };
+            var (ratio, sample, allocated) = (new double[rows], new double[rows], new long[rows]);
+            var (trials, failed, hits, band) = (new long[rows], new long[rows], new long[rows], new double[rows]);
+            var (onTrial, wait, why) = (new bool[rows], new double[rows], new int[rows]);
+            var follow = new Follower[engineCount];
+            var counts = default(Follower.Counts);
             var (began, ended, cpu) = (new DateTime[rows], new DateTime[rows], new double[rows]);
             var (frame, kinds, provisional) = (new long[rows], new char[rows], new bool[rows]);
             var (recorded, drawn, runs, upper, bin) = (new long[rows], new long[rows], new int[rows], new long[rows], new double[rows]);
@@ -193,10 +218,15 @@ internal static class EstimateScene
                     engine.Views.SetView(Panel, views[t, k]);
                     frame[r] = device.FramesBegun - first;
                     began[r] = DateTime.Now;
+                    fed = double.NaN;
+                    var before = GC.GetAllocatedBytesForCurrentThread();
                     var begun = Stopwatch.GetTimestamp();
                     engine.RenderFrame(mark);
                     cpu[r] = Stopwatch.GetElapsedTime(begun).TotalMilliseconds;
+                    allocated[r] = GC.GetAllocatedBytesForCurrentThread() - before;
                     ended[r] = DateTime.Now;
+                    sample[r] = fed;
+                    ratio[r] = double.NaN;
 
                     // A skipped frame begins no frame on the GPU. The tick's bytes count from 0 at its start: this frame's
                     // are what it added.
@@ -210,7 +240,20 @@ internal static class EstimateScene
                         var choice = part.Switch;
                         (upper[r], bin[r], predicted[r], terms[r]) = (choice.LastCount, choice.LastLargestBin, choice.LastTime, choice.Terms);
                         (role[r], density[r]) = ((int)choice.Role, choice.Density);
+                        (ratio[r], onTrial[r], wait[r], why[r]) = (
+                            choice.TimeScale / tick.GpuTimeScale,
+                            choice.OnTrial,
+                            choice.Wait.TotalMilliseconds,
+                            (int)choice.Why
+                        );
+                        band[r] = choice.Why == DensitySwitch.Reason.Time ? 1 : DensitySwitch.Back;
+                        if (!engine.LastFrameSkipped)
+                        {
+                            follow[k].See(choice, begun, ref counts);
+                        }
                     }
+
+                    (trials[r], failed[r], hits[r]) = (counts.Trials, counts.Misses, counts.Hits);
 
                     (tickTime[r], othersTime[r], scale[r]) = (plan.Budget.LastTickTime, plan.Budget.LastOthersTime, device.Tick.GpuTimeScale);
                     (bytes[r], staged) = (cache.BytesThisTick - staged, cache.BytesThisTick);
@@ -240,7 +283,7 @@ internal static class EstimateScene
             device.Timer.TestTimed = null;
             var lines = new List<string>(rows + 1)
             {
-                "tick,phase,number,engine,began,ended,kind,provisional,cpu_ms,gpu_ms,recorded,drawn,runs,upper_count,largest_bin,predicted_ms,terms_ms,role,density,tick_time_ms,others_time_ms,time_scale,bytes,pages,missed",
+                "tick,phase,number,engine,began,ended,kind,provisional,cpu_ms,gpu_ms,recorded,drawn,runs,upper_count,largest_bin,predicted_ms,terms_ms,role,density,tick_time_ms,others_time_ms,time_scale,bytes,pages,missed,ratio,sample,allocated,trials,failed,hits,band,on_trial,wait_ms,why",
             };
             var (raw, timed) = (0, 0);
             for (var t = 0; t < total; t++)
@@ -254,7 +297,7 @@ internal static class EstimateScene
                     lines.Add(
                         string.Create(
                             CultureInfo.InvariantCulture,
-                            $"{t},{phases[t]},{numbers[t]},{k},{began[r]:HH:mm:ss.ffff},{ended[r]:HH:mm:ss.ffff},{kinds[r]},{(provisional[r] ? 1 : 0)},{cpu[r]:F3},{ms:F3},{recorded[r]},{drawn[r]},{runs[r]},{upper[r]},{bin[r]:F4},{predicted[r]:F4},{terms[r]:F4},{role[r]},{(density[r] ? 1 : 0)},{tickTime[r]:F4},{othersTime[r]:F4},{scale[r]:F3},{bytes[r]},{pages[r]},{missed[r]}"
+                            $"{t},{phases[t]},{numbers[t]},{k},{began[r]:HH:mm:ss.ffff},{ended[r]:HH:mm:ss.ffff},{kinds[r]},{(provisional[r] ? 1 : 0)},{cpu[r]:F3},{ms:F3},{recorded[r]},{drawn[r]},{runs[r]},{upper[r]},{bin[r]:F4},{predicted[r]:F4},{terms[r]:F4},{role[r]},{(density[r] ? 1 : 0)},{tickTime[r]:F4},{othersTime[r]:F4},{scale[r]:F3},{bytes[r]},{pages[r]},{missed[r]},{ratio[r]:F4},{sample[r]:F4},{allocated[r]},{trials[r]},{failed[r]},{hits[r]},{band[r]:F1},{(onTrial[r] ? 1 : 0)},{wait[r]:F0},{why[r]}"
                         )
                     );
                 }
@@ -290,6 +333,9 @@ internal static class EstimateScene
         return points;
     }
 
+    // Two ratios read alike, NaN as NaN.
+    private static bool Same(double a, double b) => a.Equals(b);
+
     // The view moved by a millionth of its width on odd ticks, so that each frame draws.
     private static PanelView2D Moved(PanelView2D view, int tick)
     {
@@ -306,5 +352,70 @@ internal static class EstimateScene
         }
 
         TickTimer.Record(start);
+    }
+
+    /// <summary>
+    /// Follows one engine's layer through its trials from its state after each drawn frame, as <c>DensitySwitch.Follow</c>
+    /// moves it (design §5.5.2 "試しに戻す", "外れと当たり"), and counts the trials started, the misses, and the hits. A miss
+    /// is a wait that grew, or a density by the time in the watch at the cap of the wait, where the wait stays. A trial
+    /// already on at the first frame seen began before the scene recorded: its start is not known, so its watch counts no
+    /// hit, and its miss is read off the wait alone.
+    /// </summary>
+    private struct Follower
+    {
+        private bool _seen;
+        private bool _on;
+        private bool _density;
+        private bool _watching;
+        private bool _unknown;
+        private long _start;
+        private TimeSpan _wait;
+
+        /// <summary>Takes the layer's state after a drawn frame that began at a timestamp of <see cref="Stopwatch"/>.</summary>
+        public void See(DensitySwitch layer, long now, ref Counts counts)
+        {
+            var (on, density, wait) = (layer.OnTrial, layer.Density, layer.Wait);
+            if (!_seen)
+            {
+                (_seen, _on, _density, _unknown, _wait) = (true, on, density, on, wait);
+                return;
+            }
+
+            var trial = TimeSpan.FromSeconds(1.5);
+            var elapsed = Stopwatch.GetElapsedTime(_start, now);
+
+            // Off the trial on raw points, or a density at or past its end: the trial ran out and the watch began; a density
+            // before its end cut it short.
+            if (_on && !on && (!density || _unknown || elapsed >= trial))
+            {
+                _watching = true;
+            }
+
+            if (!_on && on)
+            {
+                (counts.Trials, _start, _watching, _unknown) = (counts.Trials + 1, now, false, false);
+            }
+            else if (!_density && density)
+            {
+                var capped = wait == _wait && wait == TimeSpan.FromSeconds(8);
+                var watched = _watching && !_unknown && layer.Why == DensitySwitch.Reason.Time && elapsed < 2 * trial;
+                counts.Misses += wait > _wait || (capped && watched) ? 1 : 0;
+                (_watching, _unknown) = (false, false);
+            }
+            else if (_watching && !_unknown && !density && elapsed >= 2 * trial)
+            {
+                (counts.Hits, _watching) = (counts.Hits + 1, false);
+            }
+
+            (_on, _density, _wait) = (on, density, wait);
+        }
+
+        /// <summary>The counts over the engines so far.</summary>
+        public struct Counts
+        {
+            public long Trials;
+            public long Misses;
+            public long Hits;
+        }
     }
 }

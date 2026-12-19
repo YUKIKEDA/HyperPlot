@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace HyperPlot.Rendering;
 
 /// <summary>
@@ -8,7 +10,9 @@ namespace HyperPlot.Rendering;
 /// </summary>
 /// <remarks>
 /// The tick's number and mark, the cache's frame, the choice to skip, the tick's upload, the number the reads count their
-/// requests by, and the plan's frame open now are internal: the engines, the renderers, the plans, and the cache use them.
+/// requests by, the plan's frame open now, and the ratio that follows the GPU's clock (design §5.5.2 "クロックを追う比", row
+/// R3b5) with its ring, its clock, and its values are internal: the engines, the renderers, the plans, the cache, and the
+/// backend use them.
 /// One thread uses a tick and its backend; the tick does not check the thread.
 /// </remarks>
 public sealed class FrameTick
@@ -19,6 +23,22 @@ public sealed class FrameTick
     /// </summary>
     internal const int SkipAt = 2;
 
+    /// <summary>
+    /// The pairs of an outermost frame's number and estimate the ring of the clock's ratio holds (design §5.5.2 "環", Issue
+    /// #759 decision 12): as many as the backend's timer has query sets.
+    /// </summary>
+    internal const int Pairs = 128;
+
+    // The ring of the clock's ratio (design §5.5.2 "環"): the outermost frames' numbers and estimates whose GPU times have
+    // not come, oldest first, made once at the size of the timer's query sets.
+    private readonly long[] _pairFrames = new long[Pairs];
+    private readonly double[] _pairEstimates = new double[Pairs];
+
+    // The plans that posted an estimate in the outermost frame open now (design §5.5.2 "比を取るフレーム", decisions 14 and
+    // 21): each once, its last post kept on its own entry. The list grows to the most plans of one frame, then allocates
+    // nothing.
+    private readonly List<ResidencyCache.SharingPlan> _posters = [];
+
     private long _number;
     private bool _stamped;
     private TimeSpan _stamp;
@@ -28,6 +48,21 @@ public sealed class FrameTick
     private long _stage;
     private long _staged;
     private ResidencyCache.SharingPlan? _open;
+    private bool _clocked;
+
+    // The clock's ratio (design §5.5.2 "上げ下げ", "2 フレームの小さいほうで上げる"): the ring's oldest pair and its count, the
+    // round of posts of the open outermost frame, the ratio of the last rise and its time, the last two fed ratios and the
+    // times they came, how many of them count, and the flag of a trial that ran out.
+    private int _pairOldest;
+    private int _pairCount;
+    private long _postRound = 1;
+    private double _raised = 1;
+    private long _raisedAt;
+    private double _earlier;
+    private double _newer;
+    private long _newerAt;
+    private int _fed;
+    private bool _trialEnded;
 
     /// <summary>Initializes a new instance of the <see cref="FrameTick"/> class: no tick yet, the cache's frame 0.</summary>
     internal FrameTick() { }
@@ -65,6 +100,77 @@ public sealed class FrameTick
             field = value;
         }
     } = 1;
+
+    /// <summary>
+    /// Gets or sets the clock the ratio decays by and the trials and their waits end by (design §5.5.2 "上げ下げ", "時刻と持ち
+    /// 主", Issue #759 decision 13): the system's by default; tests set a fake one. Nothing waits on it: a new time takes
+    /// effect at the next frame's choice, and asks for no frame.
+    /// </summary>
+    internal TimeProvider Time { get; set; } = TimeProvider.System;
+
+    /// <summary>
+    /// Gets or sets the least estimate of a frame, in ms at the reference machine's speed, from which the frame gives a ratio
+    /// (design §5.5.2 "値", decision 27): 4 by default; tests set others.
+    /// </summary>
+    internal double ClockFloor { get; set; } = 4;
+
+    /// <summary>Gets or sets the time h in which the ratio halves on its way back to 1 (design §5.5.2 "上げ下げ", "値"): 1 s by default; tests set others.</summary>
+    internal TimeSpan ClockHalving { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Gets or sets the time of a trial (design §5.5.2 "試しに戻す", "値"): a layer that went back to raw points in a frame with
+    /// a mark gives no ratio for it, and a density by the time in the same length after it is a miss. 1.5 s by default;
+    /// tests set others.
+    /// </summary>
+    internal TimeSpan TrialTime { get; set; } = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>
+    /// Gets or sets the cap of the wait before the next trial, which starts at <see cref="TrialTime"/> and doubles at each
+    /// further miss (design §5.5.2 "次に試すまでの間", "値"): 8 s by default; tests set others.
+    /// </summary>
+    internal TimeSpan WaitCap { get; set; } = TimeSpan.FromSeconds(8);
+
+    /// <summary>
+    /// Gets or sets the longest time between the coming of two fed frames that pair for a rise (design §5.5.2 "2 フレームの小
+    /// さいほうで上げる", "値", decision 31): 1.5 s by default, apart from <see cref="TrialTime"/>; tests set others.
+    /// </summary>
+    internal TimeSpan PairWidth { get; set; } = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>
+    /// Gets a value indicating whether the user that entered the tick last passed a mark (design §5.5.2 "クロックを追う比",
+    /// decision 10): only its plans multiply the ratio, post their estimates, and try their layers.
+    /// </summary>
+    internal bool Clocked => _clocked;
+
+    /// <summary>
+    /// Gets the ratio that follows the GPU's clock (design §5.5.2 "上げ下げ", decision 16): the last rise, halved each
+    /// <see cref="ClockHalving"/> since it, never under 1; 1 before any rise.
+    /// </summary>
+    internal double ClockRatio => Decayed(Time.GetTimestamp());
+
+    /// <summary>
+    /// Gets the ratio the plans of the user drawing now multiply the user's <see cref="GpuTimeScale"/> by (design §5.5.2
+    /// "クロックを追う比"): <see cref="ClockRatio"/> for a user that passed a mark, 1 for any other.
+    /// </summary>
+    internal double UserRatio => _clocked ? ClockRatio : 1;
+
+    /// <summary>Gets the time now on <see cref="Time"/>, which the trials and their waits are read by.</summary>
+    internal long Now => Time.GetTimestamp();
+
+    /// <summary>Gets the pairs the ring holds whose times have not come (design §5.5.2 "環"). Tests only.</summary>
+    internal int PairsHeld => _pairCount;
+
+    /// <summary>Gets the last fed frame's ratio, or NaN when no fed frame counts (design §5.5.2 "2 フレームの小さいほうで上げる"). Tests and measurements only.</summary>
+    internal double LastFed => _fed > 0 ? _newer : double.NaN;
+
+    /// <summary>Gets the ratio of the fed frame before the last, or NaN when fewer than two count. Tests and measurements only.</summary>
+    internal double EarlierFed => _fed > 1 ? _earlier : double.NaN;
+
+    /// <summary>
+    /// Gets a value indicating whether a layer's trial ran out since the last fed frame (design §5.5.2 "2 フレームの小さいほうで
+    /// 上げる", decisions 33 and 36): the next fed frame pairs with the last whatever the time between. Tests only.
+    /// </summary>
+    internal bool TrialEnded => _trialEnded;
 
     /// <summary>Gets the number of the current tick: 0 before the first, then 1 more for each tick started (design §8.4 "tick の始め方").</summary>
     internal long Number => _number;
@@ -128,13 +234,140 @@ public sealed class FrameTick
         }
 
         tick = _number;
+        _clocked = stamp is not null;
     }
 
     /// <summary>
     /// Starts a new tick with no mark (design §8.4 "tick の始め方"): a plan that keeps a cache of its own, which no other
-    /// user shares, and the tests of the cache alone.
+    /// user shares, and the tests of the cache alone. Its plans take the ratio as 1.
     /// </summary>
-    internal void Begin() => Start(null);
+    internal void Begin()
+    {
+        Start(null);
+        _clocked = false;
+    }
+
+    /// <summary>
+    /// Posts a plan's estimate for the outermost frame open now, at the end of its choice (design §5.5.2 "比を取るフレーム",
+    /// "環", decisions 12, 14, 18, 21, and 39): the terms past the fixed one of its Auto layers on raw points, at the
+    /// reference machine's speed with no scale, whether it has such a layer, whether a layer of it draws raw points on a
+    /// trial, and whether it draws a Points layer, whose time the estimate does not hold. A plan's later post in the same
+    /// outermost frame replaces its earlier one. Only a user that passed a mark posts. Allocates nothing once the list of
+    /// the posters has grown.
+    /// </summary>
+    /// <param name="plan">The plan that chose.</param>
+    /// <param name="terms">The terms of its Auto layers on raw points, in ms.</param>
+    /// <param name="raw">Whether it has an Auto layer on raw points.</param>
+    /// <param name="trial">Whether one of its layers draws raw points on a trial.</param>
+    /// <param name="points">Whether it draws a Points layer.</param>
+    internal void Post(ResidencyCache.SharingPlan plan, double terms, bool raw, bool trial, bool points)
+    {
+        if (!_clocked)
+        {
+            return;
+        }
+
+        if (plan.PostRound != _postRound)
+        {
+            plan.PostRound = _postRound;
+            _posters.Add(plan);
+        }
+
+        (plan.PostTerms, plan.PostRaw, plan.PostTrial, plan.PostPoints) = (terms, raw, trial, points);
+    }
+
+    /// <summary>
+    /// Pairs the outermost frame that closes with the estimate its plans posted (design §5.5.2 "環", "比を取るフレーム",
+    /// decisions 12, 14, and 39): the fixed term once and every plan's last terms. A frame with no post, with no Auto layer
+    /// on raw points, with a layer on a trial, with a Points layer of any plan, or whose estimate is under
+    /// <see cref="ClockFloor"/> is not kept. A full ring lets
+    /// its oldest pair go. The backend calls it when it closes an outermost frame that saw no loss. Allocates nothing.
+    /// </summary>
+    /// <param name="frame">The outermost frame's number, as <see cref="GpuFrameTime.Frame"/> will give it.</param>
+    internal void Pair(long frame)
+    {
+        if (_posters.Count == 0)
+        {
+            return;
+        }
+
+        var (estimate, raw, trial, points) = (PredictedTime.Fixed, false, false, false);
+        foreach (var plan in CollectionsMarshal.AsSpan(_posters))
+        {
+            (estimate, raw, trial, points) = (estimate + plan.PostTerms, raw || plan.PostRaw, trial || plan.PostTrial, points || plan.PostPoints);
+        }
+
+        Unpost();
+        if (!raw || trial || points || estimate < ClockFloor)
+        {
+            return;
+        }
+
+        if (_pairCount == Pairs)
+        {
+            (_pairOldest, _pairCount) = ((_pairOldest + 1) % Pairs, _pairCount - 1);
+        }
+
+        var at = (_pairOldest + _pairCount) % Pairs;
+        (_pairFrames[at], _pairEstimates[at]) = (frame, estimate);
+        _pairCount++;
+    }
+
+    /// <summary>
+    /// Takes an outermost frame's GPU time that the backend's timer read, one at a time in the order of the frames (design
+    /// §5.5.2 "環", "上げ下げ", "2 フレームの小さいほうで上げる"): the pairs older than it go; the frame's own pair gives its
+    /// ratio, the time over the estimate, which is fed. The ratio rises to the lesser of the last two fed ratios when that
+    /// is above the ratio now. The earlier of the two is dropped when it came more than <see cref="PairWidth"/> before,
+    /// unless a trial ran out since it came. Allocates nothing.
+    /// </summary>
+    /// <param name="time">The frame's number and GPU time.</param>
+    internal void Timed(GpuFrameTime time)
+    {
+        while (_pairCount > 0 && _pairFrames[_pairOldest] < time.Frame)
+        {
+            (_pairOldest, _pairCount) = ((_pairOldest + 1) % Pairs, _pairCount - 1);
+        }
+
+        if (_pairCount == 0 || _pairFrames[_pairOldest] != time.Frame)
+        {
+            return;
+        }
+
+        var ratio = time.Duration.TotalMilliseconds / _pairEstimates[_pairOldest];
+        (_pairOldest, _pairCount) = ((_pairOldest + 1) % Pairs, _pairCount - 1);
+
+        var now = Time.GetTimestamp();
+        if (_fed > 0 && !_trialEnded && Time.GetElapsedTime(_newerAt, now) > PairWidth)
+        {
+            _fed = 0;
+        }
+
+        (_earlier, _newer, _newerAt, _fed, _trialEnded) = (_newer, ratio, now, Math.Min(_fed + 1, 2), false);
+        var least = Math.Min(_earlier, _newer);
+        if (_fed == 2 && least > Decayed(now))
+        {
+            (_raised, _raisedAt) = (least, now);
+        }
+    }
+
+    /// <summary>
+    /// Marks that a layer's trial ran out (design §5.5.2 "2 フレームの小さいほうで上げる", decisions 33 and 36): the next fed
+    /// frame pairs with the last fed one whatever the time between. A trial cut short marks nothing.
+    /// </summary>
+    internal void EndTrial() => _trialEnded = true;
+
+    /// <summary>
+    /// Forgets the frames whose times will not come after a device loss (design §5.5.2 "環", decision 37): the ring, the
+    /// posts of the open outermost frame, the two fed ratios, and the flag of a trial that ran out. The ratio stays.
+    /// </summary>
+    internal void Forget()
+    {
+        Unpost();
+        (_pairOldest, _pairCount, _fed, _trialEnded) = (0, 0, 0, false);
+    }
+
+    /// <summary>Sets the ratio as a rise to it now would (design §5.5.2 "上げ下げ"), for the tests of where it is multiplied. Tests only.</summary>
+    internal void SetRatio(double ratio) => (_raised, _raisedAt) = (ratio, Time.GetTimestamp());
 
     /// <summary>
     /// Returns whether the current tick is skipped, for an engine that passes the mark (design §8.4 "飛ばすもの"): the first
@@ -227,6 +460,18 @@ public sealed class FrameTick
         new(
             "A Render of the backend started while a plan's frame was open on the same thread: a Render inside a Render, its own or another's, as from a user's IScale (design §8.4)."
         );
+
+    // The ratio at a time (design §5.5.2 "上げ下げ", decision 20): s = max(1, s0 · 2^(−τ / h)), the ratio itself halved, so
+    // that it reaches 1 in a finite time.
+    private double Decayed(long now) =>
+        _raised <= 1 ? 1 : Math.Max(1, _raised * Math.Pow(2, -Time.GetElapsedTime(_raisedAt, now).TotalSeconds / ClockHalving.TotalSeconds));
+
+    // Ends the round of posts of an outermost frame: the next post of any plan starts the next frame's.
+    private void Unpost()
+    {
+        _posters.Clear();
+        _postRound++;
+    }
 
     // A new tick: its mark, no choice yet, and nothing staged (design §8.4 "1 tick の送り"). The cache's frame moves only when
     // a plan's frame starts in it.
