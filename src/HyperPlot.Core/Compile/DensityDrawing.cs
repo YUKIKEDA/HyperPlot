@@ -7,7 +7,8 @@ namespace HyperPlot;
 /// <summary>
 /// The drawing of one point layer on the index path (design §5.5.2 "`Auto` の切り替え"): raw points or density, chosen once
 /// a frame for all its parts, those of every facet panel included, from what each part's scan before the recording found
-/// (<see cref="IndexedPointPlan.Scan"/>): the upper counts of the points in the view, summed, the largest bin, the greatest
+/// (<see cref="IndexedPointPlan.Scan"/>): the upper counts of the points the parts draw, summed (on a clamping axis with the
+/// points piled at the view's edges, design §5.5.2 "クランプする軸"), the largest bin, the greatest
 /// of the parts', and the bytes the parts need as raw points, summed. <see cref="PointBudget"/> sets the counts against
 /// the threshold summed over the <see cref="PointDraw.Auto"/> layers of each panel, the predicted times summed over the
 /// tick (design §5.5.2 "tick の時間の和"), and the bytes against the budget with every other layer's.
@@ -75,8 +76,18 @@ internal sealed class DensitySwitch(int layer)
     /// <summary>Gets how the layer takes part in the choice of the frame it last read its conditions for.</summary>
     internal Share Role { get; private set; }
 
-    /// <summary>Gets the upper count of the points in the view the last choice read, summed over the parts.</summary>
+    /// <summary>
+    /// Gets the upper count of the points the layer draws the last choice read, summed over the parts: those in the view, and
+    /// on a clamping axis those it piles at the view's edges too (design §5.5.2 "クランプする軸" "数え方").
+    /// </summary>
     internal long LastCount { get; private set; }
+
+    /// <summary>
+    /// Gets the upper count of the view itself and the points piled at its corners and along its edges the last choice read,
+    /// summed over the parts (design §5.5.2 "クランプする軸" "数え方", "端の山"): the count and 0 and 0 when no axis clamps.
+    /// Tests only.
+    /// </summary>
+    internal (long InView, long Corner, long Edge) LastCounts { get; private set; }
 
     /// <summary>Gets the <see cref="PointLayerSpec.DensityThreshold"/> the last choice read.</summary>
     internal long Threshold => _threshold;
@@ -95,7 +106,7 @@ internal sealed class DensitySwitch(int layer)
 
     /// <summary>
     /// Gets the terms of the predicted time past the fixed one, at the reference machine's speed (not times the time scale),
-    /// which the tick's sum adds (<see cref="PredictedTime.Terms"/>).
+    /// which the tick's sum adds (<see cref="PredictedTime.Terms(long, long, long, long, double, double)"/>).
     /// </summary>
     internal double Terms => _terms;
 
@@ -230,9 +241,9 @@ internal sealed class DensitySwitch(int layer)
     /// comes from raw points. The budget's condition comes after (<see cref="PointBudget"/>).
     /// </summary>
     /// <param name="density">Whether the layer drew a density in the last frame.</param>
-    /// <param name="count">The upper count of the points in the view, summed over the parts.</param>
+    /// <param name="count">The upper count of the points the layer draws, summed over the parts.</param>
     /// <param name="threshold">The layer's <see cref="PointLayerSpec.DensityThreshold"/>.</param>
-    /// <param name="time">The predicted time, in ms (<see cref="PredictedTime.Fixed"/> plus <see cref="PredictedTime.Terms"/>), times the machine's time scale.</param>
+    /// <param name="time">The predicted time, in ms (<see cref="PredictedTime.Fixed"/> plus <see cref="PredictedTime.Terms(long, long, long, long, double, double)"/>), times the machine's time scale.</param>
     /// <param name="timeAtFourBins">The predicted time with four times the largest bin, in ms, times the machine's time scale.</param>
     internal static bool Next(bool density, long count, long threshold, double time, double timeAtFourBins) =>
         density ? !Lowers(count, threshold, time, timeAtFourBins) : Raises(count, threshold, time);
@@ -280,6 +291,7 @@ internal sealed class DensitySwitch(int layer)
         }
 
         var (count, largest, needed, full) = (0L, 0.0, 0L, false);
+        var (inView, corner, edge) = (0L, 0L, 0L);
         foreach (var part in CollectionsMarshal.AsSpan(_parts))
         {
             if (part.ScannedFull(frame))
@@ -290,6 +302,7 @@ internal sealed class DensitySwitch(int layer)
                     needed + part.NeededBytes,
                     true
                 );
+                (inView, corner, edge) = (inView + part.ScannedInView, corner + part.ScannedCorner, edge + part.ScannedEdge);
             }
         }
 
@@ -303,7 +316,7 @@ internal sealed class DensitySwitch(int layer)
         // decision yet stays on raw points, and one that drew a density stays one (design §5.5.2 "入れ替わりを抑える").
         if (!full)
         {
-            (LastCount, LastLargestBin, LastTime, LastTimeAtFourBins) = (0, 0, 0, 0);
+            (LastCount, LastLargestBin, LastTime, LastTimeAtFourBins, LastCounts) = (0, 0, 0, 0, (0, 0, 0));
             return Share.None;
         }
 
@@ -311,9 +324,10 @@ internal sealed class DensitySwitch(int layer)
         // machine's times the scale (design §5.5.2 "ほかの機械"); the count and the budget take no scale.
         var diameter = point.Size * scale;
         (_terms, _termsAtFour) = (
-            PredictedTime.Terms(count, diameter, largest),
-            PredictedTime.Terms(count, diameter, PredictedTime.LevelJump * largest)
+            PredictedTime.Terms(count, inView, corner, edge, diameter, largest),
+            PredictedTime.Terms(count, inView, corner, edge, diameter, PredictedTime.LevelJump * largest)
         );
+        LastCounts = (inView, corner, edge);
         (LastCount, LastLargestBin, LastTime, LastTimeAtFourBins, Needed) = (
             count,
             largest,
@@ -825,9 +839,11 @@ internal sealed class DensityPanel
 }
 
 /// <summary>
-/// The predicted GPU time of drawing a point layer as raw points (design §5.5.2 "予測時間"): T̂ = 1.56 + 6.11 n + 0.0690 n
-/// A ρ^0.37 ms, with n the points in the view over 1e7, A the area of a disc of the markers' diameter in square physical
-/// pixels, and ρ the largest bin in points a physical pixel. The coefficients and the threshold are the reference machine's
+/// The predicted GPU time of drawing a point layer as raw points (design §5.5.2 "予測時間"): T̂ = 1.56 + 6.11 n + 0.0690
+/// n_in A ρ^0.37 + 41.17 n_c + 0.2107 n_e A ms, with n the points the layer draws over 1e7, n_in those in the view, n_c
+/// and n_e those a clamping axis piles at the view's corners and along its edges (design §5.5.2 "クランプする軸" "端の山",
+/// Issue #712), A the area of a disc of the markers' diameter in square physical pixels, and ρ the largest bin in points a
+/// physical pixel. The coefficients and the threshold are the reference machine's
 /// (an RTX 3060 Ti, the product's NativeAOT build, Issue #624); another machine is not promised to fit 16.7 ms under the
 /// threshold. A machine's <c>GpuTimeScale</c> multiplies the time before it is compared (design §5.5.2 "ほかの機械").
 /// </summary>
@@ -839,11 +855,20 @@ internal static class PredictedTime
     /// <summary>The term of the points, in ms a unit of <see cref="PointsUnit"/> points.</summary>
     internal const double PerPoints = 6.11;
 
-    /// <summary>The coefficient of the overlap term: n · A · ρ^<see cref="Exponent"/>, A in square physical pixels, ρ in points a physical pixel.</summary>
+    /// <summary>The coefficient of the overlap term: n_in · A · ρ^<see cref="Exponent"/>, n_in the points in the view, A in square physical pixels, ρ in points a physical pixel.</summary>
     internal const double Overlap = 0.0690;
 
     /// <summary>The exponent of the largest bin in the overlap term.</summary>
     internal const double Exponent = 0.37;
+
+    /// <summary>
+    /// The term of the points piled at the view's corners, in ms a unit of <see cref="PointsUnit"/> points, whatever the
+    /// markers' area (design §5.5.2 "端の山", Issue #712's spike: the time of a corner pile did not grow with the area).
+    /// </summary>
+    internal const double Corner = 41.17;
+
+    /// <summary>The coefficient of the term of the points piled along the view's edges: n_e · A, A in square physical pixels.</summary>
+    internal const double Edge = 0.2107;
 
     /// <summary>The points of one unit of n.</summary>
     internal const double PointsUnit = 1e7;
@@ -874,16 +899,25 @@ internal static class PredictedTime
     /// Returns the terms of the predicted time past the fixed one, in ms: those of the points and of the overlap, which a
     /// tick's sum adds layer by layer with the fixed term counted once (design §5.5.2 "重なる層の和", "tick の時間の和").
     /// </summary>
-    /// <param name="points">The upper count of the points in the view, summed over the layer's parts.</param>
+    /// <param name="points">The points the layer draws, summed over its parts: the upper count of the view, and on a clamping axis the points it piles at the view's edges too (design §5.5.2 "クランプする軸" "数え方").</param>
+    /// <param name="inView">The upper count of the view, summed over the parts: the points the overlap term takes.</param>
+    /// <param name="corner">The points piled at the view's corners, summed over the parts: 0 unless both axes clamp.</param>
+    /// <param name="edge">The points piled along the view's edges, summed over the parts: 0 unless an axis clamps.</param>
+    /// <param name="diameter">The markers' diameter in physical pixels, whatever their shape.</param>
+    /// <param name="largestBin">The largest bin in the view, in points a physical pixel.</param>
+    public static double Terms(long points, long inView, long corner, long edge, double diameter, double largestBin)
+    {
+        var area = Math.PI * diameter * diameter / 4;
+        var n = inView / PointsUnit;
+        var overlap = n > 0 && largestBin > 0 ? Overlap * n * area * Math.Pow(largestBin, Exponent) : 0;
+        return (PerPoints * (points / PointsUnit)) + overlap + (Corner * (corner / PointsUnit)) + (Edge * (edge / PointsUnit) * area);
+    }
+
+    /// <summary>Returns the terms past the fixed one of a layer that no axis clamps: every point it draws is in the view.</summary>
+    /// <param name="points">The upper count of the view, summed over the layer's parts.</param>
     /// <param name="diameter">The markers' diameter in physical pixels, whatever their shape.</param>
     /// <param name="largestBin">The largest bin, in points a physical pixel.</param>
-    public static double Terms(long points, double diameter, double largestBin)
-    {
-        var n = points / PointsUnit;
-        var area = Math.PI * diameter * diameter / 4;
-        var overlap = n > 0 && largestBin > 0 ? Overlap * n * area * Math.Pow(largestBin, Exponent) : 0;
-        return (PerPoints * n) + overlap;
-    }
+    public static double Terms(long points, double diameter, double largestBin) => Terms(points, points, 0, 0, diameter, largestBin);
 
     /// <summary>
     /// Returns whether a predicted time, a layer's or the tick's sum, draws raw points as a density (design §5.5.2 "境目"):
@@ -940,6 +974,24 @@ internal static class DensityMath
     {
         var pixels = Math.Max(Math.Abs(pixelsX), Math.Abs(pixelsY));
         return !(pixels > 1) ? 0 : Math.Clamp((int)Math.Ceiling(Math.Log2(pixels)), 0, 32);
+    }
+
+    /// <summary>
+    /// Returns the level to count a band beside the view at, on a clamping axis (design §5.5.2 "クランプする軸" "数え方"): the
+    /// deepest at which each of the band's two long edges cuts no more cells than the view's physical pixels along them, and
+    /// never deeper than the view's level, so that the work does not grow with the zoom.
+    /// </summary>
+    /// <param name="viewPixels">The view's physical pixels along the band's long edges.</param>
+    /// <param name="rootExtent">The root cell's extent along them, in the units of the band's length.</param>
+    /// <param name="length">The band's length along them.</param>
+    /// <param name="viewLevel">The level the view is counted at (<see cref="PixelLevel"/>).</param>
+    public static int BandLevel(double viewPixels, double rootExtent, double length, int viewLevel)
+    {
+        // A long edge cuts about length / (rootExtent · 2^-L) cells at level L: at most the pixels while 2^L ≤ pixels · rootExtent / length.
+        var ratio = Math.Abs(viewPixels) * rootExtent / length;
+        return !(length > 0) ? viewLevel
+            : !(ratio >= 1) ? 0
+            : Math.Min(viewLevel, Math.Clamp((int)Math.Floor(Math.Log2(ratio)), 0, 32));
     }
 
     /// <summary>

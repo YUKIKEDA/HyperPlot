@@ -1176,12 +1176,14 @@ public sealed class AutoSwitchTests
 
     /// <summary>
     /// Frames of a script whose views switch an Auto layer by its predicted time, both ways, allocate nothing once warm
-    /// (invariant 3, design §5.5.2 "確保").
+    /// (invariant 3, design §5.5.2 "確保"), and with both axes clamping, whose scan counts the bands beside the view too
+    /// (§5.5.2 "クランプする軸" "数え方", §10 R3b3 row).
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - 300,000 seeded points of a normal blob of σ 12, colored by 3 names; Auto with the default threshold, its markers
-    ///   sized from a first frame to predict 20 ms at the whole view; an engine that waits for its indexes.
+    ///   sized from a first frame to predict 20 ms at the whole view, or at the view of side 10 when the axes clamp; an engine
+    ///   that waits for its indexes; both axes clamping over [0, 100], or neither.
     /// - A script of square views around (50, 50) of sides 100, 50, 10, 4, 10, 50, and 100, run 6 times.
     ///
     /// Steps:
@@ -1192,8 +1194,10 @@ public sealed class AutoSwitchTests
     ///   provisional at the end.
     /// - 0 bytes.
     /// </remarks>
-    [Fact]
-    public void Frames_SwitchingByThePredictedTime_AllocateNothing()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Frames_SwitchingByThePredictedTime_AllocateNothing(bool clamp)
     {
         const int Count = 300_000;
         using var blob = new Blob(Count, sigma: 12, seed: 608);
@@ -1208,34 +1212,47 @@ public sealed class AutoSwitchTests
                     ColorBy = categories,
                     Size = size,
                 }
-            );
+            ) with
+            {
+                ScaleX = Scale.Linear().WithDomain(0, 100) with { Clamp = clamp },
+                ScaleY = Scale.Linear().WithDomain(0, 100) with { Clamp = clamp },
+            };
 
         var backend = new NullBackend();
         using var engine = new PlotEngine(backend, 640, 360) { WaitsForIndexes = true };
         engine.SetPlot(Spec(1));
         engine.RenderFrame();
         IndexedPointPlan First() => ((SplitPlan)engine.Plan!.Layers[0]).Parts.Cast<IndexedPointPlan>().First();
-        var diameter = DiameterFor(20, First().Switch.LastCount, First().Switch.LastLargestBin);
-        engine.SetPlot(Spec(diameter));
-        engine.RenderFrame();
         double[] sides = [100, 50, 10, 4, 10, 50, 100];
         var views = sides
             .Select(s => new PanelView2D(ViewRange.FromValues(50 - (s / 2), 50 + (s / 2)), ViewRange.FromValues(50 - (s / 2), 50 + (s / 2))))
             .ToArray();
+
+        // Clamping, the zoomed views pile most points at their edges and corners: the markers are sized at the view of side
+        // 10 instead, so that the whole view draws raw points and the zoomed ones densities.
+        if (clamp)
+        {
+            Draw(views[2]);
+        }
+
+        var diameter = clamp ? DiameterFor(20, First().Switch) : DiameterFor(20, First().Switch.LastCount, First().Switch.LastLargestBin);
+        engine.SetPlot(Spec(diameter));
+        engine.RenderFrame();
         var part = First();
         var drawn = new bool[views.Length];
+        var times = new double[views.Length];
         for (var round = 0; round < 6; round++)
         {
             for (var i = 0; i < views.Length; i++)
             {
                 Draw(views[i]);
                 Assert.True(part.Switch.LastCount <= 10_000_000);
-                drawn[i] = part.DrewDensity;
+                (drawn[i], times[i]) = (part.DrewDensity, part.Switch.LastTime);
             }
         }
 
-        Assert.Contains(true, drawn);
-        Assert.Contains(false, drawn);
+        var seen = string.Join(", ", times.Select((t, i) => $"{sides[i]}: {t:F2} ms {(drawn[i] ? "density" : "raw")}"));
+        Assert.True(drawn.Contains(true) && drawn.Contains(false), seen);
         Assert.False(engine.IsProvisional, "The warm frames ended provisional: the counted frames would not take the final path.");
 
         PerformanceAssert.DoesNotAllocate(() =>
@@ -2048,6 +2065,19 @@ public sealed class AutoSwitchTests
 
     /// <summary>The tuning that makes density tiles from 2,048 points, so that a few hundred thousand points have deep tiles.</summary>
     private static SpatialIndexTuning SmallTiles => SpatialIndexTuning.Default with { DensitySplit = 2_048, TotalShare = 10 };
+
+    /// <summary>
+    /// Returns the markers' diameter, in pixels, that makes the counts and the largest bin a switch last read predict a time,
+    /// with the terms of the piles a clamping axis puts at the view's corners and edges (design §5.5.2 "端の山").
+    /// </summary>
+    private static float DiameterFor(double time, DensitySwitch choice)
+    {
+        var (unit, (inView, corner, edge)) = (PredictedTime.PointsUnit, choice.LastCounts);
+        var rest = time - PredictedTime.Fixed - (PredictedTime.PerPoints * choice.LastCount / unit) - (PredictedTime.Corner * corner / unit);
+        var perArea =
+            (PredictedTime.Overlap * inView / unit * Math.Pow(choice.LastLargestBin, PredictedTime.Exponent)) + (PredictedTime.Edge * edge / unit);
+        return (float)Math.Sqrt(rest / perArea * 4 / Math.PI);
+    }
 
     /// <summary>Returns the markers' diameter, in pixels, that makes a count and a largest bin predict a time.</summary>
     private static float DiameterFor(double time, long count, double largestBin)
