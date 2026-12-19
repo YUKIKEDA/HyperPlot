@@ -10,7 +10,8 @@ namespace HyperPlot.Rendering.D3D11.Tests;
 /// </summary>
 /// <remarks>
 /// A plan's post is made on the backend's tick as a plan's choice makes it, with a mark entered, so that no plot is drawn:
-/// the outer frame draws a line on WARP. The draws that wait for a time end at <see cref="MaxFrames"/> frames.
+/// the outer frame draws a line on WARP. The draws that wait for a time end at <see cref="MaxFrames"/> frames, and the wait
+/// for the timer to read every set it holds at 30 s, as in <c>FrameTests</c>.
 /// </remarks>
 public sealed class ClockRatioFrameTests
 {
@@ -71,7 +72,9 @@ public sealed class ClockRatioFrameTests
     /// - A WARP backend and a target; the tick entered with a mark; the timer reads every frame as disjoint.
     ///
     /// Steps:
-    /// - Post in an outer frame and close it; draw 50 bare frames; let the timer read times again; draw until a time comes.
+    /// - Post in an outer frame and close it; draw 50 bare frames; wait until the timer has read every frame's set (the
+    ///   timer reads a set as disjoint when it reads it, and the GPU may finish the frames late); let the timer read times
+    ///   again; draw until a time comes.
     ///
     /// Expected:
     /// - The pair is held while no time comes; after a later time, no pair is held and no ratio was fed.
@@ -90,7 +93,8 @@ public sealed class ClockRatioFrameTests
             backend.Draw(target, Line());
         }
 
-        Assert.Equal(1, backend.Tick.PairsHeld);
+        Assert.True(SpinWait.SpinUntil(() => backend.FramesInFlight == 0, 30_000), "The timer did not read every frame's set.");
+        Assert.Equal((1, 0), (backend.Tick.PairsHeld, times.Count));
         backend.Timer.TestDisjoint = false;
         DrawUntil(backend, target, () => times.Exists(t => t.Frame > frame));
         Assert.Equal((0, double.NaN), (backend.Tick.PairsHeld, backend.Tick.LastFed));
