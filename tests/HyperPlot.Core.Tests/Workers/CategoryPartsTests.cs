@@ -3,25 +3,26 @@ using System.Runtime.CompilerServices;
 namespace HyperPlot.Tests;
 
 /// <summary>
-/// The pass of the categories' workers in groups of chunks (design §5.5.3 "なめ方", §8.1, §10 G7b and R3e1 rows, Issue #798
-/// Decision 1): row G7b's least and greatest y a category, and row R3e1's four rows a category.
+/// The pass of the categories' workers in parts, a job a part that takes the next chunk while one is left (design §5.5.3
+/// "なめ方", §8.1, §10 G7b and R3e1 rows, Issue #798 Decision 7): row G7b's least and greatest y a category, and row R3e1's
+/// four rows a category.
 /// </summary>
 [Collection("Large data")]
-public sealed class CategoryGroupsTests
+public sealed class CategoryPartsTests
 {
     private const int Rows = (3 << 20) + 5;
     private const int Categories = 7;
 
     /// <summary>
-    /// The number of groups follows the design's rule: the parts' 256 MB, from 1 to the pool's workers, no more than the
-    /// chunks (Issue #798 Decision 4).
+    /// The number of parts follows the design's rule: the parts' 256 MB, from 1 to the pool's workers, no more than the
+    /// chunks (Issue #798 Decisions 4 and 7).
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - None.
     ///
     /// Steps:
-    /// - Count the groups of passes of cells of 32 B and 64 B over several categories, chunks, and workers.
+    /// - Count the parts of passes of cells of 32 B and 64 B over several categories, chunks, and workers.
     ///
     /// Expected:
     /// - The workers (15, 8, 1) for few categories; 4 for 1e6 cells of 64 B (268,435,456 ÷ 64,000,000); 2 for 2^22 cells of
@@ -30,15 +31,15 @@ public sealed class CategoryGroupsTests
     [Fact]
     public void Count_FollowsThePartsBytesTheChunksAndTheWorkers()
     {
-        Assert.Equal(15, CategoryGroups.Count(10, 32, 954, 15));
-        Assert.Equal(8, CategoryGroups.Count(10, 32, 954, 8));
-        Assert.Equal(1, CategoryGroups.Count(10, 32, 954, 1));
-        Assert.Equal(4, CategoryGroups.Count(1_000_000, 64, 954, 15));
-        Assert.Equal(2, CategoryGroups.Count(1 << 22, 32, 954, 15));
-        Assert.Equal(1, CategoryGroups.Count((1 << 22) + 1, 32, 954, 15));
-        Assert.Equal(1, CategoryGroups.Count(1 << 24, 64, 954, 15));
-        Assert.Equal(3, CategoryGroups.Count(10, 32, 3, 15));
-        Assert.Equal(1, CategoryGroups.Count(10, 32, 0, 15));
+        Assert.Equal(15, CategoryParts.Count(10, 32, 954, 15));
+        Assert.Equal(8, CategoryParts.Count(10, 32, 954, 8));
+        Assert.Equal(1, CategoryParts.Count(10, 32, 954, 1));
+        Assert.Equal(4, CategoryParts.Count(1_000_000, 64, 954, 15));
+        Assert.Equal(2, CategoryParts.Count(1 << 22, 32, 954, 15));
+        Assert.Equal(1, CategoryParts.Count((1 << 22) + 1, 32, 954, 15));
+        Assert.Equal(1, CategoryParts.Count(1 << 24, 64, 954, 15));
+        Assert.Equal(3, CategoryParts.Count(10, 32, 3, 15));
+        Assert.Equal(1, CategoryParts.Count(10, 32, 0, 15));
     }
 
     /// <summary>A cell of a part has the bytes the count reads, and a part's cells start on a cache line.</summary>
@@ -68,23 +69,23 @@ public sealed class CategoryGroupsTests
     }
 
     /// <summary>
-    /// Whatever the number of groups, row G7b's extremes and row R3e1's cells equal a brute force over the rows in order.
+    /// Whatever the number of parts and whichever chunks each takes, row G7b's extremes and row R3e1's cells equal a brute force over the rows in order.
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - 3 × 2^20 + 5 seeded rows (4 chunks) over 7 categories, the number −1 every 17th row and NaN every 13th, the y
-    ///   rounded to 0.5 so that equal least and greatest values fall in different chunks and groups.
+    ///   rounded to 0.5 so that equal least and greatest values fall in different chunks and parts.
     ///
     /// Steps:
-    /// - Run each pass with 1, 2, 3, and 8 groups (8 leaves groups with no chunk) and with the design's number; one pass over
-    ///   the rows in order is the reference.
+    /// - Run each pass with 1, 2, 3, and 8 parts (8 leaves jobs that find no chunk and make no part) and with the design's
+    ///   number; one pass over the rows in order is the reference.
     ///
     /// Expected:
     /// - Each pass's result equals the reference: the first and the last row of a category with their y, and the first row
     ///   of its least and of its greatest y with NaN left out.
     /// </remarks>
     [Fact]
-    public async Task Passes_EqualTheBruteForceForAnyGroups()
+    public async Task Passes_EqualTheBruteForceForAnyParts()
     {
         var random = new Random(798);
         string[] names = [.. Enumerable.Range(0, Categories).Select(c => $"k{c}")];
@@ -93,10 +94,10 @@ public sealed class CategoryGroupsTests
         using var y = Column.Wrap(values);
         var expected = Reference(x, values);
         using var pool = new PlotWorkerPool(3);
-        foreach (int? groups in (int?[])[1, 2, 3, 8, null])
+        foreach (int? parts in (int?[])[1, 2, 3, 8, null])
         {
-            var extremes = pool.StartCategoryExtremes(x, y, new RowRange(0, Rows), groups);
-            var cells = pool.StartCategoryCells(x, y, new RowRange(0, Rows), groups);
+            var extremes = pool.StartCategoryExtremes(x, y, new RowRange(0, Rows), parts);
+            var cells = pool.StartCategoryCells(x, y, new RowRange(0, Rows), parts);
             await extremes.Completion;
             await cells.Completion;
             Assert.Equal(expected.Min, extremes.Min);

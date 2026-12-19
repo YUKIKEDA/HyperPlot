@@ -7,7 +7,7 @@ namespace HyperPlot;
 /// The four points of each category of a line or a step over a categorical x (design §5.5.3 "カテゴリの x の line と step",
 /// row R3e1, Issue #504 Decision 9): of the category's rows in row order, the first and the last row with their y, and the
 /// least and the greatest y that is not NaN with their rows, the M4 tuple of the category. Made by the workers from one pass
-/// over the categories' numbers and the Y column, in groups of chunks as row G7b's extremes (Issue #798 Decision 1), for the
+/// over the categories' numbers and the Y column, in parts as row G7b's extremes (Issue #798 Decision 7), for the
 /// Y column's version it was started at. A row whose number is −1 belongs to no category. A category with no row keeps −1
 /// for every row and NaN for every value; one whose rows are all NaN keeps its first and last rows with NaN, and no least or
 /// greatest. Of two equal extremes the earlier row stays.
@@ -62,14 +62,14 @@ internal sealed class CategoryCells
     /// <summary>Gets the Y column's version the pass read.</summary>
     internal long Version { get; }
 
-    /// <summary>Gets the task that ends when every group is in, or faults with the first group's exception.</summary>
+    /// <summary>Gets the task that ends when every part is in, or faults with the first exception of a job.</summary>
     internal Task Completion => Source.Task;
 
     internal TaskCompletionSource Source { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
-    /// Folds a group's part into the whole: the earlier first row and the later last row stay, extremes join by min and
-    /// max, and of two equal extremes the earlier row stays, so that the whole does not depend on the groups or their order.
+    /// Folds a part into the whole: the earlier first row and the later last row stay, extremes join by min and
+    /// max, and of two equal extremes the earlier row stays, so that the whole does not depend on the parts, the chunks they took, or their order.
     /// </summary>
     internal void Merge(ReadOnlySpan<Cell> part)
     {
@@ -108,7 +108,7 @@ internal sealed class CategoryCells
         }
     }
 
-    /// <summary>A category's four rows and their y in a group's part: 64 B, one cache line (design §5.5.3 "なめ方").</summary>
+    /// <summary>A category's four rows and their y in a part: 64 B, one cache line (design §5.5.3 "なめ方").</summary>
     [StructLayout(LayoutKind.Sequential)]
     internal struct Cell
     {
@@ -141,8 +141,8 @@ internal sealed class CategoryCells
 
 /// <summary>
 /// The pool's work of <see cref="CategoryCells"/> over a Y column of one element type (design §5.5.3 "なめ方", Issue #798
-/// Decision 1): the chunks of the layer's run in a fixed number of groups, a group a job that writes its own part, and the
-/// parts joined in their order by the job that ends last.
+/// Decision 7): a job for each part, as <see cref="CategoryParts.Count"/> says, each taking the next chunk of the layer's
+/// run while one is left and adding it into its own part, and the parts joined by the job that ends last.
 /// </summary>
 internal sealed class CategoryCellsWork<T> : PoolWork
     where T : unmanaged, INumber<T>
@@ -152,10 +152,10 @@ internal sealed class CategoryCellsWork<T> : PoolWork
     private readonly Column<T> _y;
     private readonly CategoryCells _result;
     private readonly RowRange _rows;
-    private readonly int _firstChunk;
     private readonly int _endChunk;
     private readonly AlignedCells<CategoryCells.Cell>?[] _parts;
     private int _next;
+    private int _chunk;
     private int _remaining;
 
     /// <summary>Initializes a new instance of the <see cref="CategoryCellsWork{T}"/> class.</summary>
@@ -164,18 +164,15 @@ internal sealed class CategoryCellsWork<T> : PoolWork
     /// <param name="y">The values.</param>
     /// <param name="result">The cells the pass fills.</param>
     /// <param name="rows">The layer's run of rows.</param>
-    /// <param name="groups">The number of groups, or <see langword="null"/> for <see cref="CategoryGroups.Count"/>'s: tests choose it.</param>
-    internal CategoryCellsWork(PlotWorkerPool pool, CategoricalColumn x, Column<T> y, CategoryCells result, RowRange rows, int? groups = null)
+    /// <param name="parts">The number of parts, or <see langword="null"/> for <see cref="CategoryParts.Count"/>'s: tests choose it.</param>
+    internal CategoryCellsWork(PlotWorkerPool pool, CategoricalColumn x, Column<T> y, CategoryCells result, RowRange rows, int? parts = null)
     {
         (_pool, _x, _y, _result, _rows) = (pool, x, y, result, rows);
-        (_firstChunk, _endChunk) = StatWork.ChunksOf(y, rows);
-        var count = groups ?? CategoryGroups.Count(x.CategoryCount, CategoryCells.Cell.Bytes, _endChunk - _firstChunk, pool.ThreadCount);
+        (_chunk, _endChunk) = StatWork.ChunksOf(y, rows);
+        var count = parts ?? CategoryParts.Count(x.CategoryCount, CategoryCells.Cell.Bytes, _endChunk - _chunk, pool.ThreadCount);
         _parts = new AlignedCells<CategoryCells.Cell>?[Math.Max(count, 1)];
         _remaining = _parts.Length;
     }
-
-    /// <summary>Gets the number of groups the pass has.</summary>
-    internal int Groups => _parts.Length;
 
     internal override void OnPoolDisposed()
     {
@@ -191,60 +188,17 @@ internal sealed class CategoryCellsWork<T> : PoolWork
             return -1;
         }
 
-        var group = Interlocked.Increment(ref _next) - 1;
-        return group < _parts.Length ? group : -1;
+        var index = Interlocked.Increment(ref _next) - 1;
+        return index < _parts.Length ? index : -1;
     }
 
-    // A job of this work is a group of chunks, not a chunk.
+    // A job of this work is a part, not a chunk: it takes the next chunk of the pass while one is left, so that a worker
+    // held up by another process leaves its chunks to the others. A job that finds none left makes no part.
     private protected override void Build(int chunk)
     {
-        var group = chunk;
         try
         {
-            var part = new AlignedCells<CategoryCells.Cell>(_x.CategoryCount, CategoryCells.Cell.Empty);
-            Volatile.Write(ref _parts[group], part);
-            var cells = part.Span;
-            var (first, end) = CategoryGroups.Chunks(group, _parts.Length, _firstChunk, _endChunk);
-            for (var at = first; at < end; at++)
-            {
-                var (lo, hi) = StatWork.PartOf(_y, at, _rows);
-                var codes = _x.GetCodes(at);
-                var ys = _y.GetChunk(at);
-                var start = (long)at << Column.ChunkShift;
-                for (var i = lo; i < hi; i++)
-                {
-                    var code = codes[i];
-                    if (code < 0)
-                    {
-                        continue;
-                    }
-
-                    // The rows go up within a group: the first row is set once, the last each time, and a strict comparison
-                    // keeps the first of equal extremes. The cell is one cache line.
-                    var (row, value) = (start + i, double.CreateTruncating(ys[i]));
-                    ref var cell = ref cells[code];
-                    if (cell.FirstRow < 0)
-                    {
-                        (cell.FirstRow, cell.First) = (row, value);
-                    }
-
-                    (cell.LastRow, cell.Last) = (row, value);
-                    if (double.IsNaN(value))
-                    {
-                        continue;
-                    }
-
-                    if (double.IsNaN(cell.Min) || value < cell.Min)
-                    {
-                        (cell.Min, cell.MinRow) = (value, row);
-                    }
-
-                    if (double.IsNaN(cell.Max) || value > cell.Max)
-                    {
-                        (cell.Max, cell.MaxRow) = (value, row);
-                    }
-                }
-            }
+            Fill(chunk);
         }
         catch (Exception exception)
         {
@@ -257,7 +211,60 @@ internal sealed class CategoryCellsWork<T> : PoolWork
         }
     }
 
-    // The last job: folds the parts in their order, frees them, and ends the pass.
+    private void Fill(int index)
+    {
+        var at = Interlocked.Increment(ref _chunk) - 1;
+        if (at >= _endChunk)
+        {
+            return;
+        }
+
+        var part = new AlignedCells<CategoryCells.Cell>(_x.CategoryCount, CategoryCells.Cell.Empty);
+        Volatile.Write(ref _parts[index], part);
+        var cells = part.Span;
+        for (; at < _endChunk; at = Interlocked.Increment(ref _chunk) - 1)
+        {
+            var (lo, hi) = StatWork.PartOf(_y, at, _rows);
+            var codes = _x.GetCodes(at);
+            var ys = _y.GetChunk(at);
+            var start = (long)at << Column.ChunkShift;
+            for (var i = lo; i < hi; i++)
+            {
+                var code = codes[i];
+                if (code < 0)
+                {
+                    continue;
+                }
+
+                // A job takes its chunks in order, so the rows go up within a part: the first row is set once, the last each
+                // time, and a strict comparison keeps the first of equal extremes. The cell is one cache line.
+                var (row, value) = (start + i, double.CreateTruncating(ys[i]));
+                ref var cell = ref cells[code];
+                if (cell.FirstRow < 0)
+                {
+                    (cell.FirstRow, cell.First) = (row, value);
+                }
+
+                (cell.LastRow, cell.Last) = (row, value);
+                if (double.IsNaN(value))
+                {
+                    continue;
+                }
+
+                if (double.IsNaN(cell.Min) || value < cell.Min)
+                {
+                    (cell.Min, cell.MinRow) = (value, row);
+                }
+
+                if (double.IsNaN(cell.Max) || value > cell.Max)
+                {
+                    (cell.Max, cell.MaxRow) = (value, row);
+                }
+            }
+        }
+    }
+
+    // The last job: folds the parts that were made, frees them, and ends the pass.
     private void Join()
     {
         _pool.Unregister(this);
@@ -267,7 +274,10 @@ internal sealed class CategoryCellsWork<T> : PoolWork
             {
                 foreach (var part in _parts)
                 {
-                    _result.Merge(part!.Span);
+                    if (part is not null)
+                    {
+                        _result.Merge(part.Span);
+                    }
                 }
             }
         }

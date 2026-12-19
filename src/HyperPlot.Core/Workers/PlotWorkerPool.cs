@@ -281,15 +281,15 @@ public sealed class PlotWorkerPool : IDisposable
     }
 
     /// <summary>
-    /// Starts the pass that finds each category's least and greatest y (design §5.5.3, row G7b): a group of chunks of the Y
-    /// column a worker turn ("なめ方", Issue #798 Decision 1), at the version the column has now. A Y column of no chunk ends
-    /// at once.
+    /// Starts the pass that finds each category's least and greatest y (design §5.5.3, row G7b): the chunks of the Y column
+    /// taken one at a time by a job a part ("なめ方", Issue #798 Decision 7), at the version the column has now. A Y column
+    /// of no chunk ends at once.
     /// </summary>
     /// <param name="x">The categories.</param>
     /// <param name="y">The values.</param>
     /// <param name="rows">The layer's run of rows.</param>
-    /// <param name="groups">The number of groups, or <see langword="null"/> for the design's: tests choose it.</param>
-    internal CategoryExtremes StartCategoryExtremes<T>(CategoricalColumn x, Column<T> y, RowRange rows, int? groups = null)
+    /// <param name="parts">The number of parts, or <see langword="null"/> for the design's: tests choose it.</param>
+    internal CategoryExtremes StartCategoryExtremes<T>(CategoricalColumn x, Column<T> y, RowRange rows, int? parts = null)
         where T : unmanaged, INumber<T>
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -300,7 +300,7 @@ public sealed class PlotWorkerPool : IDisposable
             return result;
         }
 
-        var work = new CategoryExtremesWork<T>(this, x, y, result, rows, groups);
+        var work = new CategoryExtremesWork<T>(this, x, y, result, rows, parts);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -336,14 +336,14 @@ public sealed class PlotWorkerPool : IDisposable
 
     /// <summary>
     /// Starts the pass that finds each category's first, last, least, and greatest y (design §5.5.3 "カテゴリの x の line と
-    /// step", row R3e1): a group of chunks of the Y column a worker turn (as row G7b's extremes, Issue #798 Decision 1), at the
-    /// version the column has now. A Y column of no chunk ends at once.
+    /// step", row R3e1): the chunks of the Y column taken one at a time by a job a part (as row G7b's extremes, Issue #798
+    /// Decision 7), at the version the column has now. A Y column of no chunk ends at once.
     /// </summary>
     /// <param name="x">The categories.</param>
     /// <param name="y">The values.</param>
     /// <param name="rows">The layer's run of rows.</param>
-    /// <param name="groups">The number of groups, or <see langword="null"/> for the design's: tests choose it.</param>
-    internal CategoryCells StartCategoryCells<T>(CategoricalColumn x, Column<T> y, RowRange rows, int? groups = null)
+    /// <param name="parts">The number of parts, or <see langword="null"/> for the design's: tests choose it.</param>
+    internal CategoryCells StartCategoryCells<T>(CategoricalColumn x, Column<T> y, RowRange rows, int? parts = null)
         where T : unmanaged, INumber<T>
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -354,7 +354,7 @@ public sealed class PlotWorkerPool : IDisposable
             return result;
         }
 
-        var work = new CategoryCellsWork<T>(this, x, y, result, rows, groups);
+        var work = new CategoryCellsWork<T>(this, x, y, result, rows, parts);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
