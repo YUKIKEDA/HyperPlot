@@ -316,8 +316,11 @@ internal static class ShareScene
                 new long[Measured],
                 new double[Measured]
             );
-            Array.Fill(gpu, double.NaN);
-            var (lastTimed, firstFrame) = (-1L, backend.Frames);
+
+            // Issue #726: the GPU times by the hardware's number of each frame's outermost frame, which also counts the frames
+            // the hardware opens itself (the render target's); −1 for a frame that skipped its tick and began none.
+            var (lastTimed, firstFrame, numbers, timedAt) = (-1L, inner.FramesBegun, new long[Measured], new double[Measured + 16]);
+            Array.Fill(timedAt, double.NaN);
             var before = cache.Points.Rebuilt;
 
             // Issue #697: the reads withdrawn and the pages read and let go of unsent over the measured frames.
@@ -326,8 +329,9 @@ internal static class ShareScene
             var began = DateTime.Now;
             for (var f = 0; f < Measured; f++)
             {
-                var rebuiltBefore = cache.Points.Rebuilt;
+                var (rebuiltBefore, number) = (cache.Points.Rebuilt, inner.FramesBegun);
                 (cpu[f], _) = Frame(engine, views[f], pace: pan);
+                numbers[f] = inner.FramesBegun > number ? number - firstFrame : -1;
                 (sent[f], rebuilt[f], provisional[f]) = (cache.BytesThisTick, cache.Points.Rebuilt - rebuiltBefore, engine.IsProvisional);
                 (steps[f], held[f], shares[f]) = (layer.DrawnStep, cache.Points.BytesInUse, engine.Plan.Budget.LastShare);
                 if (!pan)
@@ -339,9 +343,9 @@ internal static class ShareScene
                 {
                     lastTimed = time.Frame;
                     var timed = time.Frame - firstFrame;
-                    if (timed >= 0 && timed < Measured)
+                    if (timed >= 0 && timed < timedAt.Length)
                     {
-                        gpu[timed] = time.Duration.TotalMilliseconds;
+                        timedAt[timed] = time.Duration.TotalMilliseconds;
                     }
                 }
 
@@ -362,7 +366,7 @@ internal static class ShareScene
 
             for (var f = 0; f < Measured; f++)
             {
-                gpu[f] = f + 3 < Measured ? gpu[f] : double.NaN;
+                gpu[f] = f + 3 < Measured && numbers[f] >= 0 ? timedAt[numbers[f]] : double.NaN;
             }
 
             Console.WriteLine(

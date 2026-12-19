@@ -359,14 +359,18 @@ internal static partial class PointsScene
 
         // Issue #697: what Auto read each frame (the upper count, the largest bin, the predicted time and that at four times the bin).
         var (upper, bin, predicted, atFour) = (new long[total], new double[total], new double[total], new double[total]);
-        Array.Fill(gpuOf, double.NaN);
         backend.Skips = recordOnly;
         var (busyFrom, ownFrom, clockFrom) = (MachineBusy(), Environment.CpuUsage.TotalTime, DateTime.Now);
         var began = Stopwatch.GetTimestamp();
-        var firstFrame = backend.Frames;
+
+        // Issue #726: the GPU times by the hardware's number of each frame's outermost frame, which also counts the frames
+        // the hardware opens itself (the render target's); −1 for a frame that skipped its tick and began none.
+        var (firstFrame, numbers, timedAt) = (backend.Inner.FramesBegun, new long[total], new double[total + 16]);
+        Array.Fill(timedAt, double.NaN);
         for (var f = 0; f < total; f++)
         {
             beganAt[f] = Stopwatch.GetElapsedTime(began).TotalMilliseconds;
+            var number = backend.Inner.FramesBegun;
             var bytes = GC.GetAllocatedBytesForCurrentThread();
             var start = Stopwatch.GetTimestamp();
             engine.Views.SetView(panel, views[f]);
@@ -374,6 +378,7 @@ internal static partial class PointsScene
             engine.RenderFrame();
             cpu[f] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             allocated[f] = GC.GetAllocatedBytesForCurrentThread() - bytes;
+            numbers[f] = backend.Inner.FramesBegun > number ? number - firstFrame : -1;
             (runs[f], drawn[f], highlighted[f], inDraw[f]) = (backend.Runs, backend.Points, backend.Highlighted, backend.DrawBytes);
             (scan[f], dense[f]) = (engine.Plan!.ScanTicks * 1000.0 / Stopwatch.Frequency, first is { DrewDensity: true });
             decide[f] = engine.Plan!.Budget.DecideTicks * 1000.0 / Stopwatch.Frequency;
@@ -387,9 +392,9 @@ internal static partial class PointsScene
             {
                 lastTimed = time.Frame;
                 var timed = time.Frame - firstFrame;
-                if (timed >= 0 && timed < total)
+                if (timed >= 0 && timed < timedAt.Length)
                 {
-                    gpuOf[timed] = time.Duration.TotalMilliseconds;
+                    timedAt[timed] = time.Duration.TotalMilliseconds;
                 }
 
                 if (f >= Warmup)
@@ -409,6 +414,10 @@ internal static partial class PointsScene
         }
 
         var seconds = Stopwatch.GetElapsedTime(began).TotalSeconds;
+        for (var f = 0; f < total; f++)
+        {
+            gpuOf[f] = numbers[f] < 0 ? double.NaN : timedAt[numbers[f]];
+        }
 
         // The cores the other processes used over the frames: the machine's busy time less this process's (.cursor/rules/bench.mdc).
         var others = ((MachineBusy() - busyFrom) - (Environment.CpuUsage.TotalTime - ownFrom)).TotalSeconds / seconds;
@@ -907,7 +916,8 @@ internal static partial class PointsScene
     {
         public bool Skips { get; set; }
 
-        // Issue #697: the hardware's backend, whose count of outermost frames numbers the GPU times.
+        // Issue #697: the hardware's backend, whose count of outermost frames numbers the GPU times. Issue #726: a scene reads
+        // that count, not one of this backend's, which would miss the frames the hardware opens itself (the render target's).
         public D3D11Backend Inner => inner;
 
         public int Runs { get; private set; }
@@ -932,11 +942,8 @@ internal static partial class PointsScene
 
         public IRenderTarget CreateRenderTarget(in RenderTargetDescription description) => inner.CreateRenderTarget(description);
 
-        // The hardware's scopes of the open frames, innermost last: a frame opened inside another is not numbered.
+        // The hardware's scopes of the open frames, innermost last: the counts start again at an outermost frame.
         private readonly Stack<FrameScope> _open = new();
-
-        // The outermost frames begun: the number the hardware's timer gives the next one, as it numbers only those.
-        public long Frames { get; private set; }
 
         // What the last drawing allocated on this thread, the counting included.
         public long DrawBytes { get; private set; }
@@ -945,7 +952,7 @@ internal static partial class PointsScene
         {
             if (_open.Count == 0)
             {
-                (Frames, Runs, Points, Highlighted) = (Frames + 1, 0, 0, 0);
+                (Runs, Points, Highlighted) = (0, 0, 0);
             }
 
             _open.Push(inner.BeginFrame());
