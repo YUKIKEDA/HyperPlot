@@ -1,6 +1,6 @@
 # R3b3: クランプする軸の端の山（Issue #712）
 
-行 R3b3 の Issue #712 の計測の記録。クランプする軸では、生の点の道がビューの外の点をビューの端に描く。直す前の `Auto` は、その点を予測時間に入れていなかった。ここには、直す前の差の計測と、端の山の項を決めた spike の値を置く。設計は §5.5.2 の「クランプする軸」（「数え方」「端の山」）、§9 の「クランプする軸の端の山」、採らなかった形は `docs/design-decisions.md` にある。実装の計測は、実装の PR がこの記録に足す。
+行 R3b3 の Issue #712 の計測の記録。クランプする軸では、生の点の道がビューの外の点をビューの端に描く。直す前の `Auto` は、その点を予測時間に入れていなかった。ここには、直す前の差の計測と、端の山の項を決めた spike の値を置く。設計は §5.5.2 の「クランプする軸」（「数え方」「端の山」）、§9 の「クランプする軸の端の山」、採らなかった形は `docs/design-decisions.md` にある。実装の計測は「実装の計測」にある。
 
 ## 結果
 
@@ -8,7 +8,8 @@
 - **角に積まれた点の GPU 時間は、印の面積によらず点の数に比例した**。1.6e7 点で、1 DIP が 75.20 ms、12 DIP が 79.16 ms（面積は 144 倍）である
 - **辺に積まれた点の時間は、印の面積とともに増えた**
 - **採った形（角は 41.17 ms/1e7 点、辺は 0.2107 ms/(1e7 点·px²)·$A$）は、当てはめの 33 場面と確かめの 53 場面のどちらでも、生の点で 16.7 ms を超える場面を出さなかった**。誤差の RMS は 3.91 ms と 3.19 ms である
-- 値は、ほかのプロセスが 5.14〜14.82 コアを使う機械でのものである
+- **実装の計測では、生の点で 16.7 ms を超えた場面は 0 だった**。円の印の差の RMS は 2.47 ms だったが、円以外の印は大きく見積もり（RMS 7.41 ms）、1 つの角の山は 6.64 ms 少なく見積もった（どちらも「実装の計測」）
+- 値は、ほかのプロセスが 2.88〜14.90 コアを使う機械でのものである
 
 ## 条件
 
@@ -156,6 +157,37 @@
 | 確かめ | 1.6e7 | 8 | 箱 0.3 | 98・96・98 | 7,837,688 | 6,722,006 | 3.19 | 51.40 | 51.23・51.58・51.58 | 53.60 | 密度 | 入らない |
 | 確かめ | 1.6e7 | 12 | 箱 0.3 | 88・88・89 | 7,837,688 | 6,722,006 | 4.04 | 61.14 | 56.39・56.39・56.39 | 58.41 | 密度 | 入らない |
 
+## 実装の計測（2026-12-19 22:26〜23:27）
+
+実装のコミット `1b806a1` のビルド（fix）と、直す前の `main` の `7aa73b5` の製品のコードに同じ場面を当てたビルド（main）を、コミット `a70a7b4` の `run-r3b3-check.ps1` で交互に 2 巡測った。1 巡目は場面の順に fix・main、2 巡目は場面を逆の順に main・fix である。ほかのプロセスのコアは、60 回で 2.88〜14.90 だった。条件と値の取り方は spike と同じで、場面は §9 の「実装の計測」が挙げた、spike で測っていないものである。
+
+| 組 | 点 | クランプ | ビュー | 印 | 直径（DIP） |
+| --- | --- | --- | --- | --- | --- |
+| 1 つの軸 | 1e6・8e6 | x だけ / y だけ | 左右の辺（y だけなら上下の辺）・箱 30 | 円 | 1・6・12 |
+| 1 つの角と辺 | 1e6・2e6・8e6 | 両方 | 右上の角の近くの箱（ほぼ全部の点が 1 つの角）・右の近くの縦の帯（ほぼ全部が左の辺） | 円 | 1・6・12 |
+| 少ない点 | 1e6・2e6 | 両方 | 角・左右の辺・箱 10・箱 30 | 円 | 1・6・12 |
+| 円以外の印 | 8e6 | 両方 | 角・左右の辺・箱 30 | `Square`・`Cross`・`Triangle`・`Diamond`・`X` | 4・12 |
+| 直す前の場面 | 1.6e7 | 両方 | `estimate` の 5 つの表示と最も深い表示 | 円 | 6 |
+
+予測は fix の `LastTime` である。生の点の GPU 時間は、fix が生の点で描いた場面は fix の、密度で描いた場面は main の（main はどの場面も生の点で描いた）、P0 かつ 1,800 MHz 以上のフレームから取った。
+
+- **生の点で 16.7 ms を超えた場面は 0 だった**（96 場面）。P0 のフレームがなかった 32 場面は、どのクロックのフレームでも GPU p95 が 6.63 ms 以下だった（P0 での時間はこれより短い）
+- **円の印の場面の、予測と GPU p50 の差の RMS は 2.47 ms で（29 場面）、spike の確かめの組（3.19 ms）より小さかった**。いちばん少なく見積もったのは、8e6 点・12 DIP の 1 つの角の山（予測 39.99 ms、GPU p50 46.62 ms・p95 46.90 ms）で、密度になる
+- **円以外の印では、式が大きく見積もった**。30 場面の差の RMS は 7.41 ms で、`Square` の 4 DIP の角の山は予測 39.52 ms に対し GPU p50 13.40 ms、箱 30 は 25.06 ms に対し 9.51 ms だった。少なく見積もった最大は、`X` の 12 DIP の角の山（予測 40.58 ms、p50 44.29 ms）である
+- **16.7 ms に入るのに密度で描いた場面が 9 あった**。`Square` の 4 DIP の角と箱 30 は、上の大きな見積もりによる。残りの 7 場面（8e6 点の 4 DIP の左右の辺の山を 5 つの印で、1 つの辺の 1・6 DIP）は、予測が 7.10〜11.81 ms で境目の下なのに、前のビューから密度のままだった。両方の軸がクランプすると $n_v$ は写しの点の数（8e6）で、密度から戻る条件の「点の数が上限の 0.8 倍（8e6）より少ない」を満たさないためである。両方の軸をクランプした層は、写しの点が上限の 0.8〜1 倍なら、一度密度になるとビューを変えても戻らない
+- 1.6e7 点の `estimate` の場面は、fix はどの表示も密度で描いた。予測は保った表示で 27.60〜54.37 ms、最も深い表示で 77.66 ms で、同じ表示の main の生の点の GPU p50 は 24.65〜51.17 ms と 78.49〜79.66 ms だった
+- 数える費用: 両方が生の点で描いた 58 場面で、1 フレームの CPU 時間の p50 の差（fix − main）は中央 +0.030 ms（−0.228〜+0.177 ms）で、回の揺れと分けられなかった
+
+| 組 | 場面 | 差の RMS（GPU p50 − 予測） | 差の範囲 |
+| --- | --- | --- | --- |
+| 1 つの軸（x） | 6 | 1.47 ms | −2.24〜+1.52 ms |
+| 1 つの軸（y） | 5 | 3.68 ms | −7.28〜+0.79 ms |
+| 1 つの角と辺 | 13 | 2.15 ms | −1.68〜+6.64 ms |
+| 少ない点 | 11 | 2.11 ms | −3.35〜+0.92 ms |
+| 円以外の印 | 30 | 7.41 ms | −26.12〜+3.72 ms |
+
+場面を数えた表は数に入れた場面だけで、P0 のフレームが fix にも main にもなかった場面は差に入らない。§9 の合否では、差が確かめの組の RMS を大きく超える場面（円以外の印、1 つの角の山の +6.64 ms）が出たので、式と係数は変えずにオーナーに問う。
+
 ## 再現
 
 ```powershell
@@ -165,8 +197,10 @@ dotnet publish benchmarks/HyperPlot.E2E -c Release -r win-x64 -o .dev/e2e
 ./tools/queue-run.ps1 -Prefix f712 -Label clamp8e6 -Timeout 01:00:00 -Command { pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b3-clamp.ps1 -Out .dev/out/clamp8e6.txt -Head .dev/e2e/HyperPlot.E2E.exe -Data .dev/data -Count 8e6 -Rounds 1 }
 # spike（コミット 1654df2）
 ./tools/queue-run.ps1 -Prefix f712 -Label pile -Timeout 01:30:00 -Command { pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b3-pile.ps1 -Out .dev/out/pile.txt -Head .dev/e2e/HyperPlot.E2E.exe -Data .dev/data }
+# 実装の計測（fix はこの枝、main は 7aa73b5 の src にこの枝の benchmarks を当てた作業木から発行する）
+./tools/queue-run.ps1 -Prefix f712 -Label check -Timeout 02:15:00 -Command { pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b3-check.ps1 -Out .dev/out/check.txt -Fix .dev/e2e-fix/HyperPlot.E2E.exe -Main .dev/e2e-main/HyperPlot.E2E.exe -Data .dev/data }
 # 描く面の大きさ
 .dev/e2e/HyperPlot.E2E.exe pile .dev/data 1e6 .dev/out/rect.csv forward rect
 ```
 
-生の出力は、作業木の `.dev/out/` にある（リポジトリには入れない）。直す前の差は `clamp.txt`・`clamp8e6.txt` とその `.clamp-r<巡>.csv`・`.free-r<巡>.csv`・`.clocks.csv`、spike は `pile.txt` と `pile.txt.<点の数>-r<巡>.csv`（と `.piles.csv`）・`pile.txt.clocks.csv`、当てはめは `fit.py`・`fit.txt`、形の比べは `cand.py`・`cand_detail.py`・`cand-1845x1035.txt`（描く面の幅と高さで数えた形の比べ）、この記録の場面ごとの表は `record_table.py` である。
+生の出力は、作業木の `.dev/out/` にある（リポジトリには入れない）。直す前の差は `clamp.txt`・`clamp8e6.txt` とその `.clamp-r<巡>.csv`・`.free-r<巡>.csv`・`.clocks.csv`、spike は `pile.txt` と `pile.txt.<点の数>-r<巡>.csv`（と `.piles.csv`）・`pile.txt.clocks.csv`、当てはめは `fit.py`・`fit.txt`、形の比べは `cand.py`・`cand_detail.py`・`cand-1845x1035.txt`（描く面の幅と高さで数えた形の比べ）、この記録の場面ごとの表は `record_table.py`、実装の計測は `check.txt` とその `.fix.<場面>-r<巡>.csv`・`.main.<場面>-r<巡>.csv`・`.clocks.csv`、集計は `check.py`・`check-summary.txt` と `check_estimate.py`・`check-estimate.txt` である。
