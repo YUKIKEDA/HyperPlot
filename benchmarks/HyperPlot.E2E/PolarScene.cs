@@ -20,8 +20,8 @@ internal static class PolarScene
     /// <param name="args">
     /// "drift", the count, the turns the angles span, R (540 or 4000), and "warp" or "hardware"; or "frames", the count, the
     /// diameter in DIPs, "uniform" or "cluster", "auto" or "points", the frames measured (600 by default), the turns the
-    /// angles span (1 by default), and "whole" or "zoom" (the whole view by default); or "count", the count, and "uniform" or
-    /// "cluster".
+    /// angles span (1 by default), "whole" or "zoom" (the whole view by default), and "trace" for a line a frame; or "count",
+    /// the count, and "uniform" or "cluster".
     /// </param>
     public static int Run(ReadOnlySpan<string> args)
     {
@@ -44,7 +44,8 @@ internal static class PolarScene
                 args[4] == "points" ? PointDraw.Points : PointDraw.Auto,
                 args.Length > 5 ? int.Parse(args[5], CultureInfo.InvariantCulture) : 600,
                 args.Length > 6 ? double.Parse(args[6], CultureInfo.InvariantCulture) : 1,
-                args.Length > 7 && args[7] == "zoom"
+                args.Length > 7 && args[7] == "zoom",
+                args.Length > 8 && args[8] == "trace"
             );
         }
 
@@ -54,7 +55,7 @@ internal static class PolarScene
         }
 
         Console.Error.WriteLine(
-            "polar drift <count> <turns> <540|4000> <warp|hardware>, polar frames <count> <diameter> <uniform|cluster> <auto|points> [frames] [turns] [whole|zoom], or polar count <count> <uniform|cluster>"
+            "polar drift <count> <turns> <540|4000> <warp|hardware>, polar frames <count> <diameter> <uniform|cluster> <auto|points> [frames] [turns] [whole|zoom] [trace], or polar count <count> <uniform|cluster>"
         );
         return 2;
     }
@@ -163,9 +164,10 @@ internal static class PolarScene
 
     /// <summary>
     /// Draws a polar layer's whole view, or a zoom into the clump's middle and back, at 1,920 × 1,080 a frame a period, and
-    /// prints the CPU and GPU times, the step drawn, the predicted times, and the allocations.
+    /// prints the CPU and GPU times, the step drawn, the predicted times, and the allocations. With a trace, also a line a
+    /// frame: the steps, the load the time step read (n and ρ), the clock's ratio, and the predicted times of steps 0 to 3.
     /// </summary>
-    private static int Frames(int count, float diameter, bool cluster, PointDraw draw, int frames, double turns, bool zoom)
+    private static int Frames(int count, float diameter, bool cluster, PointDraw draw, int frames, double turns, bool zoom, bool trace)
     {
         var (angles, radii) = Points(count, turns, cluster);
         using var x = Column.Wrap(angles);
@@ -197,6 +199,7 @@ internal static class PolarScene
 
         var (cpu, allocated, steps, predicted, gpuOf) = (new double[total], new long[total], new int[total], new double[total], new double[total]);
         var sent = new long[total];
+        var (timeSteps, loads, rhos, ratios) = (new int[total], new long[total], new double[total], new double[total]);
         var timedAt = new Dictionary<long, double>();
         var numbers = new long[total];
         var period = TimeSpan.FromMilliseconds(1000.0 / 60);
@@ -215,6 +218,7 @@ internal static class PolarScene
             numbers[f] = device.FramesBegun > number ? number : -1;
             var layer = ((IndexedPointPlan)engine.Plan!.Panels[0].Layers[0]).Switch;
             (steps[f], predicted[f], sent[f]) = (layer.DrawnStep, layer.LastTime, device.Images.BytesThisTick);
+            (timeSteps[f], loads[f], rhos[f], ratios[f]) = (layer.TimeStep, layer.LastCount, layer.LastLargestBin, device.Tick.ClockRatio);
             if (device.LastFrameTime is { } time)
             {
                 timedAt[time.Frame] = time.Duration.TotalMilliseconds;
@@ -281,6 +285,29 @@ internal static class PolarScene
         }
 
         var changes = kept.Skip(1).Count(f => steps[f] != steps[f - 1]);
+        if (trace)
+        {
+            // The predicted times of steps 0 to 3 from the frame's load, at the user's scale of 1 times the ratio and the
+            // diameter in physical pixels of a scale of 1: they reproduce the time step's own (LastTime at its step).
+            var perHalving = device.Images.StepsPerHalving;
+            foreach (var f in kept)
+            {
+                var times = string.Join(
+                    ' ',
+                    Enumerable
+                        .Range(0, 4)
+                        .Select(s =>
+                            DensitySwitch.StepTime(s, loads[f], diameter, rhos[f], ratios[f], perHalving).ToString("F3", CultureInfo.InvariantCulture)
+                        )
+                );
+                Console.WriteLine(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"trace f={f - Warmup} at={(f - Warmup) % 300} step={steps[f]} time_step={timeSteps[f]} n={loads[f]} rho={rhos[f]:G6} ratio={ratios[f]:F4} last={predicted[f]:F3} T0..3={times}"
+                    )
+                );
+            }
+        }
 
         // The steps in order as runs, "step×frames" with the predicted time of the run's first frame, for a zoom's way there
         // and back.
