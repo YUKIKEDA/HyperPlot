@@ -169,7 +169,7 @@ internal sealed class CategoryCellsWork<T> : PoolWork
     {
         (_pool, _x, _y, _result, _rows) = (pool, x, y, result, rows);
         (_firstChunk, _endChunk) = StatWork.ChunksOf(y, rows);
-        var count = groups ?? CategoryGroups.Count(x.CategoryCount, CategoryCells.Cell.Bytes, _endChunk - _firstChunk);
+        var count = groups ?? CategoryGroups.Count(x.CategoryCount, CategoryCells.Cell.Bytes, _endChunk - _firstChunk, pool.ThreadCount);
         _parts = new AlignedCells<CategoryCells.Cell>?[Math.Max(count, 1)];
         _remaining = _parts.Length;
     }

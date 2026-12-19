@@ -12,28 +12,33 @@ public sealed class CategoryGroupsTests
     private const int Rows = (3 << 20) + 5;
     private const int Categories = 7;
 
-    /// <summary>The number of groups follows the design's rule: the parts' 256 MB, from 1 to 8, no more than the chunks.</summary>
+    /// <summary>
+    /// The number of groups follows the design's rule: the parts' 256 MB, from 1 to the pool's workers, no more than the
+    /// chunks (Issue #798 Decision 4).
+    /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - None.
     ///
     /// Steps:
-    /// - Count the groups of passes of cells of 32 B and 64 B over several categories and chunks.
+    /// - Count the groups of passes of cells of 32 B and 64 B over several categories, chunks, and workers.
     ///
     /// Expected:
-    /// - 8 for few categories; 4 for 1e6 cells of 64 B (268,435,456 ÷ 64,000,000); 2 for 2^22 cells of 32 B and 1 for one
-    ///   more; 1 for 2^24 cells of 64 B; 3 when there are 3 chunks; 1 when there is none.
+    /// - The workers (15, 8, 1) for few categories; 4 for 1e6 cells of 64 B (268,435,456 ÷ 64,000,000); 2 for 2^22 cells of
+    ///   32 B and 1 for one more; 1 for 2^24 cells of 64 B; 3 when there are 3 chunks; 1 when there is none.
     /// </remarks>
     [Fact]
-    public void Count_FollowsThePartsBytesAndTheChunks()
+    public void Count_FollowsThePartsBytesTheChunksAndTheWorkers()
     {
-        Assert.Equal(8, CategoryGroups.Count(10, 32, 954));
-        Assert.Equal(4, CategoryGroups.Count(1_000_000, 64, 954));
-        Assert.Equal(2, CategoryGroups.Count(1 << 22, 32, 954));
-        Assert.Equal(1, CategoryGroups.Count((1 << 22) + 1, 32, 954));
-        Assert.Equal(1, CategoryGroups.Count(1 << 24, 64, 954));
-        Assert.Equal(3, CategoryGroups.Count(10, 32, 3));
-        Assert.Equal(1, CategoryGroups.Count(10, 32, 0));
+        Assert.Equal(15, CategoryGroups.Count(10, 32, 954, 15));
+        Assert.Equal(8, CategoryGroups.Count(10, 32, 954, 8));
+        Assert.Equal(1, CategoryGroups.Count(10, 32, 954, 1));
+        Assert.Equal(4, CategoryGroups.Count(1_000_000, 64, 954, 15));
+        Assert.Equal(2, CategoryGroups.Count(1 << 22, 32, 954, 15));
+        Assert.Equal(1, CategoryGroups.Count((1 << 22) + 1, 32, 954, 15));
+        Assert.Equal(1, CategoryGroups.Count(1 << 24, 64, 954, 15));
+        Assert.Equal(3, CategoryGroups.Count(10, 32, 3, 15));
+        Assert.Equal(1, CategoryGroups.Count(10, 32, 0, 15));
     }
 
     /// <summary>A cell of a part has the bytes the count reads, and a part's cells start on a cache line.</summary>
