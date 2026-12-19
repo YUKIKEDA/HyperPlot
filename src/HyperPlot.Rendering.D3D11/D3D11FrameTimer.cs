@@ -239,6 +239,10 @@ internal sealed unsafe class D3D11FrameTimer
                 // The ticks of the GPU clock over its frequency in Hz (design §5.3).
                 var seconds = (end - start) / (double)info.Frequency;
                 Last = new GpuFrameTime(set.Frame, TimeSpan.FromSeconds(seconds));
+
+                // Each time read goes to the tick, not the last alone, so that the older times of one read are not lost
+                // (design §5.5.2 "環", Issue #759 decision 12).
+                _backend.Tick.Timed(Last.Value);
                 TestTimed?.Invoke(Last.Value);
             }
         }
