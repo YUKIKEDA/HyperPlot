@@ -197,7 +197,7 @@ internal sealed unsafe class D3D11ElementLinePipeline
         // The shader is chosen once a call: the samples' loops are of their own (.cursor/rules/perf.mdc).
         var shader =
             !sampled ? _solidShader
-            : dash.Count > 2 ? _dashMaskShader
+            : dash.Count > 0 ? _dashMaskShader
             : _maskShader;
         context->PSSetShader(shader, null, 0);
         context->DrawInstanced(4, (uint)(call.Count * call.Parts), 0, 0);

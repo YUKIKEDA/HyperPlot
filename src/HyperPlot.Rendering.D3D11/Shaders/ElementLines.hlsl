@@ -4,7 +4,9 @@
 // quad draws the pixel, once, with the coverage of the element's whole union. So each element reaches each pixel once, and
 // the output merger blends the elements in the order of their primitives: the image of drawing each element alone, in
 // record order, over the target.
-//   ElementPS: round caps, solid: the R2 formula at the nearest distance.
+//   ElementPS: round caps, solid or one dash and gap: the R2 formula at the nearest distance. With a dash, each part's
+//   distance is the one to its nearest dash, so the owner is the part nearest by the dashed distance (Issue #810's
+//   decision 2), and the coverage is the union of the parts' dashes.
 //   ElementMaskPS, ElementDashMaskPS: caps that are not round, or more than one dash and gap: R4's 32 samples, each held
 //   against every part of the element with its caps and its dashes.
 // Positions are physical pixels of the target, origin at the top left; SV_Position.xy is the pixel center.
@@ -44,6 +46,11 @@ struct PartVertex
 float4 ToClip(float2 pixel)
 {
     return float4(pixel.x * InverseSize.x * 2 - 1, 1 - pixel.y * InverseSize.y * 2, 0, 1);
+}
+
+float IntervalEnd(uint i)
+{
+    return Ends[(i >> 2) & 1][i & 3];
 }
 
 // Part k of an element, from s to t: the line from A to B, then the caps across A and across B along CapAxis.
@@ -91,7 +98,36 @@ float SegmentDistance(float2 p, float2 s, float2 t)
     return distance(p, s + tangent * along);
 }
 
-// The element's part whose segment lies nearest p, the earlier of equal ones, and its distance.
+// Distance from p to the piece [from, to] of a part, measured along it from s; to < from means no piece.
+float PieceDistance(float2 p, float2 s, float2 tangent, float from, float to)
+{
+    if (to < from)
+    {
+        return 1e9;
+    }
+
+    float along = clamp(dot(p - s, tangent), from, to);
+    return distance(p, s + tangent * along);
+}
+
+// Distance from p to the nearest dash of one dash and gap laid along the part from 0, as Line.hlsl's: the dash of the
+// period of the part's point nearest p, and the next one.
+float DashedDistance(float2 p, float2 s, float2 t)
+{
+    float length;
+    float2 tangent = TangentOf(s, t, length);
+    float on = IntervalEnd(0);
+    float period = IntervalEnd(1);
+    float u = clamp(dot(p - s, tangent), 0, length) + DashOffset;
+    float first = floor(u / period) * period - DashOffset;
+    float second = first + period;
+    return min(
+        PieceDistance(p, s, tangent, max(first, 0), min(first + on, length)),
+        PieceDistance(p, s, tangent, max(second, 0), min(second + on, length)));
+}
+
+// The element's part whose segment, or with one dash and gap whose nearest dash, lies nearest p, the earlier of equal
+// ones, and its distance.
 uint Owner(Element e, float2 p, out float nearest)
 {
     nearest = 1e9;
@@ -101,7 +137,7 @@ uint Owner(Element e, float2 p, out float nearest)
     {
         float2 s, t;
         PartOf(e, k, s, t);
-        float d = k < Parts ? SegmentDistance(p, s, t) : 1e9;
+        float d = k >= Parts ? 1e9 : IntervalCount == 2 ? DashedDistance(p, s, t) : SegmentDistance(p, s, t);
         owner = d < nearest ? k : owner;
         nearest = min(d, nearest);
     }
@@ -136,11 +172,6 @@ float4 ElementPS(PartVertex input) : SV_Target
 float2 SampleAt(uint i)
 {
     return float2((i + 0.5) / 32.0, (((13 * i) & 31) + 0.5) / 32.0);
-}
-
-float IntervalEnd(uint i)
-{
-    return Ends[(i >> 2) & 1][i & 3];
 }
 
 // Whether a point at a along a part and c across it lies in the dash [from, to] with its caps at both ends (SVG 2 §13.5.7):
