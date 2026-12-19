@@ -18,6 +18,23 @@ public sealed class ClockRatioFrameTests
     private const double Terms = 8;
 
     /// <summary>
+    /// The tick's ring holds as many pairs as the timer has query sets (design §5.5.2 "環"): every frame the timer can
+    /// still read a time of keeps its pair, so that changing one size alone fails here.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - None.
+    ///
+    /// Steps:
+    /// - Read the ring's size and the timer's count of query sets.
+    ///
+    /// Expected:
+    /// - They are equal (128 each now).
+    /// </remarks>
+    [Fact]
+    public void Ring_HoldsAsManyPairsAsTheTimerHasQuerySets() => Assert.Equal(D3D11FrameTimer.Sets, FrameTick.Pairs);
+
+    /// <summary>
     /// The time the timer reads of an outermost frame its plans posted in is fed to the tick: the time over the estimate,
     /// 1.56 ms and the plan's terms; the bare frames after it post nothing and are not held.
     /// </summary>
