@@ -23,11 +23,11 @@
 
 ## 直す前の差（2026-12-19 19:04〜19:25）
 
-場面はコミット `920491f` の `estimate <data> <count> one <file> clamp|free`（`EstimateScene`、`run-r3b3-clamp.ps1`）である。一様な 1.6e7 点と 8e6 点、6 DIP（6 物理画素）の `Auto` の層 1 つを、両方の軸をクランプした回（clamp）としない回（free）を交互に描く。1.6e7 点は 2 巡（clamp・free・free・clamp）、8e6 点は 1 巡（clamp・free）である。ほかのプロセスのコアは、回の順に 11.34・7.73・6.65・6.45（1.6e7 点）と 5.14・6.37（8e6 点）だった。値の取り方と表は、設計 §5.5.2 の「クランプする軸」の「計測」にある。
+場面はタグ `r3b3-clamp-estimate-measurement`（コミット `920491f`）の `estimate <data> <count> one <file> clamp|free`（`EstimateScene`、`run-r3b3-clamp.ps1`）である。一様な 1.6e7 点と 8e6 点、6 DIP（6 物理画素）の `Auto` の層 1 つを、両方の軸をクランプした回（clamp）としない回（free）を交互に描く。1.6e7 点は 2 巡（clamp・free・free・clamp）、8e6 点は 1 巡（clamp・free）である。ほかのプロセスのコアは、回の順に 11.34・7.73・6.65・6.45（1.6e7 点）と 5.14・6.37（8e6 点）だった。値の取り方と表は、設計 §5.5.2 の「クランプする軸」の「計測」にある。
 
 ## spike（2026-12-19 19:42〜20:18）
 
-場面はコミット `1654df2` の `pile <data> <count> <file> <forward|reverse>`（`PileScene`、`run-r3b3-pile.ps1`）である。両方の軸をクランプした一様な点の `Auto` の層 1 つを、直径 1・2・4・6・8・12 DIP と次の 5 つのビューで描く。ビューはデータの範囲に対する幅で、どれも中央に置く。
+場面はタグ `r3b3-clamp-pile-spike`（コミット `1654df2`）の `pile <data> <count> <file> <forward|reverse>`（`PileScene`、`run-r3b3-pile.ps1`）である。両方の軸をクランプした一様な点の `Auto` の層 1 つを、直径 1・2・4・6・8・12 DIP と次の 5 つのビューで描く。ビューはデータの範囲に対する幅で、どれも中央に置く。
 
 | ビュー | x の幅 | y の幅 | 山 |
 | --- | --- | --- | --- |
@@ -159,7 +159,7 @@
 
 ## 実装の計測（2026-12-19 22:26〜23:27）
 
-実装のコミット `1b806a1` のビルド（fix）と、直す前の `main` の `7aa73b5` の製品のコードに同じ場面を当てたビルド（main）を、コミット `a70a7b4` の `run-r3b3-check.ps1` で交互に 2 巡測った。1 巡目は場面の順に fix・main、2 巡目は場面を逆の順に main・fix である。ほかのプロセスのコアは、60 回で 2.88〜14.90 だった。条件と値の取り方は spike と同じで、場面は §9 の「実装の計測」が挙げた、spike で測っていないものである。
+タグ `r3b3-clamp-check-measurement`（コミット `a70a7b4`。製品のコードは実装のコミット `1b806a1` と同じで、その後のコミットは場面と台本だけ）のビルド（fix）と、直す前の `main` の `7aa73b5` の製品のコードに同じ場面を当てたビルド（main）を、そのタグの `run-r3b3-check.ps1` で交互に 2 巡測った。1 巡目は場面の順に fix・main、2 巡目は場面を逆の順に main・fix である。ほかのプロセスのコアは、60 回で 2.88〜14.90 だった。条件と値の取り方は spike と同じで、場面は §9 の「実装の計測」が挙げた、spike で測っていないものである。
 
 | 組 | 点 | クランプ | ビュー | 印 | 直径（DIP） |
 | --- | --- | --- | --- | --- | --- |
@@ -197,7 +197,7 @@
 
 ### 取り込んだ後の測り直し（2026-12-19 23:55〜2026-12-20 00:03）
 
-`main`（`652e22e`。行 R3b5 の PR #805 を含む）を取り込んだコミット `621857f` のビルド（fix）と、`652e22e` の製品のコードにこの枝の場面を当てたビルド（main）を、`run-r3b3-check.ps1 -Only` の「back-」の 6 つの場面で交互に 2 巡測った。どの場面も、密度になるビュー（角の山の箱）を描いた後に、予測が境目の下のビューを描く。ほかのプロセスのコアは、24 回で 3.40〜14.31 だった。
+`main`（`652e22e`。行 R3b5 の PR #805 を含む）を取り込んだ形のタグ `r3b3-clamp-back-measurement`（コミット `60ea039`。製品のコードと場面は取り込みのコミット `621857f` と同じで、その後のコミットは台本の `-Only` とテストだけ）のビルド（fix）と、`652e22e` の製品のコードにこの枝の場面を当てたビルド（main）を、`run-r3b3-check.ps1 -Only` の「back-」の 6 つの場面で交互に 2 巡測った。どの場面も、密度になるビュー（角の山の箱）を描いた後に、予測が境目の下のビューを描く。ほかのプロセスのコアは、24 回で 3.40〜14.31 だった。
 
 | 場面 | 前のビュー（fix の予測） | 測り直すビュー | fix の予測 | fix の描き方 | 生の点の GPU p50 / p95 |
 | --- | --- | --- | --- | --- | --- |
@@ -216,13 +216,13 @@
 ## 再現
 
 ```powershell
-# 直す前の差（main の 7aa73b5 にコミット 920491f の場面を当てたもの）
+# 直す前の差（タグ r3b3-clamp-estimate-measurement）
 dotnet publish benchmarks/HyperPlot.E2E -c Release -r win-x64 -o .dev/e2e
 ./tools/queue-run.ps1 -Prefix f712 -Label clamp -Timeout 01:00:00 -Command { pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b3-clamp.ps1 -Out .dev/out/clamp.txt -Head .dev/e2e/HyperPlot.E2E.exe -Data .dev/data }
 ./tools/queue-run.ps1 -Prefix f712 -Label clamp8e6 -Timeout 01:00:00 -Command { pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b3-clamp.ps1 -Out .dev/out/clamp8e6.txt -Head .dev/e2e/HyperPlot.E2E.exe -Data .dev/data -Count 8e6 -Rounds 1 }
-# spike（コミット 1654df2）
+# spike（タグ r3b3-clamp-pile-spike）
 ./tools/queue-run.ps1 -Prefix f712 -Label pile -Timeout 01:30:00 -Command { pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b3-pile.ps1 -Out .dev/out/pile.txt -Head .dev/e2e/HyperPlot.E2E.exe -Data .dev/data }
-# 実装の計測（fix はこの枝、main は 7aa73b5 の src にこの枝の benchmarks を当てた作業木から発行する）
+# 実装の計測（fix はタグ r3b3-clamp-check-measurement、main は 7aa73b5 の src にそのタグの benchmarks を当てた作業木から発行する）
 ./tools/queue-run.ps1 -Prefix f712 -Label check -Timeout 02:15:00 -Command { pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3b3-check.ps1 -Out .dev/out/check.txt -Fix .dev/e2e-fix/HyperPlot.E2E.exe -Main .dev/e2e-main/HyperPlot.E2E.exe -Data .dev/data }
 # 描く面の大きさ
 .dev/e2e/HyperPlot.E2E.exe pile .dev/data 1e6 .dev/out/rect.csv forward rect

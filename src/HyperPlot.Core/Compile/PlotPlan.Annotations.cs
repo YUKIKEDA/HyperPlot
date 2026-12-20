@@ -425,8 +425,7 @@ internal sealed partial class PlotPlan
 
         static double Along(in GeomFrame.Axis axis, in AnnotationValue value, double shift)
         {
-            var span = axis.Domain.Upper - axis.Domain.Lower;
-            var fraction = (ScaleSpace.Difference(value.Origin, axis.Domain.Origin) + value.Offset + shift - axis.Domain.Lower) / span;
+            var fraction = axis.Domain.Share(ScaleSpace.Difference(value.Origin, axis.Domain.Origin) + value.Offset + shift);
             return axis.Descending ? axis.Offset + axis.Size - (fraction * axis.Size) : axis.Offset + (fraction * axis.Size);
         }
     }

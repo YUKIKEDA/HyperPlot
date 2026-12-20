@@ -218,10 +218,13 @@ public sealed class PlotRenderTests
             var origin = new ScaleOrigin((long)Math.Floor(x.Min), (long)Math.Floor(y.Min));
             var (xLower, xUpper) = (x.Min - origin.X, x.Max - origin.X);
             var (yLower, yUpper) = (y.Min - origin.Y, y.Max - origin.Y);
+
+            // The boundaries as design §4.8 "描く" makes them: the lower difference plus (width / W) · k, the last the upper.
             var boundaries = new double[Width + 1];
+            var step = (xUpper - xLower) / Width;
             for (var k = 0; k <= Width; k++)
             {
-                boundaries[k] = xLower + ((xUpper - xLower) * k / Width);
+                boundaries[k] = k == Width ? xUpper : xLower + (step * k);
             }
 
             pool.Extract(batch, origin, boundaries);

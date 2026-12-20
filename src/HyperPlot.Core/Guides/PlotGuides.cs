@@ -945,7 +945,7 @@ internal sealed class PlotGuides
             var all = SizeAxis.TickLabels;
             for (var r = 0; r < _sizeRows; r++)
             {
-                var s = low + ((high - low) * pixels[_sizeTicks[r]] / SizeAxis.Length);
+                var s = low + ((high - low) / SizeAxis.Length * pixels[_sizeTicks[r]]);
                 _sizeDiameters[r] = size.Diameter(SizeAxis.Inverse(s)) * _scale;
                 labels = MathF.Max(labels, _text.Measure(all[_sizeTicks[r]], tickStyle).Width);
             }
@@ -967,7 +967,7 @@ internal sealed class PlotGuides
         var (first, inside) = (-1, 0);
         for (var i = 0; i < pixels.Length; i++)
         {
-            var s = low + ((high - low) * pixels[i] / SizeAxis.Length);
+            var s = low + ((high - low) / SizeAxis.Length * pixels[i]);
             if (s >= low - (1e-9 * (high - low)) && s <= high + (1e-9 * (high - low)))
             {
                 first = first < 0 ? i : first;
@@ -2181,7 +2181,7 @@ internal sealed class PlotGuides
         {
             var diameter = _sizeDiameters[r];
             var row = MathF.Max(lineHeight, diameter);
-            var s = high > low ? low + ((high - low) * pixels[_sizeTicks[r]] / SizeAxis.Length) : low;
+            var s = high > low ? low + ((high - low) / SizeAxis.Length * pixels[_sizeTicks[r]]) : low;
             var color = colored ? _color!.Of(SizeAxis.Inverse(s)) : theme.Foreground;
             _segment[0] = new Vector2(x + (column / 2), y + (row / 2));
             list.DrawMarkers(_segment.AsSpan(0, 1), new MarkerStyle(color, diameter));
@@ -2301,8 +2301,9 @@ internal sealed class PlotGuides
         var (low, high) = (color.Domain.Origin + color.Domain.Lower, color.Domain.Origin + color.Domain.Upper);
         for (var r = 0; r < length; r++)
         {
-            // Row r from the bottom, at its center's value of the scale's space.
-            var s = low + ((high - low) * (r + 0.5) / length);
+            // Row r from the bottom, at its center's value of the scale's space: the width over the rows first, so that a width
+            // near double.MaxValue does not overflow (design §4.8 "範囲の幅").
+            var s = low + ((high - low) / length * (r + 0.5));
             list.DrawRect(x, y + length - r - 1, thickness, 1, color.Map!.Map(color.Position(s)));
         }
 

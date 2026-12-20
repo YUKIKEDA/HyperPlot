@@ -55,16 +55,21 @@ public abstract record ContinuousScaleSpec : ScaleSpec
     /// <summary>Throws unless a domain set with <c>with</c> meets the conditions of the kind's <c>WithDomain</c> (design §4.8).</summary>
     internal abstract void CheckGivenDomain();
 
-    /// <summary>Throws unless a domain is finite with its min below its max.</summary>
+    /// <summary>Throws unless a domain is finite with its min below its max and a finite width (design §4.8 "範囲の幅").</summary>
     private protected static void CheckRange(double min, double max)
     {
         if (!double.IsFinite(min) || !double.IsFinite(max) || !(min < max))
         {
             throw new ArgumentException($"A domain is finite with its min below its max; [{min}, {max}] is not.");
         }
+
+        if (!ScaleRange.IsFiniteWidth(min, max))
+        {
+            throw new ArgumentException($"A domain has a width max - min that is a finite double; [{min}, {max}] does not.");
+        }
     }
 
-    /// <summary>Throws unless both ends of a domain map to finite values of the scale space (design §4.2).</summary>
+    /// <summary>Throws unless both ends of a domain map to finite values of the scale space, a finite width apart (design §4.2, §4.8).</summary>
     private protected static void CheckMapped(IScale transform, double min, double max)
     {
         CheckRange(min, max);
@@ -74,6 +79,13 @@ public abstract record ContinuousScaleSpec : ScaleSpec
         if (!double.IsFinite(mapped[0]) || !double.IsFinite(mapped[1]))
         {
             throw new ArgumentException($"The domain [{min}, {max}] maps to [{mapped[0]}, {mapped[1]}], whose ends are not both finite.");
+        }
+
+        if (!ScaleRange.IsFiniteWidth(mapped[0], mapped[1]))
+        {
+            throw new ArgumentException(
+                $"The domain [{min}, {max}] maps to [{mapped[0]}, {mapped[1]}], whose width is not a finite double (design §4.8)."
+            );
         }
     }
 }
