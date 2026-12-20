@@ -114,7 +114,7 @@ public sealed class Selection2D : Selection
         }
 
         // The even-odd rule over the polygon's shares (Issue #364 Decision 11).
-        var (u, v) = ((x - X.Lower) / (X.Upper - X.Lower), (y - Y.Lower) / (Y.Upper - Y.Lower));
+        var (u, v) = (ScaleRange.ShareOf(x, X.Lower, X.Upper - X.Lower), ScaleRange.ShareOf(y, Y.Lower, Y.Upper - Y.Lower));
         var inside = false;
         var vertices = Polygon.Span;
         for (int i = 0, j = vertices.Length - 1; i < vertices.Length; j = i++)

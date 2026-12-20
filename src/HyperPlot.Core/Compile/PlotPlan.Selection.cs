@@ -140,8 +140,8 @@ internal sealed partial class PlotPlan
         // The pixel along an axis of a difference of the scale space from an origin.
         static float Pixel(in GeomFrame.Axis axis, long origin, double difference)
         {
-            var d = (double)(origin - axis.Domain.Origin) + difference;
-            var t = (d - axis.Domain.Lower) / (axis.Domain.Upper - axis.Domain.Lower);
+            var d = ScaleSpace.Difference(origin, axis.Domain.Origin) + difference;
+            var t = axis.Domain.Share(d);
             return (float)(axis.Offset + ((axis.Descending ? 1 - t : t) * axis.Size));
         }
     }

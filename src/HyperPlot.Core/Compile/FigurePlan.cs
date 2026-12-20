@@ -129,6 +129,13 @@ internal sealed class FigurePlan : IDisposable
         var count = Check(figure);
         Layout(figure, count);
 
+        // Every plot, a new one too, takes the clock's ratio with the user's scale (design §5.5.2 "クロックを追う比").
+        var ratio = _images.Tick.UserRatio;
+        foreach (var plan in _plans)
+        {
+            plan.TakeRatio(ratio);
+        }
+
         // Every plot is compiled before any waits, so that the figure's checks and each plot's come before the workers' passes,
         // a figure too small for its cells included.
         var panels = 0;

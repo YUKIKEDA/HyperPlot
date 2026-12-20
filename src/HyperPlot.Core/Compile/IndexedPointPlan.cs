@@ -1383,7 +1383,7 @@ internal sealed class IndexedPointPlan : LayerPlan
             (_transform, _ofX, _clamps, _origin, _scale) = (transform, ofX, axis.Clamp, snapshotOrigin, axis.Transform);
 
             // The copy's values are differences from the snapshot's origin; the transform takes differences from the domain's.
-            _shift = (double)(snapshotOrigin - axis.Domain.Origin);
+            _shift = ScaleSpace.Difference(snapshotOrigin, axis.Domain.Origin);
             var (lower, upper) = (Math.Min(axis.Domain.Lower, axis.Domain.Upper), Math.Max(axis.Domain.Lower, axis.Domain.Upper));
             (_low, _high) = (lower - _shift, upper - _shift);
             var (atLower, atUpper) = (Map(lower), Map(upper));

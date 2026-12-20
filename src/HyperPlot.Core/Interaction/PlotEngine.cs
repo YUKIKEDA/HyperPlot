@@ -538,7 +538,7 @@ public sealed partial class PlotEngine : IDisposable
     /// <exception cref="ArgumentOutOfRangeException">The selection's panel is not drawn.</exception>
     /// <exception cref="ArgumentException">
     /// The selection is not a <see cref="Selection2D"/>, its panel is polar, or its content does not fit its kind: a range
-    /// not finite or reversed, a lasso of fewer than 3 or more than 1,024 vertices or of shares not finite, points none.
+    /// not finite, reversed, or not a finite double wide, a lasso of fewer than 3 or more than 1,024 vertices or of shares not finite, points none.
     /// </exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame, or the call comes from another thread.</exception>
     public void Select(Selection selection)
@@ -555,7 +555,8 @@ public sealed partial class PlotEngine : IDisposable
             throw new ArgumentException("A polar panel takes no selection: its pixels do not run along its axes (design §6.4).", nameof(selection));
         }
 
-        static bool Range(in ViewRange r) => double.IsFinite(r.Lower) && double.IsFinite(r.Upper) && r.Lower <= r.Upper;
+        static bool Range(in ViewRange r) =>
+            double.IsFinite(r.Lower) && double.IsFinite(r.Upper) && r.Lower <= r.Upper && ScaleRange.IsFiniteWidth(r.Lower, r.Upper);
         var good = flat.Kind switch
         {
             SelectionKind.Rectangle => Range(flat.X) && Range(flat.Y),
@@ -950,8 +951,9 @@ public sealed partial class PlotEngine : IDisposable
             }
         }
 
-        var vx = shown.X.Lower + (fx * (shown.X.Upper - shown.X.Lower));
-        var vy = shown.Y.Lower + (fy * (shown.Y.Upper - shown.Y.Lower));
+        // A pixel outside the panel has a share past 1: Moved keeps its value finite whenever it is a double (design §4.8).
+        var vx = shown.X.Moved(shown.X.Lower, fx);
+        var vy = shown.Y.Moved(shown.Y.Lower, fy);
         return (new ViewRange(shown.X.Origin, vx, vx), new ViewRange(shown.Y.Origin, vy, vy));
     }
 
@@ -1210,13 +1212,7 @@ public sealed partial class PlotEngine : IDisposable
     }
 
     private static ScaleRange Shift(in ScaleRange range, double share) =>
-        PlotPlan.IsNone(range)
-            ? range
-            : new ScaleRange(
-                range.Origin,
-                range.Lower + (share * (range.Upper - range.Lower)),
-                range.Upper + (share * (range.Upper - range.Lower))
-            ).Anchor();
+        PlotPlan.IsNone(range) ? range : new ScaleRange(range.Origin, range.Moved(range.Lower, share), range.Moved(range.Upper, share)).Anchor();
 
     private static ScaleRange Part(in ScaleRange range, double a, double b)
     {
@@ -1232,7 +1228,7 @@ public sealed partial class PlotEngine : IDisposable
 
     /// <summary>Returns a point's share of a range: 0 at its low end, 1 at its high end.</summary>
     private static double Fraction(in ScaleRange point, in ScaleRange range) =>
-        ((double)(point.Origin - range.Origin) + point.Lower - range.Lower) / (range.Upper - range.Lower);
+        range.Share(ScaleSpace.Difference(point.Origin, range.Origin) + point.Lower);
 
     /// <summary>
     /// Returns a secondary range moved as its primary moved, by the same shares of each (row I1b): the primary's new ends as
@@ -1250,8 +1246,7 @@ public sealed partial class PlotEngine : IDisposable
             Fraction(new ScaleRange(to.Origin, to.Upper, to.Upper), from)
         );
         (low, high) = sameDirection ? (low, high) : (1 - high, 1 - low);
-        var width = second.Upper - second.Lower;
-        return new ScaleRange(second.Origin, second.Lower + (low * width), second.Lower + (high * width)).Anchor();
+        return new ScaleRange(second.Origin, second.Moved(second.Lower, low), second.Moved(second.Lower, high)).Anchor();
     }
 
     private static ScaleRange Lerp(in ScaleRange from, in ScaleRange to, in ScaleRange full, double t)
@@ -1267,11 +1262,17 @@ public sealed partial class PlotEngine : IDisposable
             return to;
         }
 
-        // Both ends as differences from the destination's origin: the origins' difference is exact as a long.
-        var shift = (double)(a.Origin - b.Origin);
-        var lower = (a.Lower + shift) + ((b.Lower - (a.Lower + shift)) * t);
-        var upper = (a.Upper + shift) + ((b.Upper - (a.Upper + shift)) * t);
-        return new ScaleRange(b.Origin, lower, upper).Anchor();
+        // Both ends as differences from the destination's origin, the origins' difference taken exactly: two origins clamped
+        // to the ends of long are 2^64 apart (design §3.6).
+        var shift = ScaleSpace.Difference(a.Origin, b.Origin);
+        return new ScaleRange(b.Origin, Between(a.Lower + shift, b.Lower, t), Between(a.Upper + shift, b.Upper, t)).Anchor();
+
+        // Two ends more than double.MaxValue apart overflow their difference: then the weighted sum, each part finite.
+        static double Between(double from, double to, double t)
+        {
+            var value = from + ((to - from) * t);
+            return double.IsFinite(value) ? value : (from * (1 - t)) + (to * t);
+        }
     }
 
     /// <summary>
@@ -2862,7 +2863,7 @@ public sealed partial class PlotEngine : IDisposable
 
     /// <summary>
     /// The limits every view keeps, which no application removes (design §6.2): a range wide enough that the panel's
-    /// boundaries increase strictly (§4.8), with both ends finite.
+    /// boundaries increase strictly (§4.8), with both ends finite and a finite width (§4.8 "範囲の幅").
     /// </summary>
     private static class ZoomLimits
     {
@@ -2875,6 +2876,7 @@ public sealed partial class PlotEngine : IDisposable
             || (
                 double.IsFinite(range.Lower)
                 && double.IsFinite(range.Upper)
+                && range.HasFiniteWidth
                 && range.Upper - range.Lower > Least * Math.Max(pixels, 1) * Math.Max(1, Math.Abs(range.Upper))
             );
     }

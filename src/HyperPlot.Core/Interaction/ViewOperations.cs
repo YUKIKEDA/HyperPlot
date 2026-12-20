@@ -98,8 +98,8 @@ public sealed class ViewOperations
     /// <param name="animate">Whether it animates; false by default.</param>
     /// <exception cref="ArgumentNullException"><paramref name="view"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The view is not two-dimensional, an end is not finite, a low end is not below its high end, or the range of a polar
-    /// plot's angle is not its full turn (row I1b).
+    /// The view is not two-dimensional, an end is not finite, a low end is not below its high end, a range's width is not a
+    /// finite double (design §4.8), or the range of a polar plot's angle is not its full turn (row I1b).
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">The panel is not drawn.</exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame.</exception>
@@ -150,6 +150,11 @@ public sealed class ViewOperations
         if (!double.IsFinite(range.Lower) || !double.IsFinite(range.Upper) || !(range.Lower < range.Upper))
         {
             throw new ArgumentException($"The range {range} has an end that is not finite, or its low end is not below its high end.", name);
+        }
+
+        if (!ScaleRange.IsFiniteWidth(range.Lower, range.Upper))
+        {
+            throw new ArgumentException($"The range {range} has a width that is not a finite double (design §4.8).", name);
         }
     }
 }

@@ -73,10 +73,10 @@ internal sealed class ImagePlan : LayerPlan
             return;
         }
 
-        var cx = extent.Left + ((column + 0.5) * (extent.Right - extent.Left) / w);
+        var cx = extent.Left + ((extent.Right - extent.Left) / w * (column + 0.5));
         var cy = upper
-            ? extent.Top - ((row + 0.5) * (extent.Top - extent.Bottom) / h)
-            : extent.Bottom + ((row + 0.5) * (extent.Top - extent.Bottom) / h);
+            ? extent.Top - ((extent.Top - extent.Bottom) / h * (row + 0.5))
+            : extent.Bottom + ((extent.Top - extent.Bottom) / h * (row + 0.5));
         var distance = scan.Distance(HitScan.PixelOfValue(scan.X, cx), HitScan.PixelOfValue(scan.Y, cy));
         scan.Add(0, (((long)row * w) + (long)column) * raster.Channels, cx, cy, distance, derived: false, provisional: false);
     }
@@ -99,11 +99,11 @@ internal sealed class ImagePlan : LayerPlan
         for (var row = 0; row < h; row++)
         {
             var cy = upper
-                ? extent.Top - ((row + 0.5) * (extent.Top - extent.Bottom) / h)
-                : extent.Bottom + ((row + 0.5) * (extent.Top - extent.Bottom) / h);
+                ? extent.Top - ((extent.Top - extent.Bottom) / h * (row + 0.5))
+                : extent.Bottom + ((extent.Top - extent.Bottom) / h * (row + 0.5));
             for (var column = 0; column < w; column++)
             {
-                var cx = extent.Left + ((column + 0.5) * (extent.Right - extent.Left) / w);
+                var cx = extent.Left + ((extent.Right - extent.Left) / w * (column + 0.5));
                 if (query.HoldsData(cx, cy) || (query.Selection.Kind == Interaction.SelectionKind.XRange && query.SpanHolds(cx, cy, cy)))
                 {
                     var element = (((long)row * w) + column) * raster.Channels;
@@ -130,12 +130,13 @@ internal sealed class ImagePlan : LayerPlan
         var (w, h) = (raster.Width, raster.Height);
         (VisibleTiles, Provisional) = (0, false);
 
-        // The target point of base pixel corner (c, r) is P0 + c · Ec + r · Er: the axes are linear (design §5.5.3).
-        double ColumnX(double c) => extent.Left + (c * (extent.Right - extent.Left) / w);
+        // The target point of base pixel corner (c, r) is P0 + c · Ec + r · Er: the axes are linear (design §5.5.3). The extent
+        // over the texels first, so that an extent near double.MaxValue wide does not overflow (design §4.8 "範囲の幅").
+        double ColumnX(double c) => extent.Left + ((extent.Right - extent.Left) / w * c);
         double RowY(double r) =>
             image.Origin == RasterOrigin.Upper
-                ? extent.Top + (r * (extent.Bottom - extent.Top) / h)
-                : extent.Bottom + (r * (extent.Top - extent.Bottom) / h);
+                ? extent.Top + ((extent.Bottom - extent.Top) / h * r)
+                : extent.Bottom + ((extent.Top - extent.Bottom) / h * r);
         var transform = context.Transform;
         var (alongAt0, alongAt1) = (transform.MapX(ColumnX(0) - context.XOrigin), transform.MapX(ColumnX(1) - context.XOrigin));
         var (acrossAt0, acrossAt1) = (transform.MapY(RowY(0) - context.YOrigin), transform.MapY(RowY(1) - context.YOrigin));
