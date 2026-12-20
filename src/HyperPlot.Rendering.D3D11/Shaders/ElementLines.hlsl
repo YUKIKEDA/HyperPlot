@@ -770,32 +770,154 @@ float ChordDashedDistance(float2 p, float2 s, float2 t, float along)
         PieceDistance(p, s, tangent, max(second, 0), min(second + on, length)));
 }
 
-// The segment's chord nearest p (with one dash and gap, nearest by its dashes), the earlier of equal ones, and its distance.
-uint ChordOwner(Element e, uint n, float2 p, out float nearest)
+// asinh(z) / z, 1 at 0.
+float Asinhc(float z)
+{
+    float a = abs(z);
+    return a < 1e-3 ? 1 - z * z / 6 : log(a + sqrt(a * a + 1)) / a;
+}
+
+// The length along a segment's chords from its start to chord k's start, in closed form, as LineMask.hlsl's ChordAlong:
+// chord i of n is sqrt(p² + (s m_i)²) long, m_i its middle radius, s = 2 sin(δ / 2) for the angle step δ, and
+// p = d √(1 − s² / 4) for the radius step d; the sum is the integral over m with the Euler–Maclaurin term.
+float ChordAlong(Element e, uint n, uint k)
+{
+    float rho0 = e.A.y;
+    float d = (e.B.y - rho0) / n;
+    float sv = 2 * SinCos(abs(e.B.x - e.A.x) / (2 * n)).x;
+    float p = abs(d) * sqrt(max(1 - sv * sv / 4, 0));
+    float v0 = sv * rho0;
+    float v1 = sv * (rho0 + k * d);
+    float w0 = sqrt(v0 * v0 + p * p);
+    float w1 = sqrt(v1 * v1 + p * p);
+    float sum = w1 + w0;
+    float first = sum > 0 ? 0.5 * k * (sum / 2 + (v1 + v0) * (v1 + v0) / (2 * sum)) : 0;
+    float cross = v1 * w0 + v0 * w1;
+    float ratio = v1 + v0 > 1e-12 && cross > 0 ? (v1 + v0) / cross : 1 / max(p, 1e-30);
+    float z = cross > 0 ? (v1 - v0) * (v1 + v0) / cross : 0;
+    float second = 0.5 * p * p * k * ratio * Asinhc(z);
+    float slope0 = w0 > 0 ? v0 / w0 : 0;
+    float slope1 = w1 > 0 ? v1 / w1 : 0;
+    return first + second - d * sv * (slope1 - slope0) / 24;
+}
+
+// The chords of a segment that can lie within a reach of a pixel p, as ranges of k, so that a pixel looks at the chords
+// near it and not at all n (Issue #810 Decision 20). Chord k joins the points of angle θ_k = θA + k δ and θ_(k+1), δ the
+// angle step wrapped to [−π, π] (the points stay the same). For |δ| < π its points lie at angles between θ_k and θ_(k+1),
+// and at radii from c min(ρ_k, ρ_(k+1)), c = cos(δ / 2), to max(ρ_k, ρ_(k+1)): the chord of the smaller radius bounds it
+// from inside. A point within the reach of p lies within asin(reach / ρp) of p's angle (at any angle when ρp is not past
+// the reach) and within the reach of ρp. Both are linear in k: the radii give one range of k, the angles one range a turn.
+// Angles are mirrored when δ < 0. Every range is widened by a chord or two against float rounding.
+struct ChordRanges
+{
+    int Low;              // the first and last chord the radii allow
+    int High;
+    float Start;          // θA, mirrored when δ < 0
+    float Step;           // |δ|
+    float Angle;          // p's angle, mirrored when δ < 0
+    float Spread;         // asin(reach / ρp), or π
+    int FirstTurn;        // the turns m whose angles Angle ± Spread + 2π m can meet chords Low to High
+    int LastTurn;
+};
+
+ChordRanges RangesOf(Element e, uint n, float2 p, float reach)
+{
+    ChordRanges r;
+    float2 v = p - Center;
+    float rp = length(v);
+    float delta = (e.B.x - e.A.x) / n;
+    delta -= TwoPi * round(delta / TwoPi);
+    float sign = delta < 0 ? -1 : 1;
+    r.Start = sign * e.A.x;
+    r.Step = abs(delta);
+    r.Angle = sign * atan2(v.x, -v.y);
+    r.Spread = rp > reach ? asin(reach / rp) + 1e-4 : Pi;
+
+    // Rising radii: ρ_(k+1) ≥ inner and c ρ_k ≤ outer. Falling: ρ_k ≥ inner and c ρ_(k+1) ≤ outer.
+    float rho0 = e.A.y;
+    float d = (e.B.y - rho0) / n;
+    float c = SinCos(r.Step / 2).y;
+    float inner = rp - reach;
+    float outer = rp + reach;
+    float low = 0;
+    float high = n - 1.0;
+    if (abs(d) > 1e-9)
+    {
+        float a = (inner - rho0) / d;
+        float b = c > 1e-6 ? (outer / c - rho0) / d : (d > 0 ? 1e9 : -1e9);
+        low = d > 0 ? max(low, floor(a) - 2) : max(low, floor(b) - 2);
+        high = d > 0 ? min(high, ceil(b) + 1) : min(high, ceil(a) + 1);
+    }
+    else if (rho0 < inner - 1e-3 || c * rho0 > outer + 1e-3)
+    {
+        high = -1;
+    }
+
+    r.Low = (int)low;
+    r.High = (int)max(high, -1);
+    if (r.Step < 1e-7)
+    {
+        // Every chord lies at one angle (a radial segment): all of the radii's range, or none.
+        float off = r.Angle - r.Start;
+        off -= TwoPi * round(off / TwoPi);
+        r.FirstTurn = 0;
+        r.LastTurn = abs(off) <= r.Spread ? 0 : -1;
+        return r;
+    }
+
+    float from = r.Start + r.Low * r.Step;
+    float to = r.Start + (r.High + 1) * r.Step;
+    r.FirstTurn = (int)ceil((from - r.Angle - r.Spread) / TwoPi) - 1;
+    r.LastTurn = (int)floor((to - r.Angle + r.Spread) / TwoPi) + 1;
+    return r;
+}
+
+// The chords of turn m within the ranges: first to last, none when last < first.
+void TurnRange(ChordRanges r, int m, out int first, out int last)
+{
+    first = r.Low;
+    last = r.High;
+    if (r.Step >= 1e-7)
+    {
+        float middle = r.Angle + TwoPi * m;
+        first = max(first, (int)floor((middle - r.Spread - r.Start) / r.Step) - 1);
+        last = min(last, (int)ceil((middle + r.Spread - r.Start) / r.Step) + 1);
+    }
+}
+
+// The segment's chord nearest p (with one dash and gap, nearest by its dashes), the earlier of equal ones, and its
+// distance, among the chords within the reach of p: a chord farther off is the owner only when none is within the reach,
+// and then the pixel is not drawn either way. Its length along is the closed form's.
+uint ChordOwner(Element e, uint n, float2 p, float reach, out float nearest)
 {
     nearest = 1e9;
     uint owner = 0;
-    float along = 0;
-    float2 s = ChordPoint(e, 0, n);
+    ChordRanges r = RangesOf(e, n, p, reach);
     [loop]
-    for (uint j = 0; j < n; j++)
+    for (int m = r.FirstTurn; m <= r.LastTurn; m++)
     {
-        float2 t = ChordPoint(e, j + 1, n);
-        float d;
-        [branch]
-        if (IntervalCount == 2)
+        int first, last;
+        TurnRange(r, m, first, last);
+        [loop]
+        for (int k = first; k <= last; k++)
         {
-            d = ChordDashedDistance(p, s, t, along);
-        }
-        else
-        {
-            d = SegmentDistance(p, s, t);
-        }
+            float2 s = ChordPoint(e, (uint)k, n);
+            float2 t = ChordPoint(e, (uint)k + 1, n);
+            float d;
+            [branch]
+            if (IntervalCount == 2)
+            {
+                d = ChordDashedDistance(p, s, t, ChordAlong(e, n, (uint)k));
+            }
+            else
+            {
+                d = SegmentDistance(p, s, t);
+            }
 
-        owner = d < nearest ? j : owner;
-        nearest = min(d, nearest);
-        along += distance(s, t);
-        s = t;
+            bool better = d < nearest || (d == nearest && (uint)k < owner);
+            owner = better ? (uint)k : owner;
+            nearest = min(d, nearest);
+        }
     }
 
     return owner;
@@ -805,7 +927,7 @@ float4 SpiralLinePS(ChordVertex input) : SV_Target
 {
     Element e = Elements[input.Element];
     float nearest;
-    uint owner = ChordOwner(e, input.Count, input.Position.xy, nearest);
+    uint owner = ChordOwner(e, input.Count, input.Position.xy, HalfWidth + 0.5 + 1e-3, nearest);
     float coverage = saturate(0.5 + HalfWidth - nearest) - saturate(0.5 - HalfWidth - nearest);
     if (owner != input.Chord || coverage <= 0)
     {
@@ -868,36 +990,40 @@ float4 SpiralLineMaskPS(ChordVertex input) : SV_Target
 {
     Element e = Elements[input.Element];
     uint n = input.Count;
-    float nearest;
-    uint owner = ChordOwner(e, n, input.Position.xy, nearest);
     float far = HalfWidth * (Cap == 2 ? 1.4143 : 1) + 0.7072;
+    float nearest;
+    uint owner = ChordOwner(e, n, input.Position.xy, far + 1e-3, nearest);
     if (owner != input.Chord || nearest > far)
     {
         discard;
     }
 
-    // Chord by chord, the samples of the pixel it covers: each chord's ends are made once.
+    // Chord by chord, among those within the reach, the samples of the pixel it covers: a chord farther off covers none.
     float2 corner = floor(input.Position.xy);
     uint bits = 0;
-    float along = 0;
-    float2 s = ChordPoint(e, 0, n);
+    ChordRanges r = RangesOf(e, n, input.Position.xy, far + 1e-3);
     [loop]
-    for (uint j = 0; j < n && bits != 0xFFFFFFFFu; j++)
+    for (int m = r.FirstTurn; m <= r.LastTurn && bits != 0xFFFFFFFFu; m++)
     {
-        float2 t = ChordPoint(e, j + 1, n);
-        float length;
-        float2 tangent = TangentOf(s, t, length);
-        float2 normal = float2(-tangent.y, tangent.x);
+        int first, last;
+        TurnRange(r, m, first, last);
         [loop]
-        for (uint i = 0; i < 32; i++)
+        for (int k = first; k <= last && bits != 0xFFFFFFFFu; k++)
         {
-            float2 v = corner + SampleAt(i) - s;
-            bool inside = (bits & (1u << i)) == 0 && InChord(dot(v, tangent), dot(v, normal), length, along, j == 0, j == n - 1);
-            bits |= inside ? (1u << i) : 0u;
+            float2 s = ChordPoint(e, (uint)k, n);
+            float2 t = ChordPoint(e, (uint)k + 1, n);
+            float along = IntervalCount == 0 ? 0 : ChordAlong(e, n, (uint)k);
+            float length;
+            float2 tangent = TangentOf(s, t, length);
+            float2 normal = float2(-tangent.y, tangent.x);
+            [loop]
+            for (uint i = 0; i < 32; i++)
+            {
+                float2 v = corner + SampleAt(i) - s;
+                bool inside = (bits & (1u << i)) == 0 && InChord(dot(v, tangent), dot(v, normal), length, along, k == 0, (uint)k == n - 1);
+                bits |= inside ? (1u << i) : 0u;
+            }
         }
-
-        along += length;
-        s = t;
     }
 
     if (bits == 0)

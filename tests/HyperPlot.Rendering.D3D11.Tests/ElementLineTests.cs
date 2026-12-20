@@ -336,6 +336,65 @@ public sealed class ElementLineTests
         AssertDrawn(list, [Element.Of(color, ChainOf(spiral))], style, reversedDiffers: false, eightBits: !colored);
     }
 
+    /// <summary>
+    /// A pixel of a polar segment of its own color looks only at the chords near it, and draws what all of its chords would
+    /// (design §5.3 "らせんの segment", Issue #810 Decision 20): the chords' ranges in angle and radius hold every chord within
+    /// the reach, for a radial segment (one angle), turns closer than the line's reach, an angle step past a turn (wrapped),
+    /// angles that fall, and chords of nearly half a turn that pass near the center.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - One segment of its own color, half-transparent, on a center at (48, 48), of one of those five shapes; round dashes
+    ///   (4, 2) (R2's distance), square caps (R4's samples), and dashes (3, 2, 1, 2) with butt caps.
+    ///
+    /// Steps:
+    /// - Write it as an element of its (θ, ρ) ends and its chords; draw; read back.
+    ///
+    /// Expected:
+    /// - Within the reference's tolerance of its chain of chords, built in double from the same points.
+    /// </remarks>
+    [Theory]
+    [MemberData(nameof(NearbyCases))]
+    public void Polar_SpiralOwner_LooksOnlyAtNearbyChords(int shape, int kind)
+    {
+        var color = Palette[3] with { A = 160 };
+        var style = StyleOf(kind) with { Width = 2 };
+        var spiral = NearbyShapes[shape];
+        var list = new RenderList();
+        list.ElementLineSpace(1)[0] = new ElementLineRecord(spiral.Start, spiral.End, RenderList.ChordBits(0), RenderList.PackPremultiplied(color));
+        list.DrawPolarSegmentLines(1, style, new Vector2(48, 48), spiral.Chords);
+        AssertDrawn(list, [Element.Of(color, ChainOf(spiral))], style, reversedDiffers: false);
+    }
+
+    public static TheoryData<int, int> NearbyCases()
+    {
+        var data = new TheoryData<int, int>();
+        for (var shape = 0; shape < NearbyShapes.Length; shape++)
+        {
+            foreach (var kind in new[] { 0, 3, 5 })
+            {
+                data.Add(shape, kind);
+            }
+        }
+
+        return data;
+    }
+
+    /// <summary>
+    /// A radial segment of 8 chords; 6 turns from ρ 20 to 26 (a pixel apart, inside a width of 2); a step of a turn and 0.05
+    /// radians (the chords of a 2-radian arc); falling angles; chords of π − 0.2 radians, near the center; a step of a turn
+    /// less 0.3 radians (chords that fall 0.3 radians each, though the step rises).
+    /// </summary>
+    private static readonly (Vector2 Start, Vector2 End, int Chords)[] NearbyShapes =
+    [
+        (new Vector2(0.7f, 8), new Vector2(0.7f, 44), 8),
+        (new Vector2(0, 20), new Vector2(12 * MathF.PI, 26), 600),
+        (new Vector2(0.3f, 30), new Vector2(0.3f + (40 * 2 * MathF.PI) + 2, 30), 40),
+        (new Vector2(4, 40), new Vector2(0.5f, 15), 40),
+        (new Vector2(0.4f, 30), new Vector2(0.4f + (4 * (MathF.PI - 0.2f)), 36), 4),
+        (new Vector2(0.3f, 30), new Vector2(0.3f + (40 * ((2 * MathF.PI) - 0.3f)), 36), 40),
+    ];
+
     /// <summary>Three spirals that cross: the (θ, ρ) of their ends from a center at (48, 48), and their chords.</summary>
     private static readonly (Vector2 Start, Vector2 End, int Chords)[] Spirals =
     [
