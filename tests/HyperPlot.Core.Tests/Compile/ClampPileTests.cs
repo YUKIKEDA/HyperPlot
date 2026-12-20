@@ -183,6 +183,8 @@ public sealed class ClampPileTests
     /// - Draw at 1 DIP; take the markers' diameters whose counts predict 10 ms and 15 ms; draw at each.
     ///
     /// Expected:
+    /// - The diameters are taken back from the formula's coefficients (<see cref="PredictedTime.Corner"/> and the others),
+    ///   whose values <see cref="Terms_TakeThePilesAndTheOverlapOfTheViewAlone"/> fixes by number.
     /// - At 10 ms, the layer draws raw points, and the tick's time is the fixed term and the formula of the counts, more than
     ///   the formula with the view's count alone.
     /// - At 15 ms, the time is 15 ms to within 1e-4, and the formula of the counts; the layer draws a density. The formula
