@@ -284,8 +284,8 @@ public sealed class OverlapSumTests
         Assert.Equal(15.44, PredictedTime.Fixed + first.Terms + second.Terms, 1e-3);
         var sixth =
             PredictedTime.Fixed
-            + PredictedTime.Terms(first.LastCount / 6, a, first.LastLargestBin)
-            + PredictedTime.Terms(second.LastCount / 6, b, second.LastLargestBin);
+            + PredictedTime.Terms(first.LastCount / 6, first.LastCount / 6, 0, 0, a, first.LastLargestBin)
+            + PredictedTime.Terms(second.LastCount / 6, second.LastCount / 6, 0, 0, b, second.LastLargestBin);
         Assert.True(sixth < PredictedTime.Threshold);
         Assert.All(panels, p => Assert.True(((IndexedPointPlan)p.Layers[0]).DrewDensity));
         Assert.All(panels, p => Assert.False(((IndexedPointPlan)p.Layers[1]).DrewDensity));

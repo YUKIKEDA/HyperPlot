@@ -131,7 +131,7 @@ public sealed class ClockRatioFrameTests
 
         var pixels = new byte[8 * 8 * 4];
         var outer = backend.BeginFrame();
-        backend.Tick.Post(new ResidencyCache.SharingPlan(2), Terms, raw: true, trial: false, points: false);
+        backend.Tick.Post(new ResidencyCache.SharingPlan(2), Terms, raw: true, trial: false);
         backend.CheckResult = (call, result) => call == "Map" ? DXGI.DXGI_ERROR_DEVICE_REMOVED : result;
         _ = Assert.Throws<GpuDeviceLostException>(() => target.ReadPixels(pixels));
         backend.CheckResult = null;
@@ -150,7 +150,7 @@ public sealed class ClockRatioFrameTests
         var user = 0L;
         backend.Tick.Enter(ref user, TimeSpan.FromTicks(user + 1));
         using var frame = backend.BeginFrame();
-        backend.Tick.Post(new ResidencyCache.SharingPlan(1), Terms, raw: true, trial: false, points: false);
+        backend.Tick.Post(new ResidencyCache.SharingPlan(1), Terms, raw: true, trial: false);
         target.Clear(new Color(255, 255, 255, 255));
         backend.Draw(target, Line());
         return backend.FramesBegun - 1;

@@ -272,13 +272,16 @@ public sealed record PointLayerSpec : LayerSpec
     /// <summary>
     /// Gets how the layer draws its points on the index path, more than 131,072 rows (design §5.5.2 "行 R3b1 の密度と切り替え",
     /// row R3b1): <see cref="PointDraw.Auto"/> by default. A layer of at most 131,072 rows draws raw points whatever it holds.
+    /// So does a layer of a polar plot (design §5.5.2 "索引の道の polar（行 R3e2）"): it has no density, and the budget thins
+    /// it whatever it holds; an Auto or a Density one is thinned by its predicted time too.
     /// A value that is not named throws <see cref="ArgumentOutOfRangeException"/> when the plot is compiled.
     /// </summary>
     public PointDraw Draw { get; init; } = PointDraw.Auto;
 
     /// <summary>
     /// Gets the most points in the view that <see cref="PointDraw.Auto"/> draws as raw points (design §5.5.2 "点の数の上限"):
-    /// above it, the layer draws a density whatever the predicted time; at or below it, the predicted time decides.
+    /// above it, the layer draws a density whatever the predicted time; at or below it, the predicted time decides. On an axis
+    /// that clamps, the points outside the view that the raw points draw at its ends count too (§5.5.2 "クランプする軸").
     /// 10,000,000 by default, and 1 or more. A value below 1 throws <see cref="ArgumentOutOfRangeException"/> when the plot
     /// is compiled.
     /// </summary>

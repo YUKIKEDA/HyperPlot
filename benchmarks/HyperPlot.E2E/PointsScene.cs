@@ -620,7 +620,8 @@ internal static partial class PointsScene
                 bin[layer].Add(choice.LastLargestBin);
                 estimate[layer].Add(cells);
                 time[layer].Add(choice.LastTime);
-                timeOfEstimate[layer].Add(PredictedTime.Fixed + PredictedTime.Terms(choice.LastCount, physical, cells));
+                var (inView, corner, edge) = choice.LastCounts;
+                timeOfEstimate[layer].Add(PredictedTime.Fixed + PredictedTime.Terms(choice.LastCount, inView, corner, edge, physical, cells));
                 timeAtFour[layer].Add(choice.LastTimeAtFourBins);
                 densities[layer] += choice.Density ? 1 : 0;
                 summed += choice.LastTime - PredictedTime.Fixed;

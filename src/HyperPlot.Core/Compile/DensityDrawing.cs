@@ -7,7 +7,8 @@ namespace HyperPlot;
 /// <summary>
 /// The drawing of one point layer on the index path (design §5.5.2 "`Auto` の切り替え"): raw points or density, chosen once
 /// a frame for all its parts, those of every facet panel included, from what each part's scan before the recording found
-/// (<see cref="IndexedPointPlan.Scan"/>): the upper counts of the points in the view, summed, the largest bin, the greatest
+/// (<see cref="IndexedPointPlan.Scan"/>): the upper counts of the points the parts draw, summed (on a clamping axis with the
+/// points piled at the view's edges, design §5.5.2 "クランプする軸"), the largest bin, the greatest
 /// of the parts', and the bytes the parts need as raw points, summed. <see cref="PointBudget"/> sets the counts against
 /// the threshold summed over the <see cref="PointDraw.Auto"/> layers of each panel, the predicted times summed over the
 /// tick (design §5.5.2 "tick の時間の和"), and the bytes against the budget with every other layer's.
@@ -32,6 +33,16 @@ internal sealed class DensitySwitch(int layer)
     private PointLayerSpec? _point;
     private float _scale;
     private double _timeScale = 1;
+
+    // Whether the layer is in a polar plot (row R3e2), entered with its frame, and the steps a halving of the cache then.
+    private bool _polar;
+    private int _perHalving = 1;
+
+    // The load a test sets in place of the parts' scans (SetLoad), or null.
+    private (long Points, double Rho)? _load;
+
+    // The markers' diameter in physical pixels a Points or polar layer read last, for its terms at the step it draws.
+    private double _diameter;
 
     // What the panels' and the tick's sums read of the layer this frame (design §5.5.2 "重なる層の和", "tick の時間の和"): its
     // two terms of the predicted time, with the largest bin and with four times it, whether it drew a density in the last
@@ -106,8 +117,18 @@ internal sealed class DensitySwitch(int layer)
     /// <summary>Gets how the layer takes part in the choice of the frame it last read its conditions for.</summary>
     internal Share Role { get; private set; }
 
-    /// <summary>Gets the upper count of the points in the view the last choice read, summed over the parts.</summary>
+    /// <summary>
+    /// Gets the upper count of the points the layer draws the last choice read, summed over the parts: those in the view, and
+    /// on a clamping axis those it piles at the view's edges too (design §5.5.2 "クランプする軸" "数え方").
+    /// </summary>
     internal long LastCount { get; private set; }
+
+    /// <summary>
+    /// Gets the upper count of the view itself and the points piled at its corners and along its edges the last choice read,
+    /// summed over the parts (design §5.5.2 "クランプする軸" "数え方", "端の山"): the count and 0 and 0 when no axis clamps.
+    /// Tests only.
+    /// </summary>
+    internal (long InView, long Corner, long Edge) LastCounts { get; private set; }
 
     /// <summary>Gets the <see cref="PointLayerSpec.DensityThreshold"/> the last choice read.</summary>
     internal long Threshold => _threshold;
@@ -127,7 +148,7 @@ internal sealed class DensitySwitch(int layer)
 
     /// <summary>
     /// Gets the terms of the predicted time past the fixed one, at the reference machine's speed (not times the time scale),
-    /// which the tick's sum adds (<see cref="PredictedTime.Terms"/>).
+    /// which the tick's sum adds (<see cref="PredictedTime.Terms(double, double, double, double, double, double)"/>).
     /// </summary>
     internal double Terms => _terms;
 
@@ -169,6 +190,39 @@ internal sealed class DensitySwitch(int layer)
     public int Step { get; private set; } = -1;
 
     /// <summary>
+    /// Gets the time step of a polar <see cref="PointDraw.Auto"/> or <see cref="PointDraw.Density"/> layer (design §5.5.2
+    /// "予算と時間の段" "時間の段", row R3e2): the step of the predicted time, from 0 for every point to
+    /// <see cref="PointPages.LeastStep"/>; −1 before a full scan set one, and after the layer's drawing changed. Every other
+    /// layer has none.
+    /// </summary>
+    public int TimeStep { get; private set; } = -1;
+
+    /// <summary>
+    /// Gets the step a polar layer or a <see cref="PointDraw.Points"/> layer draws at (design §5.5.2 "描く段"): the greater,
+    /// that of fewer points, of its <see cref="Step"/> and its <see cref="TimeStep"/>, 0 for neither.
+    /// </summary>
+    public int DrawnStep => Math.Max(0, Math.Max(Step, TimeStep));
+
+    /// <summary>
+    /// Returns the terms of the predicted time past the fixed one, in ms, of a <see cref="Share.Counted"/> layer at the step
+    /// it draws, s of its count and of its largest bin (design §5.5.2 "比を取るフレーム", Issue #806 Decision 5): the
+    /// reference machine's, no scale; null at the step past the least, which draws no point.
+    /// </summary>
+    /// <param name="perHalving">The steps a halving (<see cref="ResidencyCache.StepsPerHalving"/>).</param>
+    internal double? DrawnTerms(int perHalving)
+    {
+        var step = DrawnStep;
+        if (step > PointPages.LeastStep(perHalving))
+        {
+            return null;
+        }
+
+        var share = PointPages.Fraction(step, perHalving);
+        var (inView, corner, edge) = LastCounts;
+        return PredictedTime.Terms(share * LastCount, share * inView, share * corner, share * edge, _diameter, share * LastLargestBin);
+    }
+
+    /// <summary>
     /// Sets a <see cref="PointDraw.Points"/> layer's step from the frame's share of the budget (design §5.5.2 "`Points` と予算"
     /// "段の帯と、f が飛ぶ所"): the step of the largest fraction at most the share at the first choice, and when the share
     /// falls under the step's fraction; a step of more points only once 0.8 times the share reaches the fraction of the step
@@ -201,6 +255,7 @@ internal sealed class DensitySwitch(int layer)
         if (_entered != frame)
         {
             (_entered, _point, _scale, _timeScale, Plot) = (frame, point, context.Scale, context.GpuTimeScale, context.Plot);
+            (_polar, _perHalving) = (context.Polar, context.Images.StepsPerHalving);
             context.Budget.Enter(this);
         }
 
@@ -363,6 +418,14 @@ internal sealed class DensitySwitch(int layer)
     }
 
     /// <summary>
+    /// Sets the load a polar layer's time step reads in place of its parts' scans (design §5.5.2 "予算と時間の段"): for tests
+    /// of the steps at loads no test's data reaches, as <see cref="SetSums"/> is for the sums. Tests only.
+    /// </summary>
+    /// <param name="points">The points of the cells the layer draws: n times 1e7.</param>
+    /// <param name="rho">ρ, in points a square physical pixel.</param>
+    internal void SetLoad(long points, double rho) => _load = (points, rho);
+
+    /// <summary>
     /// Returns the drawing of an <see cref="PointDraw.Auto"/> layer after a frame by the time and the count (design §5.5.2
     /// "`Auto` の切り替え", "入れ替わりを抑える", "水準が替わるところ"): from raw points, a density when the upper count passes
     /// the threshold or the predicted time reaches <see cref="PredictedTime.Threshold"/> (<see cref="Raises"/>); from a
@@ -372,9 +435,9 @@ internal sealed class DensitySwitch(int layer)
     /// condition comes after (<see cref="PointBudget"/>).
     /// </summary>
     /// <param name="density">Whether the layer drew a density in the last frame.</param>
-    /// <param name="count">The upper count of the points in the view, summed over the parts.</param>
+    /// <param name="count">The upper count of the points the layer draws, summed over the parts.</param>
     /// <param name="threshold">The layer's <see cref="PointLayerSpec.DensityThreshold"/>.</param>
-    /// <param name="time">The predicted time, in ms (<see cref="PredictedTime.Fixed"/> plus <see cref="PredictedTime.Terms"/>), times the machine's time scale.</param>
+    /// <param name="time">The predicted time, in ms (<see cref="PredictedTime.Fixed"/> plus <see cref="PredictedTime.Terms(double, double, double, double, double, double)"/>), times the machine's time scale.</param>
     /// <param name="timeAtFourBins">The predicted time with four times the largest bin, in ms, times the machine's time scale.</param>
     /// <param name="byTime">Whether a condition of the time made the density (design §5.5.2 "密度に替わった理由").</param>
     internal static bool Next(bool density, long count, long threshold, double time, double timeAtFourBins, bool byTime = false) =>
@@ -393,6 +456,67 @@ internal sealed class DensitySwitch(int layer)
     /// </summary>
     internal static bool Lowers(long count, long threshold, double time, double timeAtFourBins, bool byTime = false) =>
         CountLets(count, threshold, byTime) && PredictedTime.Clears(time, timeAtFourBins);
+
+    /// <summary>
+    /// Returns the predicted time of drawing a polar layer at a step (design §5.5.2 "予算と時間の段" "時間の段"): T̂_s = 1.56 +
+    /// 6.11 s n + 0.0690 s n A (s ρ)^0.37 ms, s the step's share of each block's points, times the machine's time scale.
+    /// </summary>
+    /// <param name="step">The step, from 0 to <see cref="PointPages.LeastStep"/>.</param>
+    /// <param name="points">The points of the cells the layer draws, summed over its parts: n times 1e7.</param>
+    /// <param name="diameter">The markers' diameter in physical pixels.</param>
+    /// <param name="rho">ρ, in points a square physical pixel.</param>
+    /// <param name="timeScale">The machine's time scale: the user's times the clock's ratio.</param>
+    /// <param name="perHalving">The steps a halving (<see cref="ResidencyCache.StepsPerHalving"/>).</param>
+    internal static double StepTime(int step, long points, double diameter, double rho, double timeScale, int perHalving)
+    {
+        var share = PointPages.Fraction(step, perHalving);
+        return timeScale * (PredictedTime.Fixed + PredictedTime.Terms(share * points, share * points, 0, 0, diameter, share * rho));
+    }
+
+    /// <summary>
+    /// Returns a polar layer's time step for a frame (design §5.5.2 "予算と時間の段" "時間の段", Issue #806 Decision 3). With
+    /// no step yet, the largest share whose predicted time is under <see cref="PredictedTime.Threshold"/>. From a step whose
+    /// time reaches it, the same. From one under it, the largest share above whose time is under 0.8 times the threshold
+    /// and whose time with four times ρ is under the threshold (<see cref="PredictedTime.Clears"/>), as the way back of an
+    /// <see cref="PointDraw.Auto"/> layer; the step stays when none is. Where no step is under the threshold, the least,
+    /// 1/512: the time step alone never draws no point.
+    /// </summary>
+    /// <param name="current">The layer's step, or −1 for none yet.</param>
+    /// <param name="points">The points of the cells the layer draws.</param>
+    /// <param name="diameter">The markers' diameter in physical pixels.</param>
+    /// <param name="rho">ρ, in points a square physical pixel.</param>
+    /// <param name="timeScale">The machine's time scale: the user's times the clock's ratio.</param>
+    /// <param name="perHalving">The steps a halving (<see cref="ResidencyCache.StepsPerHalving"/>).</param>
+    internal static int NextTimeStep(int current, long points, double diameter, double rho, double timeScale, int perHalving)
+    {
+        var least = PointPages.LeastStep(perHalving);
+
+        // The time grows with the share, so the steps under the threshold are those from the first one under it on.
+        if (current < 0 || PredictedTime.Reaches(StepTime(current, points, diameter, rho, timeScale, perHalving)))
+        {
+            for (var step = 0; step < least; step++)
+            {
+                if (!PredictedTime.Reaches(StepTime(step, points, diameter, rho, timeScale, perHalving)))
+                {
+                    return step;
+                }
+            }
+
+            return least;
+        }
+
+        for (var step = 0; step < current; step++)
+        {
+            var time = StepTime(step, points, diameter, rho, timeScale, perHalving);
+            var timeAtFour = StepTime(step, points, diameter, PredictedTime.LevelJump * rho, timeScale, perHalving);
+            if (PredictedTime.Clears(time, timeAtFour))
+            {
+                return step;
+            }
+        }
+
+        return current;
+    }
 
     /// <summary>
     /// Returns whether a count lets a density go back (design §5.5.2 "入れ替わりを抑える", "密度に替わった理由" "戻り", Issue
@@ -430,12 +554,13 @@ internal sealed class DensitySwitch(int layer)
         // #759 decision 36), its watch and its wait with it.
         if (point.Draw != _draw || point.DensityThreshold != _threshold)
         {
-            Step = point.Draw != _draw ? -1 : Step;
+            (Step, TimeStep) = point.Draw != _draw ? (-1, -1) : (Step, TimeStep);
             (_draw, _threshold, _density, _reason) = (point.Draw, point.DensityThreshold, false, Reason.None);
             (_onTrial, _watching, _waiting, _wait) = (false, false, false, TimeSpan.Zero);
         }
 
         var (count, largest, needed, full) = (0L, 0.0, 0L, false);
+        var (inView, corner, edge) = (0L, 0L, 0L);
         foreach (var part in CollectionsMarshal.AsSpan(_parts))
         {
             if (part.ScannedFull(frame))
@@ -446,12 +571,43 @@ internal sealed class DensitySwitch(int layer)
                     needed + part.NeededBytes,
                     true
                 );
+                (inView, corner, edge) = (inView + part.ScannedInView, corner + part.ScannedCorner, edge + part.ScannedEdge);
             }
         }
 
+        // A polar layer has no density (design §5.5.2 "索引の道の polar" "予算の役", row R3e2): whatever its drawing, it is
+        // counted in the budget as a Points layer, out of the panels' and the tick's sums; an Auto or a Density one also
+        // has its time step. Its count is the points of the cells it draws and its largest bin is ρ (Issue #806 Decision 7).
+        if (_polar)
+        {
+            (count, largest) = _load ?? (count, largest);
+            (_density, Needed, _terms, _termsAtFour, LastCount, LastLargestBin) = (false, needed, 0, 0, count, largest);
+            LastCounts = (count, 0, 0);
+            if (!full)
+            {
+                (LastTime, LastTimeAtFourBins) = (0, 0);
+                return Share.None;
+            }
+
+            var size = point.Size * scale;
+            _diameter = size;
+            TimeStep = point.Draw == PointDraw.Points ? -1 : NextTimeStep(TimeStep, count, size, largest, timeScale, _perHalving);
+            (LastTime, LastTimeAtFourBins) =
+                TimeStep < 0
+                    ? (0, 0)
+                    : (
+                        StepTime(TimeStep, count, size, largest, timeScale, _perHalving),
+                        StepTime(TimeStep, count, size, PredictedTime.LevelJump * largest, timeScale, _perHalving)
+                    );
+            return Share.Counted;
+        }
+
+        // A Points layer's count and largest bin are an Auto layer's (Issue #806 Decision 6): the clock's estimate takes its
+        // terms at the step it draws.
         if (point.Draw != PointDraw.Auto)
         {
-            (_density, Needed) = (point.Draw == PointDraw.Density, needed);
+            (_density, Needed, LastCount, LastLargestBin, _diameter) = (point.Draw == PointDraw.Density, needed, count, largest, point.Size * scale);
+            LastCounts = (inView, corner, edge);
             return _density || !full ? Share.None : Share.Counted;
         }
 
@@ -459,7 +615,7 @@ internal sealed class DensitySwitch(int layer)
         // decision yet stays on raw points, and one that drew a density stays one (design §5.5.2 "入れ替わりを抑える").
         if (!full)
         {
-            (LastCount, LastLargestBin, LastTime, LastTimeAtFourBins) = (0, 0, 0, 0);
+            (LastCount, LastLargestBin, LastTime, LastTimeAtFourBins, LastCounts) = (0, 0, 0, 0, (0, 0, 0));
             return Share.None;
         }
 
@@ -467,9 +623,10 @@ internal sealed class DensitySwitch(int layer)
         // machine's times the scale (design §5.5.2 "ほかの機械"); the count and the budget take no scale.
         var diameter = point.Size * scale;
         (_terms, _termsAtFour) = (
-            PredictedTime.Terms(count, diameter, largest),
-            PredictedTime.Terms(count, diameter, PredictedTime.LevelJump * largest)
+            PredictedTime.Terms(count, inView, corner, edge, diameter, largest),
+            PredictedTime.Terms(count, inView, corner, edge, diameter, PredictedTime.LevelJump * largest)
         );
+        LastCounts = (inView, corner, edge);
         (LastCount, LastLargestBin, LastTime, LastTimeAtFourBins, Needed) = (
             count,
             largest,
@@ -606,7 +763,7 @@ internal sealed class PointBudget
             if (_plan is { } drawing)
             {
                 (drawing.Auto, drawing.Points, drawing.Time, drawing.TimeAtFour) = (0, 0, 0, 0);
-                cache.Tick.Post(drawing, 0, raw: false, trial: false, points: false);
+                cache.Tick.Post(drawing, 0, raw: false, trial: false);
             }
 
             return;
@@ -730,25 +887,17 @@ internal sealed class PointBudget
         // What the plan draws as raw points, which the other plans' choices count (design §5.5.2 "ほかの計画の最後の値", "tick
         // の時間の和" "最後の値"): its Auto layers on raw points, their bytes and their terms of the times, and its Points
         // layers before any is thinned.
-        var (auto, points, time, timeAtFour, rawAuto, counted) = (0L, 0L, 0.0, 0.0, false, false);
+        var (auto, points, time, timeAtFour, rawAuto) = (0L, 0L, 0.0, 0.0, false);
         foreach (var layer in entered)
         {
             if (layer.Role == DensitySwitch.Share.Counted)
             {
-                (points, counted) = (points + layer.Needed, true);
+                points += layer.Needed;
             }
             else if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
             {
                 (auto, time, timeAtFour, rawAuto) = (auto + layer.Needed, time + layer.Terms, timeAtFour + layer.TermsAtFour, true);
             }
-        }
-
-        // The frame's estimate for the clock's ratio (design §5.5.2 "比を取るフレーム"): the terms of the plan's Auto layers on
-        // raw points at the reference machine's speed, no scale; the tick adds the fixed term once a frame. A Points layer
-        // keeps the whole frame out of the ratio, as the estimate holds no time of it (Issue #759 decision 39, until row R3e2).
-        if (_plan is { } poster)
-        {
-            tick.Post(poster, time, rawAuto, trial, counted);
         }
 
         // The share f of the Points layers (design §5.5.2 "`Points` と予算" "f", "キャッシュを分け合う計画" "替える層"): the
@@ -771,6 +920,24 @@ internal sealed class PointBudget
         }
 
         ShareTicks = TimeProvider.System.GetTimestamp() - shared;
+
+        // The frame's estimate for the clock's ratio (design §5.5.2 "比を取るフレーム", Issue #806 Decision 5): the terms of the
+        // plan's Auto layers on raw points, and those of its Points and polar layers at the step each draws, at the reference
+        // machine's speed with no scale; the tick adds the fixed term once a frame. A frame with any layer on raw points gives
+        // a ratio. The Points and polar layers' terms are in the estimate alone, not in the tick's sum.
+        if (_plan is { } poster)
+        {
+            var (estimate, raw) = (time, rawAuto);
+            foreach (var layer in entered)
+            {
+                if (layer.Role == DensitySwitch.Share.Counted && layer.DrawnTerms(cache.StepsPerHalving) is { } terms)
+                {
+                    (estimate, raw) = (estimate + terms, true);
+                }
+            }
+
+            tick.Post(poster, estimate, raw, trial);
+        }
 
         if (_plan is { } own)
         {
@@ -1019,9 +1186,11 @@ internal sealed class DensityPanel
 }
 
 /// <summary>
-/// The predicted GPU time of drawing a point layer as raw points (design §5.5.2 "予測時間"): T̂ = 1.56 + 6.11 n + 0.0690 n
-/// A ρ^0.37 ms, with n the points in the view over 1e7, A the area of a disc of the markers' diameter in square physical
-/// pixels, and ρ the largest bin in points a physical pixel. The coefficients and the threshold are the reference machine's
+/// The predicted GPU time of drawing a point layer as raw points (design §5.5.2 "予測時間"): T̂ = 1.56 + 6.11 n + 0.0690
+/// n_in A ρ^0.37 + 41.17 n_c + 0.2107 n_e A ms, with n the points the layer draws over 1e7, n_in those in the view, n_c
+/// and n_e those a clamping axis piles at the view's corners and along its edges (design §5.5.2 "クランプする軸" "端の山",
+/// Issue #712), A the area of a disc of the markers' diameter in square physical pixels, and ρ the largest bin in points a
+/// physical pixel. The coefficients and the threshold are the reference machine's
 /// (an RTX 3060 Ti, the product's NativeAOT build, Issue #624); another machine is not promised to fit 16.7 ms under the
 /// threshold. A machine's <c>GpuTimeScale</c> multiplies the time before it is compared (design §5.5.2 "ほかの機械").
 /// </summary>
@@ -1033,11 +1202,20 @@ internal static class PredictedTime
     /// <summary>The term of the points, in ms a unit of <see cref="PointsUnit"/> points.</summary>
     internal const double PerPoints = 6.11;
 
-    /// <summary>The coefficient of the overlap term: n · A · ρ^<see cref="Exponent"/>, A in square physical pixels, ρ in points a physical pixel.</summary>
+    /// <summary>The coefficient of the overlap term: n_in · A · ρ^<see cref="Exponent"/>, n_in the points in the view, A in square physical pixels, ρ in points a physical pixel.</summary>
     internal const double Overlap = 0.0690;
 
     /// <summary>The exponent of the largest bin in the overlap term.</summary>
     internal const double Exponent = 0.37;
+
+    /// <summary>
+    /// The term of the points piled at the view's corners, in ms a unit of <see cref="PointsUnit"/> points, whatever the
+    /// markers' area (design §5.5.2 "端の山", Issue #712's spike: the time of a corner pile did not grow with the area).
+    /// </summary>
+    internal const double Corner = 41.17;
+
+    /// <summary>The coefficient of the term of the points piled along the view's edges: n_e · A, A in square physical pixels.</summary>
+    internal const double Edge = 0.2107;
 
     /// <summary>The points of one unit of n.</summary>
     internal const double PointsUnit = 1e7;
@@ -1068,15 +1246,22 @@ internal static class PredictedTime
     /// Returns the terms of the predicted time past the fixed one, in ms: those of the points and of the overlap, which a
     /// tick's sum adds layer by layer with the fixed term counted once (design §5.5.2 "重なる層の和", "tick の時間の和").
     /// </summary>
-    /// <param name="points">The upper count of the points in the view, summed over the layer's parts.</param>
+    /// <param name="points">
+    /// The points the layer draws, summed over its parts: the upper count of the view, and on a clamping axis the points it
+    /// piles at the view's edges too (design §5.5.2 "クランプする軸" "数え方"); or the points a step draws, a share of them
+    /// (design §5.5.2 "予算と時間の段").
+    /// </param>
+    /// <param name="inView">The upper count of the view, summed over the parts: the points the overlap term takes.</param>
+    /// <param name="corner">The points piled at the view's corners, summed over the parts: 0 unless both axes clamp.</param>
+    /// <param name="edge">The points piled along the view's edges, summed over the parts: 0 unless an axis clamps.</param>
     /// <param name="diameter">The markers' diameter in physical pixels, whatever their shape.</param>
-    /// <param name="largestBin">The largest bin, in points a physical pixel.</param>
-    public static double Terms(long points, double diameter, double largestBin)
+    /// <param name="largestBin">The largest bin in the view, in points a physical pixel.</param>
+    public static double Terms(double points, double inView, double corner, double edge, double diameter, double largestBin)
     {
-        var n = points / PointsUnit;
         var area = Math.PI * diameter * diameter / 4;
+        var n = inView / PointsUnit;
         var overlap = n > 0 && largestBin > 0 ? Overlap * n * area * Math.Pow(largestBin, Exponent) : 0;
-        return (PerPoints * n) + overlap;
+        return (PerPoints * (points / PointsUnit)) + overlap + (Corner * (corner / PointsUnit)) + (Edge * (edge / PointsUnit) * area);
     }
 
     /// <summary>
@@ -1137,6 +1322,24 @@ internal static class DensityMath
     }
 
     /// <summary>
+    /// Returns the level to count a band beside the view at, on a clamping axis (design §5.5.2 "クランプする軸" "数え方"): the
+    /// deepest at which each of the band's two long edges cuts no more cells than the view's physical pixels along them, and
+    /// never deeper than the view's level, so that the work does not grow with the zoom.
+    /// </summary>
+    /// <param name="viewPixels">The view's physical pixels along the band's long edges.</param>
+    /// <param name="rootExtent">The root cell's extent along them, in the units of the band's length.</param>
+    /// <param name="length">The band's length along them.</param>
+    /// <param name="viewLevel">The level the view is counted at (<see cref="PixelLevel"/>).</param>
+    public static int BandLevel(double viewPixels, double rootExtent, double length, int viewLevel)
+    {
+        // A long edge cuts about length / (rootExtent · 2^-L) cells at level L: at most the pixels while 2^L ≤ pixels · rootExtent / length.
+        var ratio = Math.Abs(viewPixels) * rootExtent / length;
+        return !(length > 0) ? viewLevel
+            : !(ratio >= 1) ? 0
+            : Math.Min(viewLevel, Math.Clamp((int)Math.Floor(Math.Log2(ratio)), 0, 32));
+    }
+
+    /// <summary>
     /// Returns the area on the screen, in square physical pixels, of a bin of a cell's tile: the cell's extent over 256 on
     /// each axis times the physical pixels of a unit (design §5.5.2 "広さで正規化する").
     /// </summary>
@@ -1160,6 +1363,57 @@ internal static class DensityMath
     /// <param name="binArea">The area of a bin of the chosen level on the screen (<see cref="BinArea"/>).</param>
     public static double CellEstimate(long count, double extentX, double extentY, double perUnitX, double perUnitY, double binArea) =>
         Normalized(count, Math.Max(Math.Abs(extentX * perUnitX * (extentY * perUnitY)), binArea));
+
+    /// <summary>
+    /// Returns the area on the target, in square physical pixels, of the sector a cell of a polar panel's stretched space
+    /// covers (design §5.5.2 "予算と時間の段" "ρ", row R3e2): min(Δa, L) · π / L · ((r0 + c1)² − (r0 + c0)²), its radius pixels
+    /// [c0, c1] cut to [0, R − r0] first; 0 when nothing of them is left.
+    /// </summary>
+    /// <param name="angle">The cell's width Δa in angle pixels.</param>
+    /// <param name="c0">The cell's least radius pixel.</param>
+    /// <param name="c1">The cell's greatest radius pixel.</param>
+    /// <param name="polar">The panel's polar transform.</param>
+    public static double SectorArea(double angle, double c0, double c1, in PolarTransform polar)
+    {
+        var (low, high) = (Math.Max(0, c0), Math.Min(polar.Radius - polar.Inner, c1));
+        if (!(high > low) || !(angle > 0))
+        {
+            return 0;
+        }
+
+        var (inner, length) = (polar.Inner, (double)polar.Circumference);
+        return Math.Min(angle, length) * Math.PI / length * (((inner + high) * (inner + high)) - ((inner + low) * (inner + low)));
+    }
+
+    /// <summary>
+    /// Returns the points a square physical pixel of a polar panel's cell in the ring (design §5.5.2 "予算と時間の段" "ρ",
+    /// Issue #806 Decision 14): the cell's points over the area of its sector (<see cref="SectorArea"/>), at least a square
+    /// pixel. A cell that [0, R − r0] cuts gives its points over the sector of a band of its own radius width, placed in
+    /// the ring from where the cut starts and moved in to stay within it, so that a cell barely touching an edge has the
+    /// density it has inside, not its count over a sliver. A cell wider than the ring gives all its points over the band
+    /// from the inner edge, c from 0 to its width, which goes past the ring and is not cut to it (Decision 15). A cell
+    /// that does not touch the ring gives 0.
+    /// </summary>
+    /// <param name="count">The cell's points.</param>
+    /// <param name="angle">The cell's width Δa in angle pixels.</param>
+    /// <param name="c0">The cell's least radius pixel.</param>
+    /// <param name="c1">The cell's greatest radius pixel.</param>
+    /// <param name="polar">The panel's polar transform.</param>
+    public static double SectorDensity(long count, double angle, double c0, double c1, in PolarTransform polar)
+    {
+        var (span, width) = (polar.Radius - polar.Inner, c1 - c0);
+        if (c1 < 0 || c0 > span)
+        {
+            return 0;
+        }
+
+        // A cell inside the ring stays where it is; a cut one moves to the nearest place where all of it is in the ring, or
+        // to the inner edge when it is wider than the ring. The band's sector is not cut to the ring.
+        var low = Math.Clamp(c0, 0, Math.Max(0, span - width));
+        var (inner, length) = (polar.Inner + low, (double)polar.Circumference);
+        var area = Math.Min(angle, length) * Math.PI / length * (((inner + width) * (inner + width)) - (inner * inner));
+        return count / Math.Max(1, area);
+    }
 
     /// <summary>
     /// Returns a count normalized to the points of a square physical pixel: the count over the area of its bin or cell on

@@ -70,6 +70,12 @@ internal readonly struct PolarTransform
     /// <summary>Gets a value indicating whether x is the angle; otherwise y is.</summary>
     public bool ThetaIsX { get; }
 
+    /// <summary>Gets the angle of angle pixel 0 from 12 o'clock before the direction, in radians: the spec's <see cref="PolarCoordSpec.Start"/>.</summary>
+    public double Start => _start;
+
+    /// <summary>Gets a value indicating whether the angle runs clockwise on the target.</summary>
+    public bool Clockwise => _sigma > 0;
+
     /// <summary>
     /// Gets the widest span of angle pixels a trapezoid keeps: a hair under L, so that a full turn stays within 2π once
     /// rounded to float, where <see cref="RenderList.DrawSectors"/> drops a wider one.

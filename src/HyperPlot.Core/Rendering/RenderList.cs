@@ -34,6 +34,7 @@ public sealed class RenderList
     private PieceLineRecord[] _pieceLines = new PieceLineRecord[16];
     private PieceSegmentRecord[] _pieceSegments = new PieceSegmentRecord[16];
     private PieceLineCall[] _pieceLineCalls = new PieceLineCall[4];
+    private ResidentCellTurn[] _residentTurns = new ResidentCellTurn[64];
     private HighlightRegion[] _highlights = new HighlightRegion[2];
     private uint[] _highlightMasks = [];
     private int _highlightCount;
@@ -57,6 +58,7 @@ public sealed class RenderList
     private int _pieceSegmentCount;
     private int _pieceLineCallCount;
     private int _pieceCallStart = -1;
+    private int _residentTurnCount;
     private int _commandCount;
     private ClipRect _clip = ClipRect.All;
 
@@ -123,6 +125,9 @@ public sealed class RenderList
     /// <summary>Gets the recorded calls of piece lines, in order: each is one polar layer's segments, drawn in one call.</summary>
     internal ReadOnlySpan<PieceLineCall> PieceLineCalls => _pieceLineCalls.AsSpan(0, _pieceLineCallCount);
 
+    /// <summary>Gets the turns of the cells of the frame's polar runs (row R3e2): each polar run names where its cells' begin.</summary>
+    internal ReadOnlySpan<ResidentCellTurn> ResidentTurns => _residentTurns.AsSpan(0, _residentTurnCount);
+
     /// <summary>Gets every recorded command in order: each names a polyline, a text, a rectangle, a column trapezoid, a sector call, an image tile, or a call of markers.</summary>
     internal ReadOnlySpan<RenderCommand> Commands => _commands.AsSpan(0, _commandCount);
 
@@ -155,6 +160,7 @@ public sealed class RenderList
         _pieceSegmentCount = 0;
         _pieceLineCallCount = 0;
         _pieceCallStart = -1;
+        _residentTurnCount = 0;
         _highlightCount = 0;
         _highlightMaskCount = 0;
         _commandCount = 0;
@@ -319,6 +325,26 @@ public sealed class RenderList
         var first = _residentCellCount;
         _residentCellCount += count;
         cells = _residentCells.AsSpan(first, count);
+        return first;
+    }
+
+    /// <summary>
+    /// Makes room for the turns of one polar part's cells (design §5.5.2 "基準の画素", Issue #806 Decision 9), a turn a cell in
+    /// the order of its records, and returns where they begin: the caller fills them before it records the part's runs.
+    /// </summary>
+    /// <param name="count">The number of cells.</param>
+    /// <param name="turns">The turns to fill.</param>
+    /// <returns>The index of the first turn among the frame's.</returns>
+    internal int AddResidentTurns(int count, out Span<ResidentCellTurn> turns)
+    {
+        if (_residentTurnCount + count > _residentTurns.Length)
+        {
+            Array.Resize(ref _residentTurns, Math.Max(_residentTurnCount + count, _residentTurns.Length * 2));
+        }
+
+        var first = _residentTurnCount;
+        _residentTurnCount += count;
+        turns = _residentTurns.AsSpan(first, count);
         return first;
     }
 
@@ -1660,6 +1686,10 @@ internal readonly record struct ResidentCellRecord(uint BaseX, uint BaseY, float
 /// The number of the list's <see cref="HighlightRegion"/> whose outside the run fades, judged at each marker's center (row
 /// R3c); 0 for none.
 /// </param>
+/// <param name="Polar">
+/// The circle of a run of a polar panel (row R3e2), whose centers the cells place in the stretched space; the default, of
+/// <see cref="ResidentPolar.Length"/> 0, for a cartesian run.
+/// </param>
 internal readonly record struct ResidentMarkerRun(
     int Slot,
     int First,
@@ -1672,8 +1702,92 @@ internal readonly record struct ResidentMarkerRun(
     Vector2 ClampLow,
     Vector2 ClampHigh,
     ClipRect Clip,
-    int Highlight = 0
+    int Highlight = 0,
+    ResidentPolar Polar = default
 );
+
+/// <summary>
+/// The circle a polar run of resident markers is mapped to (design §5.5.2 "索引の道の polar" "写し方", row R3e2): the vertex
+/// shader takes a center's angle pixel a and radius pixel c in the stretched space to θ = σ · (Start + a / L · 2π) and r =
+/// r0 + c, as <see cref="PolarTransform.Map"/> does. The backend's pipeline keeps a table of the directions for each (L,
+/// Start, σ) (Issue #806 Decision 4): the run carries the three values, not the table.
+/// </summary>
+/// <param name="CenterX">The circle's center's x, in physical pixels of the target.</param>
+/// <param name="CenterY">The circle's center's y.</param>
+/// <param name="Inner">The inner radius r0, in physical pixels.</param>
+/// <param name="Outer">The greatest radius pixel drawn: R − r0 and <see cref="PolarTransform.OuterTolerance"/> more.</param>
+/// <param name="Length">The length L of the outer circle in whole pixels, ⌈2πR⌉: the angle pixels of a turn; 0 for no circle.</param>
+/// <param name="Start">The angle of angle pixel 0 from 12 o'clock, in radians, before the direction: <see cref="PolarCoordSpec.Start"/>.</param>
+/// <param name="Clockwise">Whether the angle runs clockwise on the target: σ is 1, otherwise −1.</param>
+/// <param name="ThetaIsY">Whether y is the angle; otherwise x is.</param>
+/// <param name="Turns">Where the part's cells' turns begin in <see cref="RenderList.ResidentTurns"/>: a point's cell number is added to it.</param>
+internal readonly record struct ResidentPolar(
+    double CenterX,
+    double CenterY,
+    int Inner,
+    double Outer,
+    int Length,
+    double Start,
+    bool Clockwise,
+    bool ThetaIsY,
+    int Turns = 0
+)
+{
+    /// <summary>Returns the circle of a panel's polar transform.</summary>
+    public static ResidentPolar Of(in PolarTransform polar) =>
+        new(
+            polar.CenterX,
+            polar.CenterY,
+            polar.Inner,
+            polar.Radius - polar.Inner + PolarTransform.OuterTolerance,
+            polar.Circumference,
+            polar.Start,
+            polar.Clockwise,
+            !polar.ThetaIsX
+        );
+
+    /// <summary>
+    /// Returns the table of the directions of a circle of (L, Start, σ) into a span of L entries (design §5.5.2 "表"): the
+    /// (sin θ_k, cos θ_k) of θ_k = σ · (Start + 2πk / L) for k from 0 to L − 1, computed in double and rounded to float.
+    /// </summary>
+    public static void Table(int length, double start, bool clockwise, Span<Vector2> table)
+    {
+        var sigma = clockwise ? 1.0 : -1.0;
+        for (var k = 0; k < length; k++)
+        {
+            var theta = sigma * (start + (2 * Math.PI * k / length));
+            table[k] = new Vector2((float)Math.Sin(theta), (float)Math.Cos(theta));
+        }
+    }
+}
+
+/// <summary>
+/// The units of a turn of a polar cell's angle axis, U = L ÷ |scale|, its scale the pixels of a unit in double, of which its
+/// record holds the float (design §5.5.2 "基準の画素", Issue #806 Decision 9): the vertex shader takes ⌊d ÷ Whole⌋ turns out
+/// of a point's units d from the cell's base before d becomes a float, so that a point many turns from the base keeps the
+/// precision of a point inside a turn. U is of the scale in double, so that the turns taken out are turns of the true map,
+/// not of the float scale, which is off by up to 2^-24 of itself. 8 bytes, laid out as the HLSL uint2 of Markers.hlsl, the
+/// fraction as its bits.
+/// </summary>
+/// <param name="Whole">⌊U⌋; 0 for a cell no point of which lies a turn from its base (U of 2^32 or more), or an angle axis that clamps.</param>
+/// <param name="Fraction">U − ⌊U⌋.</param>
+internal readonly record struct ResidentCellTurn(uint Whole, float Fraction)
+{
+    /// <summary>Returns the turn of a cell of a scale, the pixels of a unit of its record on the angle axis, and a turn of L pixels.</summary>
+    /// <param name="scale">The pixels of a unit in double, signed; 0 or not finite for a cell of no extent.</param>
+    /// <param name="length">L, the pixels of a turn; 0 for an axis that wraps nothing.</param>
+    public static ResidentCellTurn Of(double scale, int length)
+    {
+        var units = length > 0 && double.IsFinite(scale) && scale != 0 ? length / Math.Abs(scale) : double.PositiveInfinity;
+        if (!(units < SpatialSnapshot.CellUnits))
+        {
+            return default;
+        }
+
+        var whole = Math.Floor(units);
+        return new ResidentCellTurn((uint)whole, (float)(units - whole));
+    }
+}
 
 /// <summary>
 /// The region of a selection that a highlight keeps (design §6.4 "生の点の強調", "密度の強調", row R3c, Issue #471 Decisions 6, 7,

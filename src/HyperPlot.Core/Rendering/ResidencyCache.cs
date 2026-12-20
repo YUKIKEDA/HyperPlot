@@ -771,9 +771,6 @@ public sealed class ResidencyCache
 
         /// <summary>Gets or sets a value indicating whether the plan's last post had a layer drawing raw points on a trial.</summary>
         public bool PostTrial { get; set; }
-
-        /// <summary>Gets or sets a value indicating whether the plan's last post drew a Points layer (decision 39).</summary>
-        public bool PostPoints { get; set; }
     }
 
     /// <summary>The slots of one format: a slot holds a raster tile or, in the <see cref="Format.Float"/> pool, a density tile.</summary>

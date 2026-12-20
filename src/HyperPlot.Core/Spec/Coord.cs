@@ -23,7 +23,9 @@ public sealed record CartesianCoordSpec : CoordSpec
 /// <summary>
 /// The polar coordinate system (design §4.4, row G11): one data axis runs around a circle in the panel's center, and the
 /// other from the circle's inner radius out to its outer one. A full turn is drawn. The scales stay with their data, reverse
-/// and clamp included.
+/// and clamp included. A point layer of more than 131,072 rows is drawn from a spatial index, as raw points, up to
+/// 10,000,000 rows (requirement G-7, design §5.5.2 "索引の道の polar（行 R3e2）"); a layer of more rows throws
+/// <see cref="InvalidOperationException"/> when the plot is compiled.
 /// </summary>
 public sealed record PolarCoordSpec : CoordSpec
 {

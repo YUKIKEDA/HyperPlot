@@ -168,11 +168,18 @@ internal sealed class IndexedPointPlan : LayerPlan
     private bool _drawsDensity;
 
     // What the scan before the recording found (design §5.5.2 "`Auto` の切り替え", Issue #472's decision of 2026-11-22): the
-    // frame it ran in, whether it read a full snapshot, the upper count of the view, the largest bin, and the positions of
+    // frame it ran in, whether it read a full snapshot, the upper counts of the points drawn, of the view, and of the piles a
+    // clamping axis puts at the view's corners and edges (Issue #712), the largest bin, and the positions of
     // the resident cells whose points the view draws.
     private long _scanFrame = -1;
     private bool _scanFull;
+
+    // Whether the last scan was of a polar panel (row R3e2): the part draws raw points on the panel's circle, never a density.
+    private bool _polar;
     private long _scanCount;
+    private long _scanInView;
+    private long _scanCorner;
+    private long _scanEdge;
     private double _largestBin;
     private double _estimate;
     private int[] _visible = new int[64];
@@ -187,6 +194,9 @@ internal sealed class IndexedPointPlan : LayerPlan
     // The cells' records of this frame's view (design §5.5.2 "セルの表"), written by the same walk that finds the visible
     // cells, and copied into the list when the part records raw points.
     private ResidentCellRecord[] _records = new ResidentCellRecord[64];
+
+    // A polar part's cells' turns on the angle axis, one a record (design §5.5.2 "基準の画素", Issue #806 Decision 9).
+    private ResidentCellTurn[] _turns = new ResidentCellTurn[64];
 
     // The density's color table of the layer's own color, made again when the color changes.
     private ColorMap? _ramp;
@@ -235,8 +245,30 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// <summary>Gets the positions of the resident cells the last scan found the view draws, in the copy's order. Tests only.</summary>
     internal ReadOnlySpan<int> VisibleCells => _visible.AsSpan(0, _visibleCount);
 
-    /// <summary>Gets the upper count of the view the scan of this frame found, on a full snapshot; 0 otherwise.</summary>
+    /// <summary>
+    /// Gets the upper count of the points the part draws the scan of this frame found, on a full snapshot; 0 otherwise: the
+    /// view's, and on a clamping axis the view widened to the data's range on that axis, every point when both clamp (design
+    /// §5.5.2 "クランプする軸" "数え方").
+    /// </summary>
     internal long ScannedCount => _scanCount;
+
+    /// <summary>
+    /// Gets the upper count of the view itself the scan of this frame found (design §5.5.2 "クランプする軸" "数え方"): the
+    /// points the overlap term takes, which on a clamping axis are fewer than <see cref="ScannedCount"/>; 0 off a full snapshot.
+    /// </summary>
+    internal long ScannedInView => _scanInView;
+
+    /// <summary>
+    /// Gets the points the scan of this frame found piled at the view's corners (design §5.5.2 "端の山"): when both axes
+    /// clamp, the snapshot's points less the lower counts of the view and of its four bands; 0 otherwise.
+    /// </summary>
+    internal long ScannedCorner => _scanCorner;
+
+    /// <summary>
+    /// Gets the points the scan of this frame found piled along the view's edges (design §5.5.2 "端の山"): the upper counts
+    /// of the bands beside the view on each clamping axis; 0 when no axis clamps.
+    /// </summary>
+    internal long ScannedEdge => _scanEdge;
 
     /// <summary>
     /// Gets the bytes the part needs to draw raw points in the view the scan of this frame found (design §5.5.2 "予算"): the
@@ -429,14 +461,25 @@ internal sealed class IndexedPointPlan : LayerPlan
             return;
         }
 
-        var x = new AxisMap(context.X, context.Transform, ofX: true, snapshot.XRange.Origin);
-        var y = new AxisMap(context.Y, context.Transform, ofX: false, snapshot.YRange.Origin);
+        var x = AxisMap.Of(context, ofX: true, snapshot.XRange.Origin);
+        var y = AxisMap.Of(context, ofX: false, snapshot.YRange.Origin);
         var list = context.List;
 
         // The cells' records the scan before the recording wrote for this view (design §5.5.2 "記録の前の走査").
         var offset = list.AddResidentCells(cells.Length, out var records);
         _records.AsSpan(0, cells.Length).CopyTo(records);
+
+        // A polar panel's runs carry its circle, which the vertex shader maps the stretched space's centers to, and where its
+        // cells' turns begin (row R3e2).
+        var polar = default(ResidentPolar);
+        if (context.Polar)
+        {
+            polar = ResidentPolar.Of(context.PolarMap) with { Turns = list.AddResidentTurns(cells.Length, out var turns) };
+            _turns.AsSpan(0, cells.Length).CopyTo(turns);
+        }
+
         var color = point.Color ?? SeriesColor;
+
         var style = new ResidentMarkerRun(
             Slot: -1,
             First: 0,
@@ -449,7 +492,8 @@ internal sealed class IndexedPointPlan : LayerPlan
             ClampLow: new Vector2(x.ClampLow, y.ClampLow),
             ClampHigh: new Vector2(x.ClampHigh, y.ClampHigh),
             Clip: default,
-            Highlight: context.Highlight
+            Highlight: context.Highlight,
+            Polar: polar
         );
         var pages = context.Images.Points;
 
@@ -500,8 +544,12 @@ internal sealed class IndexedPointPlan : LayerPlan
         run.Draw(list, style);
     }
 
-    /// <summary>Returns the step the layer draws at this frame (design §5.5.2 "`Points` と予算"): its switch's for a <see cref="PointDraw.Points"/> layer, every point otherwise.</summary>
-    private int StepOf(PointLayerSpec point) => point.Draw == PointDraw.Points ? Math.Max(0, _switch.Step) : 0;
+    /// <summary>
+    /// Returns the step the layer draws at this frame (design §5.5.2 "`Points` と予算", "予算と時間の段"): its switch's for a
+    /// <see cref="PointDraw.Points"/> layer and for a polar one, which the budget thins whatever its drawing (row R3e2);
+    /// every point otherwise.
+    /// </summary>
+    private int StepOf(PointLayerSpec point) => point.Draw == PointDraw.Points || _polar ? _switch.DrawnStep : 0;
 
     /// <summary>Returns the points of a snapshot the part draws at the last recording's step, in the blocks of its pages (design §6.3).</summary>
     private DrawnPoints DrawnOf(SpatialSnapshot snapshot) => new(snapshot.PointCount, Block, _drawnStep, StepsPerHalving);
@@ -839,7 +887,8 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// <summary>
     /// Scans the part before any layer of the frame records (design §5.5.2 "`Auto` の切り替え", Issue #472's decision of
     /// 2026-11-22), once a frame, in the panel's context: on a coarse snapshot, the coarse density's piece; on a full one,
-    /// the upper count of the view and the density's pieces and their top, for <see cref="PointDraw.Auto"/>, and one walk
+    /// the upper counts of the view and of the bands beside it on a clamping axis (<see cref="CountView"/>) and the density's
+    /// pieces and their top, for <see cref="PointDraw.Auto"/>, and one walk
     /// over the resident cells, which finds the cells whose points the view draws and the estimate of the largest bin from
     /// them. The largest bin is the pieces' top once the tiles have come, and the estimate before. A
     /// <see cref="PointDraw.Points"/> layer plans no piece and a <see cref="PointDraw.Density"/> one walks no cell.
@@ -848,6 +897,8 @@ internal sealed class IndexedPointPlan : LayerPlan
     {
         var point = (PointLayerSpec)Spec;
         (_scanFrame, _scanFull, _scanCount, _largestBin, _estimate, _needed) = (context.Images.Stage, false, 0, 0, 0, 0);
+        (_scanInView, _scanCorner, _scanEdge) = (0, 0, 0);
+        _polar = context.Polar;
         _switch.Enter(context, point);
         (_pieceCount, _top, _visibleCount) = (0, 0, 0);
         var snapshot = _snapshot ?? _coarse;
@@ -856,8 +907,22 @@ internal sealed class IndexedPointPlan : LayerPlan
             return;
         }
 
-        var x = new AxisMap(context.X, context.Transform, ofX: true, snapshot.XRange.Origin);
-        var y = new AxisMap(context.Y, context.Transform, ofX: false, snapshot.YRange.Origin);
+        var x = AxisMap.Of(context, ofX: true, snapshot.XRange.Origin);
+        var y = AxisMap.Of(context, ofX: false, snapshot.YRange.Origin);
+        if (_polar)
+        {
+            // A polar part has no density (design §5.5.2 "索引の道の polar", row R3e2): its coarse snapshot plans no piece,
+            // and its full one only walks the cells, whatever its drawing.
+            if (snapshot.Stage == SpatialStage.Full)
+            {
+                _scanFull = true;
+                ScanPolarCells(snapshot.ResidentCells, x, y, point.Size * context.Scale, context.PolarMap);
+                _needed = NeededOf(snapshot, snapshot.ResidentCells, _visible.AsSpan(0, _visibleCount));
+            }
+
+            return;
+        }
+
         var (_, _, rangeX, rangeY) = snapshot.CellBox(0, 0);
         _tileLevel = DensityMath.TileLevel(rangeX * x.PerUnit, rangeY * y.PerUnit);
         if (snapshot.Stage != SpatialStage.Full)
@@ -873,23 +938,88 @@ internal sealed class IndexedPointPlan : LayerPlan
             _top = PlanPieces(snapshot, view, x, y);
         }
 
-        if (point.Draw == PointDraw.Auto)
-        {
-            var count = snapshot.Count(view, DensityMath.PixelLevel(rangeX * x.PerUnit, rangeY * y.PerUnit));
-            _scanCount = count.Inside + count.Touching;
-        }
-
+        // A Points layer counts its view too: its predicted time is a term of the estimate of the clock's ratio (design
+        // §5.5.2 "比を取るフレーム", Issue #806 Decision 6).
         if (point.Draw != PointDraw.Density)
         {
+            CountView(snapshot, view, x, y, rangeX, rangeY);
             var binArea = DensityMath.BinArea(Math.ScaleB(rangeX, -_tileLevel), Math.ScaleB(rangeY, -_tileLevel), x.PerUnit, y.PerUnit);
             ScanCells(snapshot.ResidentCells, x, y, point.Size * context.Scale, binArea);
             _needed = NeededOf(snapshot, snapshot.ResidentCells, _visible.AsSpan(0, _visibleCount));
         }
 
+        // The largest bin: an Auto layer's is the pieces' top once the tiles have come; a Points layer plans no piece, so
+        // its is the estimate from the resident cells (Issue #806 Decision 6).
         _largestBin =
-            point.Draw != PointDraw.Auto ? 0
-            : snapshot.Tiles is null ? _estimate
+            point.Draw == PointDraw.Density ? 0
+            : point.Draw == PointDraw.Points || snapshot.Tiles is null ? _estimate
             : _top;
+    }
+
+    /// <summary>
+    /// Counts the points the part draws as raw points (design §5.5.2 "クランプする軸" "数え方", Issue #712): the view at the
+    /// level whose cells are about a physical pixel wide, and on each clamping axis the two bands from the view's ends to the
+    /// data's, the view's span on the other axis, each at <see cref="DensityMath.BandLevel"/>, so that the work stays
+    /// bounded by the view's pixels however deep the zoom.
+    /// </summary>
+    private void CountView(SpatialSnapshot snapshot, in SpatialRect view, in AxisMap x, in AxisMap y, double rangeX, double rangeY)
+    {
+        var level = DensityMath.PixelLevel(rangeX * x.PerUnit, rangeY * y.PerUnit);
+        var count = snapshot.Count(view, level);
+        _scanInView = count.Inside + count.Touching;
+        long edge = 0;
+        var inside = count.Inside;
+        if (x.Clamps)
+        {
+            var pixels = x.PerUnit * (view.XMax - view.XMin);
+            var (lower, upper) = (snapshot.XRange.Lower, snapshot.XRange.Upper);
+            if (lower < view.XMin)
+            {
+                var band = snapshot.Count(
+                    new SpatialRect(lower, Math.BitDecrement(view.XMin), view.YMin, view.YMax),
+                    DensityMath.BandLevel(pixels, rangeX, view.XMin - lower, level)
+                );
+                (edge, inside) = (edge + band.Inside + band.Touching, inside + band.Inside);
+            }
+
+            if (upper > view.XMax)
+            {
+                var band = snapshot.Count(
+                    new SpatialRect(Math.BitIncrement(view.XMax), upper, view.YMin, view.YMax),
+                    DensityMath.BandLevel(pixels, rangeX, upper - view.XMax, level)
+                );
+                (edge, inside) = (edge + band.Inside + band.Touching, inside + band.Inside);
+            }
+        }
+
+        if (y.Clamps)
+        {
+            var pixels = y.PerUnit * (view.YMax - view.YMin);
+            var (lower, upper) = (snapshot.YRange.Lower, snapshot.YRange.Upper);
+            if (lower < view.YMin)
+            {
+                var band = snapshot.Count(
+                    new SpatialRect(view.XMin, view.XMax, lower, Math.BitDecrement(view.YMin)),
+                    DensityMath.BandLevel(pixels, rangeY, view.YMin - lower, level)
+                );
+                (edge, inside) = (edge + band.Inside + band.Touching, inside + band.Inside);
+            }
+
+            if (upper > view.YMax)
+            {
+                var band = snapshot.Count(
+                    new SpatialRect(view.XMin, view.XMax, Math.BitIncrement(view.YMax), upper),
+                    DensityMath.BandLevel(pixels, rangeY, upper - view.YMax, level)
+                );
+                (edge, inside) = (edge + band.Inside + band.Touching, inside + band.Inside);
+            }
+        }
+
+        // Both axes clamping draw every point: what is in neither the view nor a band lies outside on both axes, at a corner.
+        var both = x.Clamps && y.Clamps;
+        _scanEdge = edge;
+        _scanCorner = both ? Math.Max(0, snapshot.PointCount - inside) : 0;
+        _scanCount = both ? snapshot.PointCount : _scanInView + edge;
     }
 
     /// <summary>
@@ -910,7 +1040,7 @@ internal sealed class IndexedPointPlan : LayerPlan
     {
         if (_snapshot is null)
         {
-            return (_coarse is not null) != _drawsDensity;
+            return (_coarse is not null && !_polar) != _drawsDensity;
         }
 
         // A Points layer over the budget draws again at a new step (design §5.5.2 "`Points` と予算").
@@ -964,6 +1094,63 @@ internal sealed class IndexedPointPlan : LayerPlan
     }
 
     /// <summary>
+    /// Walks the resident cells of a polar panel once (design §5.5.2 "索引の道の polar" "セルを間引かない", "ρ", row R3e2):
+    /// writes each cell's record of the view, its angle axis's base pixel wrapped into [0, L) unless the axis clamps
+    /// (<see cref="AxisMap.Of"/>); keeps the cells whose points the recording draws, every cell whose box reaches the radius
+    /// pixels drawn widened by a marker's reach, whatever its angle; and takes the load of the time step: n, the points of
+    /// the cells drawn, and ρ, the greatest density in the ring (<see cref="DensityMath.SectorDensity"/>, Issue #806
+    /// Decision 14) of the cells that touch [0, R − r0] without the reach (Decision 7).
+    /// </summary>
+    private void ScanPolarCells(ReadOnlySpan<ResidentCell> cells, in AxisMap x, in AxisMap y, float diameter, in PolarTransform polar)
+    {
+        if (_visible.Length < cells.Length)
+        {
+            _visible = new int[Math.Max(cells.Length, _visible.Length * 2)];
+            _records = new ResidentCellRecord[_visible.Length];
+        }
+
+        if (_turns.Length < cells.Length)
+        {
+            _turns = new ResidentCellTurn[Math.Max(cells.Length, _turns.Length * 2)];
+        }
+
+        var reach = (diameter / 2) + 0.5;
+        var (angle, radius) = polar.ThetaIsX ? (x, y) : (y, x);
+        var reachRadius = radius.UnitsOf(reach);
+        var (count, points, rho) = (0, 0L, 0.0);
+        for (var c = 0; c < cells.Length; c++)
+        {
+            ref readonly var cell = ref cells[c];
+            var (baseX, pixelX, scaleX) = x.Place(cell.CornerX, cell.ExtentX);
+            var (baseY, pixelY, scaleY) = y.Place(cell.CornerY, cell.ExtentY);
+            _records[c] = new ResidentCellRecord(baseX, baseY, pixelX, pixelY, scaleX, scaleY);
+            var (angleCorner, angleExtent, radiusCorner, radiusExtent) = polar.ThetaIsX
+                ? (cell.CornerX, cell.ExtentX, cell.CornerY, cell.ExtentY)
+                : (cell.CornerY, cell.ExtentY, cell.CornerX, cell.ExtentX);
+
+            // The turn by the scale in double: the record's float scale is off by up to 2^-24 of itself, which a turn of it
+            // would carry over every turn it takes out.
+            _turns[c] = ResidentCellTurn.Of(angle.PerUnit * angleExtent / SpatialSnapshot.CellUnits, angle.Turn);
+            if (radius.Sees(radiusCorner, radiusExtent, reachRadius))
+            {
+                _visible[count++] = c;
+                points += cell.Count;
+            }
+
+            if (radius.Touches(radiusCorner, radiusExtent))
+            {
+                var (c0, c1) = (radius.Pixel(radiusCorner), radius.Pixel(radiusCorner + radiusExtent));
+                rho = Math.Max(
+                    rho,
+                    DensityMath.SectorDensity(cell.Count, Math.Abs(angleExtent * angle.PerUnit), Math.Min(c0, c1), Math.Max(c0, c1), polar)
+                );
+            }
+        }
+
+        (_visibleCount, _scanCount, _largestBin) = (count, points, rho);
+    }
+
+    /// <summary>
     /// Returns the bytes of the pages that hold a block of the cells the recording draws (design §5.5.2 "予算"): each page's
     /// whole contents, 12 bytes a point, once, as the residency cache holds pages whole. The cells come in the copy's order,
     /// so their pages do too.
@@ -993,11 +1180,12 @@ internal sealed class IndexedPointPlan : LayerPlan
 
     /// <summary>
     /// Sets whether the part draws a density this frame, and returns the top of its pieces, for the top of the scale: 0
-    /// when it draws none. A part on its coarse snapshot draws the coarse density whatever the layer's drawing.
+    /// when it draws none. A part on its coarse snapshot draws the coarse density whatever the layer's drawing, unless it is
+    /// polar: a polar part draws no density, and nothing before its first full snapshot (row R3e2).
     /// </summary>
     internal double PlanDensity(bool density)
     {
-        _drawsDensity = _snapshot is null ? _coarse is not null : density;
+        _drawsDensity = !_polar && (_snapshot is null ? _coarse is not null : density);
         return _drawsDensity ? _top : 0;
     }
 
@@ -1333,6 +1521,11 @@ internal sealed class IndexedPointPlan : LayerPlan
         private readonly long _origin;
         private readonly IScale? _scale;
 
+        // A polar panel's angle axis (row R3e2): it culls no cell, and unless it clamps, its records' base pixels are
+        // wrapped into [0, L), the turn L given; 0 for an axis that wraps nothing.
+        private readonly bool _angle;
+        private readonly double _turn;
+
         /// <summary>Gets the view's lower end as a difference from the snapshot's origin.</summary>
         public double Low => _low;
 
@@ -1342,12 +1535,16 @@ internal sealed class IndexedPointPlan : LayerPlan
         /// <summary>Gets the physical pixels of one unit of the scale space, signed.</summary>
         public double PerUnit => _perUnit;
 
+        /// <summary>Gets a value indicating whether the axis clamps: the raw points outside the view are drawn at its ends.</summary>
+        public bool Clamps => _clamps;
+
         /// <summary>Returns the pixel of a difference from the snapshot's origin along this axis.</summary>
         public double Pixel(double difference) => Map(difference + _shift);
 
-        public AxisMap(in GeomFrame.Axis axis, CartesianTransform transform, bool ofX, long snapshotOrigin)
+        public AxisMap(in GeomFrame.Axis axis, CartesianTransform transform, bool ofX, long snapshotOrigin, bool angle = false, int turn = 0)
         {
             (_transform, _ofX, _clamps, _origin, _scale) = (transform, ofX, axis.Clamp, snapshotOrigin, axis.Transform);
+            (_angle, _turn) = (angle, angle && !axis.Clamp ? turn : 0);
 
             // The copy's values are differences from the snapshot's origin; the transform takes differences from the domain's.
             _shift = ScaleSpace.Difference(snapshotOrigin, axis.Domain.Origin);
@@ -1366,6 +1563,26 @@ internal sealed class IndexedPointPlan : LayerPlan
         public float ClampLow { get; }
 
         public float ClampHigh { get; }
+
+        /// <summary>
+        /// Returns the map of an axis of the panel a recording or a scan is in: of the stretched space in a polar panel, where
+        /// the angle's axis culls no cell and, unless it clamps, wraps its records' base pixels into [0, L) (design §5.5.2
+        /// "索引の道の polar" "基準の画素", "値を定義域に留める角度の軸", "セルを間引かない", Issue #806 Decisions 1 and 4).
+        /// </summary>
+        public static AxisMap Of(RecordContext context, bool ofX, long snapshotOrigin)
+        {
+            var axis = ofX ? context.X : context.Y;
+            if (!context.Polar)
+            {
+                return new AxisMap(axis, context.Transform, ofX, snapshotOrigin);
+            }
+
+            var polar = context.PolarMap;
+            return new AxisMap(axis, context.Transform, ofX, snapshotOrigin, angle: polar.ThetaIsX == ofX, turn: polar.Circumference);
+        }
+
+        /// <summary>Gets the pixels L of a turn of a polar panel's angle axis that does not clamp; 0 for any other axis.</summary>
+        public int Turn => (int)_turn;
 
         /// <summary>Returns a pixel held where the axis clamps, as the vertex shader holds a center (row R3c).</summary>
         public double Held(double pixel) => Math.Clamp(pixel, ClampLow, ClampHigh);
@@ -1410,7 +1627,8 @@ internal sealed class IndexedPointPlan : LayerPlan
         /// <param name="corner">The cell's lower corner on this axis, as a difference from the snapshot's origin.</param>
         /// <param name="extent">The cell's extent on this axis.</param>
         /// <param name="reach">A marker's reach on this axis, in its units (<see cref="UnitsOf"/>).</param>
-        public bool Sees(double corner, double extent, double reach) => _clamps || (corner <= _high + reach && corner + extent >= _low - reach);
+        public bool Sees(double corner, double extent, double reach) =>
+            _clamps || _angle || (corner <= _high + reach && corner + extent >= _low - reach);
 
         /// <summary>
         /// Returns whether a cell touches the view on this axis, whether or not the axis clamps (design §5.5.2 "密度タイルが付く前"):
@@ -1428,7 +1646,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         {
             if (!(extent > 0))
             {
-                return (0, (float)Map(corner + _shift), 0);
+                return (0, Wrapped(Map(corner + _shift)), 0);
             }
 
             var unit = Math.Floor((_low - corner) / extent * SpatialSnapshot.CellUnits);
@@ -1437,7 +1655,24 @@ internal sealed class IndexedPointPlan : LayerPlan
                 : unit > 0 ? (uint)unit
                 : 0;
             var value = corner + (at / SpatialSnapshot.CellUnits * extent);
-            return (at, (float)Map(value + _shift), (float)(_perUnit * extent / SpatialSnapshot.CellUnits));
+            return (at, Wrapped(Map(value + _shift)), (float)(_perUnit * extent / SpatialSnapshot.CellUnits));
+        }
+
+        /// <summary>
+        /// Returns a base pixel wrapped into [0, L) in double before it becomes a float, on an angle axis that does not clamp
+        /// (design §5.5.2 "基準の画素"): an angle pixel L on draws the same place, and a float far from 0 loses the fraction
+        /// of a pixel the angle needs. A pixel just under L that rounds to L as a float becomes 0, the same angle. Any other
+        /// axis keeps it.
+        /// </summary>
+        private float Wrapped(double pixel)
+        {
+            if (!(_turn > 0) || !double.IsFinite(pixel))
+            {
+                return (float)pixel;
+            }
+
+            var wrapped = (float)(pixel - (Math.Floor(pixel / _turn) * _turn));
+            return wrapped < _turn ? wrapped : 0;
         }
 
         private double Map(double difference) => _ofX ? _transform.MapX(difference) : _transform.MapY(difference);

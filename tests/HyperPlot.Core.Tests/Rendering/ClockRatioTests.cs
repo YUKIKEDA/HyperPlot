@@ -168,7 +168,7 @@ public sealed class ClockRatioTests : IDisposable
         var plan = new ResidencyCache.SharingPlan(1);
         foreach (var (frame, estimate) in new[] { (1L, 8.0), (2L, 16.0), (3L, 32.0), (4L, 64.0) })
         {
-            tick.Post(plan, estimate - PredictedTime.Fixed, raw: true, trial: false, points: false);
+            tick.Post(plan, estimate - PredictedTime.Fixed, raw: true, trial: false);
             tick.Pair(frame);
         }
 
@@ -327,7 +327,7 @@ public sealed class ClockRatioTests : IDisposable
         Fed(tick, plan, 2);
         Fed(tick, plan, 2);
         Close(tick, plan, 8);
-        tick.Post(plan, 8, raw: true, trial: false, points: false);
+        tick.Post(plan, 8, raw: true, trial: false);
         tick.EndTrial();
 
         backend.Images.Reset();
@@ -386,7 +386,7 @@ public sealed class ClockRatioTests : IDisposable
         var backend = Backend();
         var user = 0L;
         backend.Tick.Enter(ref user, Mark());
-        backend.Tick.Post(new ResidencyCache.SharingPlan(1), 10 - PredictedTime.Fixed, raw: true, trial: false, points: false);
+        backend.Tick.Post(new ResidencyCache.SharingPlan(1), 10 - PredictedTime.Fixed, raw: true, trial: false);
         using (backend.BeginFrame())
         {
             using (backend.BeginFrame()) { }
@@ -431,8 +431,56 @@ public sealed class ClockRatioTests : IDisposable
     }
 
     /// <summary>
-    /// No ratio comes from a frame with no Auto layer on raw points or under the floor (design §5.5.2 "比を取るフレーム"): a
-    /// Points layer, a Density layer, an Auto layer drawn as a density, and an Auto layer of 3 ms; one of 6 ms gives one.
+    /// The estimate of a frame whose Auto layer clamps both axes takes the terms of the piles at the view's corners and edges
+    /// too (design §5.5.2 "比を取るフレーム", "端の山", §10 R3b3 row).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine of one Auto layer on a null backend whose view is [30, 60]² with both axes clamping, settled at 1 DIP,
+    ///   then sized to 6 ms with its piles.
+    ///
+    /// Steps:
+    /// - Draw a frame with a mark; give it 9 ms.
+    ///
+    /// Expected:
+    /// - The layer draws raw points at 6 ms with piles at the corners and edges; the fed ratio is 9 over 1.56 plus the
+    ///   layer's terms, which are more than the terms of its view's points alone.
+    /// </remarks>
+    [Fact]
+    public void Frame_ClampingLayer_EstimateTakesThePiles()
+    {
+        var backend = Backend();
+        var table = Table(Count);
+        PlotSpec Clamped(float size) =>
+            Spec(table, Auto(table, 0, size)) with
+            {
+                ScaleX = Scale.Linear().WithDomain(30, 60) with { Clamp = true },
+                ScaleY = Scale.Linear().WithDomain(30, 60) with { Clamp = true },
+            };
+
+        using var engine = Engine(backend, Clamped(1));
+        Settle(backend, engine);
+        var choice = Layer(engine).Switch;
+        var (count, (inView, corner, edge), bin) = (choice.LastCount, choice.LastCounts, choice.LastLargestBin);
+        var unit = PredictedTime.PointsUnit;
+        var rest = 6 - PredictedTime.Fixed - (PredictedTime.PerPoints * count / unit) - (PredictedTime.Corner * corner / unit);
+        var perArea = (PredictedTime.Overlap * inView / unit * Math.Pow(bin, PredictedTime.Exponent)) + (PredictedTime.Edge * edge / unit);
+        var size = (float)Math.Sqrt(rest / perArea * 4 / Math.PI);
+        engine.SetPlot(Clamped(size));
+        Draw(backend, engine);
+        backend.Deliver(backend.OuterFrame, 9);
+
+        choice = Layer(engine).Switch;
+        Assert.True(choice.LastCounts.Corner > 0 && choice.LastCounts.Edge > 0);
+        Assert.Equal((false, 6), (Layer(engine).DrewDensity, Math.Round(choice.LastTime, 4)));
+        Assert.Equal(9 / (PredictedTime.Fixed + choice.Terms), backend.Tick.LastFed);
+        Assert.True(PredictedTime.Terms(choice.LastCounts.InView, choice.LastCounts.InView, 0, 0, size, choice.LastLargestBin) < choice.Terms);
+    }
+
+    /// <summary>
+    /// No ratio comes from a frame with no layer on raw points or under the floor (design §5.5.2 "比を取るフレーム"): a
+    /// Density layer, an Auto layer drawn as a density, and an Auto layer of 3 ms; one of 6 ms gives one. A Points layer
+    /// gives one (Issue #806 Decision 5, Frame_PointsOrPolarAlone_GivesARatio).
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -440,11 +488,11 @@ public sealed class ClockRatioTests : IDisposable
     ///   later frame.
     ///
     /// Steps:
-    /// - Draw a frame with a mark of each: the layer as Points at 6 ms, as Density, as Auto with a threshold of 1, as Auto
-    ///   at 3 ms, as Auto at 6 ms.
+    /// - Draw a frame with a mark of each: the layer as Density, as Auto with a threshold of 1, as Auto at 3 ms, as Auto at
+    ///   6 ms.
     ///
     /// Expected:
-    /// - The ring holds no pair after the first four, and one after the last.
+    /// - The ring holds no pair after the first three, and one after the last.
     /// </remarks>
     [Fact]
     public void Frame_NoRawAutoLayerOrUnderTheFloor_GivesNoRatio()
@@ -458,10 +506,6 @@ public sealed class ClockRatioTests : IDisposable
         foreach (
             var layer in new[]
             {
-                Auto(table, 0, six) with
-                {
-                    Draw = PointDraw.Points,
-                },
                 Auto(table, 0, six) with
                 {
                     Draw = PointDraw.Density,
@@ -481,77 +525,200 @@ public sealed class ClockRatioTests : IDisposable
             held.Add(backend.Tick.PairsHeld);
         }
 
-        Assert.Equal([0, 0, 0, 0, 1], held);
+        Assert.Equal([0, 0, 0, 1], held);
     }
 
     /// <summary>
-    /// A Points layer of any plan keeps its outermost frame out of the ratio (design §5.5.2 "比を取るフレーム", Issue #759
-    /// decision 39, until row R3e2): the estimate holds no time of it, so a raw Auto layer drawn with it gives no ratio, and
-    /// neither does one whose frame holds another plan's Points layer; the Auto layer alone gives one.
+    /// The estimate takes the terms of the Points and polar layers at the steps they draw, and the tick's sum does not (design
+    /// §5.5.2 "比を取るフレーム", Issue #806 Decision 5). A frame of an Auto layer on raw points, a cartesian Points layer, and
+    /// a polar layer at time step 1/2 is fed the GPU time over 1.56 ms, the Auto layer's terms, the Points layer's whole
+    /// terms, and the polar layer's of half its count and largest bin. A Points layer at step 1/2 needs a budget under its
+    /// bytes, under which every Auto layer is a density (design §5.5.2 "`Points` と予算"), so it is drawn with the polar layer
+    /// alone: both add their terms of half their counts and largest bins.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - Engines A and B of one Auto layer at 1 DIP each on a null backend, settled; the ring emptied before each frame by a
-    ///   time of a later frame.
+    /// - Engine A of an Auto layer sized to 6 ms and a Points layer at 1 DIP, engine B of a polar layer of 6 DIPs whose load
+    ///   is set to n = 1 and ρ = 100 (time step 1), on a null backend of the default budget. Each layer is 300,000 points of
+    ///   its own columns, 3,600,000 B.
+    /// - Engines C of the Points layer alone and D of the polar layer, on a null backend of a budget of 0.7 of their
+    ///   7,200,000 B (f = 0.7, step 1).
     ///
     /// Steps:
-    /// - Give A an Auto layer of 6 ms and a Points layer, drawn until the Points layer is counted; draw a frame of A.
-    /// - Give A the Auto layer alone; draw a frame of A.
-    /// - Give B a Points layer, drawn until it is counted; draw A and B in one outermost frame.
+    /// - Draw A and B until the layers settle; empty the ring; draw A and B in one outermost frame and give it 9 ms.
+    /// - The same with C and D.
     ///
     /// Expected:
-    /// - The ring holds no pair after the first frame, one after the second, and none after the third.
+    /// - A and B: the Auto layer on raw points, the Points layer at step 0, the polar layer at time step 1. The fed ratio is 9
+    ///   over 1.56 + the Auto layer's terms + Terms(n, d, ρ) of the Points layer + Terms(5e6, 6, 50); A's tick's sum is 1.56 +
+    ///   the Auto layer's terms alone.
+    /// - C and D: both at step 1. The fed ratio is 9 over 1.56 + Terms(n/2, d, ρ/2) of the Points layer + Terms(5e6, 6, 50).
     /// </remarks>
     [Fact]
-    public void Frame_APointsLayerOfAnyPlan_GivesNoRatio()
+    public void Frame_PointsAndPolarLayers_AddTheirTermsAtTheirStepsToTheEstimate()
     {
-        var backend = Backend();
-        var table = Table(Count, Count);
-        using var a = Engine(backend, Spec(table, Auto(table, 0, 1)));
-        using var b = Engine(backend, Spec(table, Auto(table, 1, 1)));
-        Settle(backend, a, b);
-        var six = Auto(table, 0, SizeFor(a, 6));
+        const long Bytes = (long)Count * PointPages.PointBytes;
+        var table = Table(Count, Count, Count);
         var points = Auto(table, 1, 1) with { Draw = PointDraw.Points };
 
-        int Held(params PlotEngine[] engines)
+        var backend = Backend();
+        using (var a = Engine(backend, Spec(table, Auto(table, 0, 1), points)))
+        using (var b = Engine(backend, Polar(table, 2, 6)))
         {
-            backend.Deliver(backend.OuterFrame + 1_000, 1);
-            var mark = Mark();
-            using (backend.BeginFrame())
-            {
-                foreach (var engine in engines)
-                {
-                    backend.Images.Sent();
-                    engine.RenderFrame(mark);
-                    _ = backend.Images.Points.AwaitReads();
-                }
-            }
-
-            return backend.Tick.PairsHeld;
+            Settle(backend, a, b, () => Settled(a) && Role(a, 1) == DensitySwitch.Share.Counted);
+            a.SetPlot(Spec(table, Auto(table, 0, SizeFor(a, 6)), points));
+            Layer(b).Switch.SetLoad(10_000_000, 100);
+            Settle(backend, a, b, () => Role(a, 1) == DensitySwitch.Share.Counted && !Layer(a).DrewDensity && Layer(b).Switch.TimeStep == 1);
+            var (cartesian, auto) = (Layer(a, 1).Switch, Layer(a).Switch);
+            Assert.Equal((0, 1), (cartesian.DrawnStep, Layer(b).Switch.DrawnStep));
+            var terms =
+                auto.Terms
+                + PredictedTime.Terms(cartesian.LastCount, cartesian.LastCount, 0, 0, 1, cartesian.LastLargestBin)
+                + PredictedTime.Terms(5_000_000, 5_000_000, 0, 0, 6, 50);
+            Assert.Equal(9 / (PredictedTime.Fixed + terms), Fed(backend, a, b), 1e-12);
+            Assert.Equal(PredictedTime.Fixed + auto.Terms, a.Plan!.Budget.LastTickTime, 1e-12);
         }
 
-        // The new spec's plan replaces the old one at a later frame, so the layer may not be there yet.
-        DensitySwitch.Share? Role(PlotEngine engine, int layer) =>
-            engine.Plan?.Panels[0].Layers is { } layers && layers.Length > layer && layers[layer] is IndexedPointPlan part ? part.Switch.Role : null;
+        var tight = Backend(new ResidencyCache((long)(0.7 * 2 * Bytes)));
+        using (var c = Engine(tight, Spec(table, points)))
+        using (var d = Engine(tight, Polar(table, 2, 6)))
+        {
+            Settle(tight, c, d, () => Role(c, 0) == DensitySwitch.Share.Counted);
+            Layer(d).Switch.SetLoad(10_000_000, 100);
+            Settle(tight, c, d, () => Layer(d).Switch.TimeStep == 1);
+            var cartesian = Layer(c).Switch;
+            Assert.Equal((1, 1, 1), (cartesian.DrawnStep, Layer(d).Switch.Step, Layer(d).Switch.DrawnStep));
+            var terms =
+                PredictedTime.Terms(cartesian.LastCount / 2.0, cartesian.LastCount / 2.0, 0, 0, 1, cartesian.LastLargestBin / 2)
+                + PredictedTime.Terms(5_000_000, 5_000_000, 0, 0, 6, 50);
+            Assert.Equal(9 / (PredictedTime.Fixed + terms), Fed(tight, c, d), 1e-12);
+        }
 
-        void Counted(PlotEngine engine, int layer) =>
+        // Draws both engines in one outermost frame until a condition holds and neither is provisional.
+        void Settle(NullBackend on, PlotEngine first, PlotEngine second, Func<bool> done) =>
             Until(
-                () => Role(engine, layer) == DensitySwitch.Share.Counted,
-                () => Draw(backend, engine),
-                () => $"The Points layer is {Role(engine, layer)}"
+                () => done() && Role(second, 0) == DensitySwitch.Share.Counted && !first.IsProvisional && !second.IsProvisional,
+                () => Both(on, first, second),
+                () =>
+                    $"The first engine provisional {first.IsProvisional}, the polar layer {Role(second, 0)} at time step {Layer(second).Switch.TimeStep}"
             );
 
-        a.SetPlot(Spec(table, six, points));
-        Counted(a, 1);
-        var withPoints = Held(a);
-        a.SetPlot(Spec(table, six));
-        Until(() => a.Plan!.Panels[0].Layers.Length == 1 && Settled(a), () => Draw(backend, a), () => "A kept its Points layer");
-        var alone = Held(a);
-        b.SetPlot(Spec(table, points));
-        Counted(b, 0);
-        var otherPoints = Held(a, b);
+        // Empties the ring, draws one outermost frame of both, gives it 9 ms, and returns the ratio fed.
+        double Fed(NullBackend on, PlotEngine first, PlotEngine second)
+        {
+            on.Deliver(on.OuterFrame + 1_000, 1);
+            Both(on, first, second);
+            on.Deliver(on.OuterFrame, 9);
+            return on.Tick.LastFed;
+        }
 
-        Assert.Equal((0, 1, 0), (withPoints, alone, otherPoints));
+        void Both(NullBackend on, PlotEngine first, PlotEngine second)
+        {
+            var mark = Mark();
+            using (on.BeginFrame())
+            {
+                foreach (var engine in new[] { first, second })
+                {
+                    on.Images.Sent();
+                    engine.RenderFrame(mark);
+                    _ = on.Images.Points.AwaitReads();
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// A frame of a Points layer alone or of a polar layer alone gives a ratio, the GPU time over its estimate, and the
+    /// ratio a polar layer is fed lowers its time step; a Points layer at the step that draws no point adds no term and its
+    /// frame gives no ratio (design §5.5.2 "比を取るフレーム", Issue #806 Decision 5).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Engines on null backends of one layer of 300,000 points: a Points layer sized to 6 ms; a polar layer of 6 DIPs whose
+    ///   load is set to n = 1 and ρ = 100 (time step 1, 8.763 ms); a Points layer under a budget of 1 B (f = 0).
+    ///
+    /// Steps:
+    /// - Points: draw a frame with a mark and give it 9 ms.
+    /// - Polar: draw a frame with a mark and give it 9 ms; then feed two frames 3 times their estimates and draw.
+    /// - The Points layer under the budget of 1 B: empty the ring, draw a frame with a mark, and give it 9 ms.
+    ///
+    /// Expected:
+    /// - Points: the fed ratio is 9 over 1.56 + Terms(n, d, ρ) of the layer's count, diameter, and largest bin.
+    /// - Polar: the fed ratio is 9 over 1.56 + Terms(5e6, 6, 50); after the two frames of 3 the ratio is 3 and the time step
+    ///   is 2 (3 times T̂_1/4, 4.69 ms, is under 14.1 ms; 3 times T̂_1/2 is not).
+    /// - Budget of 1 B: the layer draws no point (step 10), its frame gives no ratio, and the ring holds no pair.
+    /// </remarks>
+    [Fact]
+    public void Frame_PointsOrPolarAlone_GivesARatio()
+    {
+        var backend = Backend();
+        var table = Table(Count);
+        var points = Auto(table, 0, 1) with { Draw = PointDraw.Points };
+        using (var engine = Engine(backend, Spec(table, points)))
+        {
+            Until(
+                () => Role(engine, 0) == DensitySwitch.Share.Counted && !engine.IsProvisional,
+                () => Draw(backend, engine),
+                () => "The Points layer"
+            );
+            var size = SizeFor(engine, 6);
+            engine.SetPlot(Spec(table, points with { Size = size }));
+            Draw(backend, engine);
+            backend.Deliver(backend.OuterFrame, 9);
+            var layer = Layer(engine).Switch;
+            Assert.Equal(0, layer.DrawnStep);
+            Assert.Equal(
+                9 / (PredictedTime.Fixed + PredictedTime.Terms(layer.LastCount, layer.LastCount, 0, 0, size, layer.LastLargestBin)),
+                backend.Tick.LastFed,
+                1e-9
+            );
+        }
+
+        var polarBackend = Backend();
+        using (var engine = Engine(polarBackend, Polar(table, 0, 6)))
+        {
+            Until(
+                () => Role(engine, 0) == DensitySwitch.Share.Counted && !engine.IsProvisional,
+                () => Draw(polarBackend, engine),
+                () => "The polar layer"
+            );
+            var layer = Layer(engine).Switch;
+            layer.SetLoad(10_000_000, 100);
+            Draw(polarBackend, engine);
+            Assert.Equal(1, layer.TimeStep);
+            polarBackend.Deliver(polarBackend.OuterFrame, 9);
+            var estimate = PredictedTime.Fixed + PredictedTime.Terms(5_000_000, 5_000_000, 0, 0, 6, 50);
+            Assert.Equal(9 / estimate, polarBackend.Tick.LastFed, 1e-12);
+            for (var fed = 0; fed < 2; fed++)
+            {
+                Draw(polarBackend, engine);
+                polarBackend.Deliver(
+                    polarBackend.OuterFrame,
+                    3 * (PredictedTime.Fixed + layer.DrawnTerms(polarBackend.Images.StepsPerHalving)!.Value)
+                );
+            }
+
+            Draw(polarBackend, engine);
+            Assert.Equal(3, polarBackend.Tick.ClockRatio, 1e-4);
+            Assert.Equal(2, layer.TimeStep);
+        }
+
+        var starved = Backend(new ResidencyCache(1));
+        using (var engine = Engine(starved, Spec(table, points with { Size = 6 })))
+        {
+            Until(
+                () => Role(engine, 0) == DensitySwitch.Share.Counted && !engine.IsProvisional,
+                () => Draw(starved, engine),
+                () => "The Points layer"
+            );
+            starved.Deliver(starved.OuterFrame + 1_000, 1);
+            Draw(starved, engine);
+            starved.Deliver(starved.OuterFrame, 9);
+            var layer = Layer(engine).Switch;
+            Assert.Equal(PointPages.LeastStep(starved.Images.StepsPerHalving) + 1, layer.DrawnStep);
+            Assert.Null(layer.DrawnTerms(starved.Images.StepsPerHalving));
+            Assert.Equal((double.NaN, 0), (starved.Tick.LastFed, starved.Tick.PairsHeld));
+        }
     }
 
     /// <summary>
@@ -1734,6 +1901,13 @@ public sealed class ClockRatioTests : IDisposable
 
     private static PlotSpec Spec(DataTable table, params LayerSpec[] layers) => GeomTesting.Spec(table, layers);
 
+    /// <summary>Returns a polar plot of one point layer of a pair of columns, of markers of a diameter in DIPs.</summary>
+    private static PlotSpec Polar(DataTable table, int layer, float size) => Spec(table, Auto(table, layer, size)) with { Coord = Coord.Polar() };
+
+    // The new spec's plan replaces the old one at a later frame, so the layer may not be there yet.
+    private static DensitySwitch.Share? Role(PlotEngine engine, int layer) =>
+        engine.Plan?.Panels[0].Layers is { } layers && layers.Length > layer && layers[layer] is IndexedPointPlan part ? part.Switch.Role : null;
+
     /// <summary>Returns a cache's tick on the fake clock, its user entered with a mark.</summary>
     private FrameTick Tick()
     {
@@ -1747,7 +1921,7 @@ public sealed class ClockRatioTests : IDisposable
     /// <summary>Closes an outermost frame of the tick in which a plan posted, as a backend does: the frame's number is the next.</summary>
     private void Close(FrameTick tick, ResidencyCache.SharingPlan plan, double terms, bool raw = true, bool trial = false)
     {
-        tick.Post(plan, terms, raw, trial, points: false);
+        tick.Post(plan, terms, raw, trial);
         tick.Pair(++_frames);
     }
 
