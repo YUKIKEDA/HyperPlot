@@ -39,7 +39,10 @@ internal readonly struct CartesianTransform
     /// </summary>
     public void Map(in GeomFrame.Axis axis, bool ofX, ReadOnlySpan<double> values, Span<double> pixels, double shift)
     {
+        // The factors as locals, passed by value: the JIT keeps them in registers through the loops. A call that takes the
+        // struct's address (the overflow case) made it read the five from the stack for each value (PR #819).
         var factors = ofX ? _x : _y;
+        var (from, width, size, offset, descending) = (factors.Lower, factors.Width, factors.Size, factors.Offset, factors.Descending);
         var (lower, upper) = (axis.Domain.Lower, axis.Domain.Upper);
         if (axis.Clamp)
         {
@@ -47,7 +50,7 @@ internal readonly struct CartesianTransform
             for (var i = 0; i < values.Length; i++)
             {
                 var d = values[i] - shift;
-                pixels[i] = !double.IsFinite(d) ? double.NaN : factors.Place(Math.Clamp(d, lower, upper) - factors.Lower);
+                pixels[i] = !double.IsFinite(d) ? double.NaN : Factors.Place(Math.Clamp(d, lower, upper) - from, width, size, offset, descending);
             }
 
             return;
@@ -58,11 +61,11 @@ internal readonly struct CartesianTransform
         for (var i = 0; i < values.Length; i++)
         {
             var d = values[i] - shift;
-            var apart = d - factors.Lower;
+            var apart = d - from;
             pixels[i] =
-                double.IsFinite(apart) ? factors.Place(apart)
+                double.IsFinite(apart) ? Factors.Place(apart, width, size, offset, descending)
                 : !double.IsFinite(d) ? double.NaN
-                : factors.Map(d);
+                : Factors.Far(d, from, width, size, offset, descending);
         }
     }
 
@@ -72,18 +75,25 @@ internal readonly struct CartesianTransform
         public static Factors Of(in GeomFrame.Axis axis, bool descending) =>
             new(axis.Domain.Lower, axis.Domain.Upper - axis.Domain.Lower, axis.Size, axis.Offset, descending);
 
+        /// <summary>Returns the pixel of a difference d from the domain's origin, as <see cref="Far"/> does.</summary>
+        public double Map(double d) => Far(d, Lower, Width, Size, Offset, Descending);
+
         /// <summary>
         /// Returns the pixel of a difference d from the domain's origin. A point past the domain by more than double.MaxValue
         /// takes its share in halves, and maps to a finite pixel outside the panel (design §4.8 "範囲の幅").
         /// </summary>
-        public double Map(double d) => Pixel(ScaleRange.ShareOf(d, Lower, Width) * Size);
+        // Out of the span loop: the case is rare, and the loop keeps the factors in registers around the call.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static double Far(double d, double lower, double width, int size, int offset, bool descending) =>
+            Pixel(ScaleRange.ShareOf(d, lower, width) * size, size, offset, descending);
 
-        /// <summary>Returns the pixel of a distance from the lower end that is finite: the same double as <see cref="Map"/>.</summary>
+        /// <summary>Returns the pixel of a distance from the lower end that is finite: the same double as <see cref="Far"/>.</summary>
         // Inlined into the span loop: a call an element was a fifth of a segment layer's frame (docs/benchmarks/g4-geoms.md).
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public double Place(double apart) => Pixel(apart / Width * Size);
+        public static double Place(double apart, double width, int size, int offset, bool descending) =>
+            Pixel(apart / width * size, size, offset, descending);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private double Pixel(double t) => Offset + (Descending ? Size - t : t);
+        private static double Pixel(double t, int size, int offset, bool descending) => offset + (descending ? size - t : t);
     }
 }
