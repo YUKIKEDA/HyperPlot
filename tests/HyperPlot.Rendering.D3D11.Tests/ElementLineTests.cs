@@ -183,6 +183,8 @@ public sealed class ElementLineTests
     /// - A center at (48, 48) and radii [6, 44.25]; full circles, radial lines, error bars with arc caps (theta = x) and with
     ///   radial caps on an arc (theta = y), crossing; a radial line that runs past the outer radius and one into the hole, cut
     ///   there; an arc cap outside the radii, left out; the six styles, half-transparent.
+    /// - No part's length a whole period of (5, 2, 1, 2): a dash would start exactly at its end, a point whose side float
+    ///   rounding picks.
     ///
     /// Steps:
     /// - Draw each call; read back.
@@ -210,7 +212,7 @@ public sealed class ElementLineTests
         ElementLineRecord[] bars =
         [
             new(new Vector2(0.8f, 12), new Vector2(0.8f, 38.4f), 0.12f, C(0)),
-            new(new Vector2(0.95f, 20), new Vector2(0.95f, 30), 0.2f, C(1)),
+            new(new Vector2(0.95f, 20), new Vector2(0.95f, 30.3f), 0.2f, C(1)),
             new(new Vector2(4, 30), new Vector2(4, 50), 0.1f, C(2)),
         ];
         Check(bars, 3, false, style, 160, reversedDiffers: false, polar);
