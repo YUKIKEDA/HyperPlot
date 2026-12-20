@@ -13,6 +13,9 @@ namespace HyperPlot.Rendering.D3D11.Tests;
 /// </summary>
 internal static class ElementLineReference
 {
+    /// <summary>The four steps of 1e-3 pixels by which a sample near an edge is told.</summary>
+    private static readonly Vector2d[] Around = [new(1e-3, 0), new(-1e-3, 0), new(0, 1e-3), new(0, -1e-3)];
+
     /// <summary>
     /// Draws the elements in order over an image of RGBA bytes, and returns how many elements cover each pixel. With
     /// <paramref name="edges"/>, also counts each pixel's samples that lie within 1e-3 pixels of a shape's edge, whose side a
@@ -36,11 +39,39 @@ internal static class ElementLineReference
         var intervals = Intervals(style.Dash);
         foreach (var element in elements)
         {
-            var ink = new Ink([.. element.Parts.SelectMany(part => InkOf(part, intervals, style.Dash?.Offset ?? 0, sampled).Pieces)]);
+            var all = element.Parts.SelectMany(part => InkOf(part, intervals, style.Dash?.Offset ?? 0, sampled).Pieces).ToArray();
+
+            // Only the pieces near the pixel: its ink lies within r √2 of its stretch (a square cap's corner), the samples
+            // and the points that tell an edge within √2 / 2 + 1e-3 of the pixel's center. A piece farther from the center
+            // covers none of its samples and lies past r + 0.5, so it changes neither form of the coverage. The box is a
+            // quick first test with more room.
+            var reach = (r * Math.Sqrt(2)) + 0.72;
+            var boxes = all.Select(cut => BoxOf(cut.Piece, reach + 1)).ToArray();
+            var ink = new Ink([]);
             for (var y = 0; y < height; y++)
             {
                 for (var x = 0; x < width; x++)
                 {
+                    ink.Pieces.Clear();
+                    for (var i = 0; i < all.Length; i++)
+                    {
+                        if (
+                            x + 1 >= boxes[i].Left
+                            && x <= boxes[i].Right
+                            && y + 1 >= boxes[i].Top
+                            && y <= boxes[i].Bottom
+                            && Distance(all[i].Piece, new Vector2d(x + 0.5, y + 0.5), all[i].From, all[i].To) <= reach
+                        )
+                        {
+                            ink.Pieces.Add(all[i]);
+                        }
+                    }
+
+                    if (ink.Pieces.Count == 0)
+                    {
+                        continue;
+                    }
+
                     var coverage = sampled ? Sampled(ink, x, y, r, style.Cap, edges, (y * width) + x) : Solid(ink, new Vector2d(x + 0.5, y + 0.5), r);
                     if (eightBits && !sampled)
                     {
@@ -163,6 +194,25 @@ internal static class ElementLineReference
         return new Ink(cuts);
     }
 
+    /// <summary>Returns a box around a piece grown by a margin: a line's ends, or an arc's whole circle.</summary>
+    private static (double Left, double Top, double Right, double Bottom) BoxOf(Part piece, double margin) =>
+        piece switch
+        {
+            Line line => (
+                Math.Min(line.S.X, line.T.X) - margin,
+                Math.Min(line.S.Y, line.T.Y) - margin,
+                Math.Max(line.S.X, line.T.X) + margin,
+                Math.Max(line.S.Y, line.T.Y) + margin
+            ),
+            Arc arc => (
+                arc.Center.X - arc.Rho - margin,
+                arc.Center.Y - arc.Rho - margin,
+                arc.Center.X + arc.Rho + margin,
+                arc.Center.Y + arc.Rho + margin
+            ),
+            _ => throw new ArgumentException("A chain is cut into lines first."),
+        };
+
     private static double Length(Part part) =>
         part switch
         {
@@ -212,9 +262,14 @@ internal static class ElementLineReference
             count += inside ? 1 : 0;
             if (edges is not null)
             {
-                const double Near = 1e-3;
-                Vector2d[] around = [new(Near, 0), new(-Near, 0), new(0, Near), new(0, -Near)];
-                edges[pixel] += around.Any(d => InInk(ink, q + d, r, cap) != inside) ? 1 : 0;
+                foreach (var step in Around)
+                {
+                    if (InInk(ink, q + step, r, cap) != inside)
+                    {
+                        edges[pixel]++;
+                        break;
+                    }
+                }
             }
         }
 
