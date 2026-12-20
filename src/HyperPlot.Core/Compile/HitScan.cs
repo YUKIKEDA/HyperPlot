@@ -469,6 +469,13 @@ internal ref struct HitScan
                 continue;
             }
 
+            // The line and the caps lie within the caps' half width of the x pixel, so an element whose x alone lies past the
+            // best is passed without its three distances: over categories, where every element is read, that is most of them.
+            if (Mode == HitMode.XY && Math.Abs(xs[i] - Along) - cap > best)
+            {
+                continue;
+            }
+
             var distance = Mode == HitMode.X ? Math.Abs(xs[i] - Along) : ErrorBarPixelDistance(xs[i], lows[i], highs[i], cap);
             if (distance <= best && (Mode == HitMode.X || distance < Radius))
             {
