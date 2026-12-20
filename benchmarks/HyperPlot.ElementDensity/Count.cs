@@ -33,11 +33,18 @@ public static class CountRun
 
     public static string[] VariantNames = ["aniso-256", "iso-256", "isobox-256", "anisobox-256", "isobox-64"];
 
+    // Names: aniso-256, iso-256, isobox-256, anisobox-256, and hyb<shift>-<cap> (aniso groups in steps of 2^shift levels,
+    // boxes, and the loose rule).
     public static ElementIndex Make(Elements e, string variant)
     {
         var dash = variant.IndexOf('-');
         var kind = variant[..dash];
         var cap = int.Parse(variant[(dash + 1)..], CultureInfo.InvariantCulture);
+        if (kind.StartsWith("hyb", StringComparison.Ordinal))
+        {
+            return new ElementIndex(e, false, cap, true, boxes: true, loose: true, shift: int.Parse(kind[3..], CultureInfo.InvariantCulture));
+        }
+
         return new ElementIndex(e, kind.StartsWith("iso", StringComparison.Ordinal), cap, true, kind.EndsWith("box", StringComparison.Ordinal));
     }
 
@@ -115,10 +122,124 @@ public static class CountRun
             {
                 Perimeter(o, idx[v], e, variants[v].Name);
                 Gather(o, idx[v], e, variants[v].Name);
+                if (v == 0)
+                {
+                    ViewDensity(o, idx[v], e, variants[v].Name);
+                }
             }
 
             idx = [];
             GC.Collect();
+        }
+    }
+
+    // An on-demand density of the view on the workers: walk the index for the view, and add the measure of every element in
+    // the view, clipped to the view, into 1,920 x 1,080 bins of W and W·v (double, compare-exchange adds).
+    static void ViewDensity(StringBuilder o, ElementIndex idx, Elements e, string vname)
+    {
+        o.AppendLine($"View density on demand ({vname}, 8 workers; zoom on both axes at (0.37, 0.53); 1,920 x 1,080 bins of W and W·v; median of 3):");
+        o.AppendLine();
+        o.AppendLine("| zoom | upper | ms |");
+        o.AppendLine("| --- | --- | --- |");
+        const int W = 1920, H = 1080;
+        var w = new double[W * H];
+        var wv = new double[W * H];
+        for (var k = 0; k <= 8; k++)
+        {
+            var hw = Math.ScaleB(0.5, -k);
+            var (x0, y0, x1, y1) = (0.37 - hw, 0.53 - hw, 0.37 + hw, 0.53 + hw);
+            var times = new double[3];
+            long upper = 0;
+            for (var rep = 0; rep < 3; rep++)
+            {
+                Array.Clear(w);
+                Array.Clear(wv);
+                var t0 = Stopwatch.GetTimestamp();
+                var ranges = new List<(int From, int To)>();
+                upper = idx.Count(x0, y0, x1, y1, (x1 - x0) / W, (y1 - y0) / H, false, ranges).Upper;
+                var arr = ranges.ToArray();
+                Parallel.For(0, arr.Length, Opt.Workers, r =>
+                {
+                    var add = new ViewAdd { W = w, WV = wv, Stride = W, H = H };
+                    for (var kk = arr[r].From; kk < arr[r].To; kk++)
+                    {
+                        if (!idx.Hits(kk, x0, y0, x1, y1))
+                        {
+                            continue;
+                        }
+
+                        add.Value = idx.SV[kk];
+                        // Map to bin units of the view; the grid is W x H, so scale each axis on its own.
+                        var ax = (idx.SX0[kk] - x0) / (x1 - x0) * W;
+                        var ay = (idx.SY0[kk] - y0) / (y1 - y0) * H;
+                        var bx = (idx.SX1[kk] - x0) / (x1 - x0) * W;
+                        var by = (idx.SY1[kk] - y0) / (y1 - y0) * H;
+                        if (e.Kind == Kind.Rect)
+                        {
+                            RectWH(ax, ay, bx, by, W, H, ref add);
+                        }
+                        else
+                        {
+                            Raster.Segment(Math.Clamp(ax, 0, W - 1e-9), Math.Clamp(ay, 0, H - 1e-9), Math.Clamp(bx, 0, W - 1e-9), Math.Clamp(by, 0, H - 1e-9), Math.Max(W, H), ref add);
+                        }
+                    }
+                });
+                times[rep] = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+            }
+
+            Array.Sort(times);
+            o.AppendLine(string.Create(Inv, $"| 2^{k} | {upper:N0} | {times[1]:F1} |"));
+            if (upper <= 131_072)
+            {
+                break;
+            }
+        }
+
+        o.AppendLine();
+    }
+
+    static void RectWH(double ax, double ay, double bx, double by, int w, int h, ref ViewAdd add)
+    {
+        ax = Math.Clamp(ax, 0, w);
+        bx = Math.Clamp(bx, 0, w);
+        ay = Math.Clamp(ay, 0, h);
+        by = Math.Clamp(by, 0, h);
+        var i0 = Math.Min((int)ax, w - 1);
+        var i1 = Math.Max(i0, Math.Min((int)Math.Ceiling(bx) - 1, w - 1));
+        var j0 = Math.Min((int)ay, h - 1);
+        var j1 = Math.Max(j0, Math.Min((int)Math.Ceiling(by) - 1, h - 1));
+        for (var j = j0; j <= j1; j++)
+        {
+            var oy = Math.Min(by, j + 1) - Math.Max(ay, j);
+            for (var i = i0; i <= i1; i++)
+            {
+                var a = (Math.Min(bx, i + 1) - Math.Max(ax, i)) * oy;
+                if (a > 0)
+                {
+                    add.Add(i, j, a);
+                }
+            }
+        }
+    }
+
+    struct ViewAdd : IAdd
+    {
+        public double[] W;
+        public double[] WV;
+        public int Stride;
+        public int H;
+        public double Value;
+
+        public void Add(int i, int j, double m)
+        {
+            if ((uint)i >= (uint)Stride || (uint)j >= (uint)H)
+            {
+                return;
+            }
+
+            var k = (j * Stride) + i;
+            AtomicAdd.Add(W, k, m);
+            AtomicAdd.Add(WV, k, m * Value);
         }
     }
 

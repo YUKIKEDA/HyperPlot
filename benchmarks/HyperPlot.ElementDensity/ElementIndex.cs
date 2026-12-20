@@ -53,12 +53,20 @@ public sealed class ElementIndex
     public Node[] Nodes = [];
     public Box[] Boxes = [];
     public bool UseBoxes;
+
+    /// <summary>With boxes: a cell inside the view widened by its group's half extents also counts whole (bounds the work).</summary>
+    public bool Loose;
+
+    /// <summary>Group levels are taken in steps of 2^Shift (coarser groups, fewer of them; extents rounded up).</summary>
+    public int Shift;
     public int NodeCount;
     public double SortMs, CopyMs, TreeMs, KeyMs;
 
-    public ElementIndex(Elements src, bool isotropic, int leafCapacity, bool copy = true, bool boxes = false)
+    public ElementIndex(Elements src, bool isotropic, int leafCapacity, bool copy = true, bool boxes = false, bool loose = false, int shift = 0)
     {
         UseBoxes = boxes;
+        Loose = loose;
+        Shift = shift;
         Src = src;
         Isotropic = isotropic;
         LeafCapacity = leafCapacity;
@@ -81,6 +89,9 @@ public sealed class ElementIndex
                 {
                     lx = ly = Math.Min(lx, ly);
                 }
+
+                lx = (lx >> shift) << shift;
+                ly = (ly >> shift) << shift;
 
                 var qx = Quantize((x0 + x1) * 0.5);
                 var qy = Quantize((y0 + y1) * 0.5);
@@ -395,6 +406,12 @@ public sealed class ElementIndex
                     inside = b.X0 >= vx0 && b.X1 <= vx1 && b.Y0 >= vy0 && b.Y1 <= vy1;
                     sx = b.X1 - b.X0;
                     sy = b.Y1 - b.Y0;
+                    if (!inside && Loose)
+                    {
+                        var cx0 = nd.Ix * s;
+                        var cy0 = nd.Iy * s;
+                        inside = cx0 >= e0x && cx0 + s <= e1x && cy0 >= e0y && cy0 + s <= e1y;
+                    }
                 }
                 else
                 {
