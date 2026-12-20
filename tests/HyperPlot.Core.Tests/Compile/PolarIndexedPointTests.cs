@@ -527,22 +527,26 @@ public sealed class PolarIndexedPointTests : IDisposable
     /// <summary>
     /// A cell that [0, R − r0] cuts gives its points over the sector of a band of its own radius width in the ring, from
     /// where the cut starts and moved in to stay within it (design §5.5.2 "ρ", Issue #806 Decision 14): a cell that barely
-    /// touches the inner edge, the center, has the density of the same cell just inside, not its count over a sliver.
+    /// touches the inner edge, the center, has the density of the same cell just inside, not its count over a sliver. A cell
+    /// wider than the ring has its band from the inner edge, not cut to the ring (Decision 15).
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - The polar transform of R = 540, r0 = 0 (L = 3,393).
+    /// - The polar transforms of R = 540, r0 = 0 (L = 3,393), and of R = 100, r0 = 0 (L = 629).
     ///
     /// Steps:
     /// - Take the densities of (count, Δa, c0, c1): (1,000, 10, −99, 1), a pixel of 100 in the ring at the center, and
     ///   (1,000, 10, 0, 100), the same cell inside; (1,100, 10, 539, 649) at the outer edge and (1,100, 10, 430, 540);
     ///   (1,000, 10, −100, 1,000), wider than the ring; (1,000, 10, 100, 110), inside; (5, 10, 100, 100), of no width;
     ///   and (1,000, 10, 545, 560), past the ring.
+    /// - On R = 100, take (30,000, 629, −20, 130), a full turn 150 pixels wide.
     ///
     /// Expected:
     /// - The cell at the center has the density of the one inside, 1,000 ÷ 92.59 ≈ 10.8 (over its sliver of 0.009 square
     ///   pixels, taken as 1, it would be 1,000), and the one at the outer edge that of the band [430, 540], ≈ 1.11.
-    /// - The wide cell has its share in the ring, 1,000 × 540 ÷ 1,100, over the ring's area.
+    /// - A cell wider than the ring has all its points over the sector of c from 0 to its width, not cut to the ring
+    ///   (Decision 15): 1,000 ÷ (10 × π ÷ 3,393 × 1,100²), and 30,000 ÷ (π × 150²) ≈ 0.424 for the full turn (its share
+    ///   over the ring would be 0.637, all its points over the ring 0.955).
     /// - Inside, 1,000 ÷ 19.444; of no width, 5 (all its points at one radius, over a pixel); past the ring, 0.
     /// </remarks>
     [Fact]
@@ -556,8 +560,12 @@ public sealed class PolarIndexedPointTests : IDisposable
         var outer = DensityMath.SectorDensity(1_100, 10, 539, 649, polar);
         Assert.Equal(DensityMath.SectorDensity(1_100, 10, 430, 540, polar), outer, 1e-12);
         Assert.InRange(outer, 1.10, 1.12);
-        var ring = DensityMath.SectorArea(10, 0, 540, polar);
-        Assert.Equal(1_000.0 * 540 / 1_100 / ring, DensityMath.SectorDensity(1_000, 10, -100, 1_000, polar), 1e-12);
+        Assert.Equal(1_000 / (10 * Math.PI / 3_393 * 1_100 * 1_100), DensityMath.SectorDensity(1_000, 10, -100, 1_000, polar), 1e-12);
+        var small = new PolarTransform(0, 0, 100, 0, Coord.Polar());
+        Assert.Equal(629, small.Circumference);
+        var wide = DensityMath.SectorDensity(30_000, 629, -20, 130, small);
+        Assert.Equal(30_000 / (Math.PI * 150 * 150), wide, 1e-12);
+        Assert.InRange(wide, 0.424, 0.425);
         Assert.Equal(1_000 / 19.444, DensityMath.SectorDensity(1_000, 10, 100, 110, polar), 1e-2);
         Assert.Equal(5, DensityMath.SectorDensity(5, 10, 100, 100, polar));
         Assert.Equal(0, DensityMath.SectorDensity(1_000, 10, 545, 560, polar));

@@ -1340,8 +1340,9 @@ internal static class DensityMath
     /// Issue #806 Decision 14): the cell's points over the area of its sector (<see cref="SectorArea"/>), at least a square
     /// pixel. A cell that [0, R − r0] cuts gives its points over the sector of a band of its own radius width, placed in
     /// the ring from where the cut starts and moved in to stay within it, so that a cell barely touching an edge has the
-    /// density it has inside, not its count over a sliver. A cell wider than the ring keeps the share of its points in it,
-    /// over the whole ring, and a cell that does not touch the ring gives 0.
+    /// density it has inside, not its count over a sliver. A cell wider than the ring gives all its points over the band
+    /// from the inner edge, c from 0 to its width, which goes past the ring and is not cut to it (Decision 15). A cell
+    /// that does not touch the ring gives 0.
     /// </summary>
     /// <param name="count">The cell's points.</param>
     /// <param name="angle">The cell's width Δa in angle pixels.</param>
@@ -1356,14 +1357,12 @@ internal static class DensityMath
             return 0;
         }
 
-        if (width > span)
-        {
-            return count * span / width / Math.Max(1, SectorArea(angle, 0, span, polar));
-        }
-
-        // A cell inside the ring stays where it is; a cut one moves to the nearest place where all of it is in the ring.
-        var low = Math.Clamp(c0, 0, span - width);
-        return count / Math.Max(1, SectorArea(angle, low, low + width, polar));
+        // A cell inside the ring stays where it is; a cut one moves to the nearest place where all of it is in the ring, or
+        // to the inner edge when it is wider than the ring. The band's sector is not cut to the ring.
+        var low = Math.Clamp(c0, 0, Math.Max(0, span - width));
+        var (inner, length) = (polar.Inner + low, (double)polar.Circumference);
+        var area = Math.Min(angle, length) * Math.PI / length * (((inner + width) * (inner + width)) - (inner * inner));
+        return count / Math.Max(1, area);
     }
 
     /// <summary>
