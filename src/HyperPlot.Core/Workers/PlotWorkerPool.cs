@@ -281,10 +281,45 @@ public sealed class PlotWorkerPool : IDisposable
     }
 
     /// <summary>
-    /// Starts the pass that finds each category's least and greatest y (design §5.5.3, row G7b): a chunk of the Y column a
-    /// worker turn, at the version the column has now. A Y column of no chunk ends at once.
+    /// Starts the pass that counts each category's rows in a layer's run (design §5.5.3, the vertical rule over categories,
+    /// Issue #798 Decisions 12, 15 and 16): the chunks of the column taken one at a time by jobs that count into a part each, as
+    /// row G7b's extremes, when the parts of every worker fit in <see cref="CategoryCountsWork.PartsBytes"/>, and otherwise
+    /// add into the shared counts. A column of no chunk ends at once.
     /// </summary>
-    internal CategoryExtremes StartCategoryExtremes<T>(CategoricalColumn x, Column<T> y, RowRange rows)
+    /// <param name="x">The categories.</param>
+    /// <param name="rows">The layer's run of rows.</param>
+    /// <param name="parts">The number of parts, or <see langword="null"/> for the design's: tests choose it.</param>
+    internal CategoryCounts StartCategoryCounts(CategoricalColumn x, RowRange rows, int? parts = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var result = new CategoryCounts(x.CategoryCount);
+        if (x.ChunkCount == 0)
+        {
+            result.Source.TrySetResult();
+            return result;
+        }
+
+        var work = new CategoryCountsWork(this, x, result, rows, parts);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _works = [.. _works, work];
+        }
+
+        Wake();
+        return result;
+    }
+
+    /// <summary>
+    /// Starts the pass that finds each category's least and greatest y (design §5.5.3, row G7b): the chunks of the Y column
+    /// taken one at a time by a job a part ("なめ方", Issue #798 Decision 7), at the version the column has now. A Y column
+    /// of no chunk ends at once.
+    /// </summary>
+    /// <param name="x">The categories.</param>
+    /// <param name="y">The values.</param>
+    /// <param name="rows">The layer's run of rows.</param>
+    /// <param name="parts">The number of parts, or <see langword="null"/> for the design's: tests choose it.</param>
+    internal CategoryExtremes StartCategoryExtremes<T>(CategoricalColumn x, Column<T> y, RowRange rows, int? parts = null)
         where T : unmanaged, INumber<T>
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -295,7 +330,61 @@ public sealed class PlotWorkerPool : IDisposable
             return result;
         }
 
-        var work = new CategoryExtremesWork<T>(this, x, y, result, rows);
+        var work = new CategoryExtremesWork<T>(this, x, y, result, rows, parts);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _works = [.. _works, work];
+        }
+
+        Wake();
+        return result;
+    }
+
+    /// <summary>
+    /// Starts writing a column of categories' numbers as a numeric column (design §5.5.2 "行 R3e1 のカテゴリの x", Issue #800
+    /// Decision 2), a chunk a job. Does not wait.
+    /// </summary>
+    internal void StartCategoryNumbers(CategoricalColumn x, CategoryNumbers result)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (x.ChunkCount == 0)
+        {
+            result.Source.TrySetResult();
+            return;
+        }
+
+        var work = new CategoryNumbersWork(this, x, result);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _works = [.. _works, work];
+        }
+
+        Wake();
+    }
+
+    /// <summary>
+    /// Starts the pass that finds each category's first, last, least, and greatest y (design §5.5.3 "カテゴリの x の line と
+    /// step", row R3e1): the chunks of the Y column taken one at a time by a job a part (as row G7b's extremes, Issue #798
+    /// Decision 7), at the version the column has now. A Y column of no chunk ends at once.
+    /// </summary>
+    /// <param name="x">The categories.</param>
+    /// <param name="y">The values.</param>
+    /// <param name="rows">The layer's run of rows.</param>
+    /// <param name="parts">The number of parts, or <see langword="null"/> for the design's: tests choose it.</param>
+    internal CategoryCells StartCategoryCells<T>(CategoricalColumn x, Column<T> y, RowRange rows, int? parts = null)
+        where T : unmanaged, INumber<T>
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var result = new CategoryCells(x.CategoryCount, y.Version);
+        if (y.ChunkCount == 0)
+        {
+            result.Source.TrySetResult();
+            return result;
+        }
+
+        var work = new CategoryCellsWork<T>(this, x, y, result, rows, parts);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);

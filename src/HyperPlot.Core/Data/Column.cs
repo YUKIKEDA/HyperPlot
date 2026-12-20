@@ -297,6 +297,13 @@ public abstract class Column
         throw new InvalidOperationException($"A {KindName} is not a Y column of bars.");
 
     /// <summary>
+    /// Starts the pass that finds each category's first, last, least, and greatest value of this column as Y (design §5.5.3
+    /// "カテゴリの x の line と step", row R3e1); only a <see cref="Column{T}"/> has values to read.
+    /// </summary>
+    internal virtual CategoryCells StartCategoryCells(CategoricalColumn x, PlotWorkerPool pool, RowRange rows) =>
+        throw new InvalidOperationException($"A {KindName} is not a Y column of a line.");
+
+    /// <summary>
     /// Writes d(v(i)) of a chunk's elements from <paramref name="offset"/> into <paramref name="destination"/>, as many as it
     /// holds (row G5a), as <see cref="DifferenceAt"/> does: exact for integer columns. A stored or a uniform column has values
     /// to read.
