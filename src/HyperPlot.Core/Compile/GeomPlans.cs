@@ -1178,7 +1178,7 @@ internal sealed class SegmentPlan : LayerPlan
             count = ErrorBarPlan.Segment(buffer, count, (float)xs0[i], (float)ys0[i], (float)xs1[i], (float)ys1[i]);
         }
 
-        context.DrawPolyline(buffer[..count], Stroke(segment.Style));
+        context.DrawSegments(buffer[..count], Stroke(segment.Style));
     }
 }
 

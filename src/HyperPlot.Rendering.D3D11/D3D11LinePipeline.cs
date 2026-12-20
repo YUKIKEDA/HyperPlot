@@ -21,6 +21,8 @@ internal sealed unsafe class D3D11LinePipeline
     private ID3D11PixelShader* _pieceMaskPs;
     private ID3D11PixelShader* _maskColorPs;
     private ID3D11PixelShader* _maskZeroPs;
+    private ID3D11VertexShader* _spiralVs;
+    private ID3D11PixelShader* _spiralMaskPs;
     private ID3D11BlendState* _maxBlend;
     private ID3D11BlendState* _overBlend;
     private ID3D11BlendState* _writeBlend;
@@ -62,6 +64,14 @@ internal sealed unsafe class D3D11LinePipeline
             _pieceVs = shader;
         }
 
+        fixed (byte* code = Shaders.SpiralSegmentVS)
+        {
+            ID3D11VertexShader* shader;
+            _backend.Check(device->CreateVertexShader(code, (nuint)Shaders.SpiralSegmentVS.Length, null, &shader), "CreateVertexShader");
+            _spiralVs = shader;
+        }
+
+        _spiralMaskPs = MakePixelShader(Shaders.SpiralMaskPS);
         _segmentMaskPs = MakePixelShader(Shaders.SegmentMaskPS);
         _pieceMaskPs = MakePixelShader(Shaders.PieceMaskPS);
         _maskColorPs = MakePixelShader(Shaders.MaskColorPS);
@@ -107,6 +117,8 @@ internal sealed unsafe class D3D11LinePipeline
         Release(ref _pieceView);
         Release(ref _pieces);
         _pieceCapacity = 0;
+        Release(ref _spiralMaskPs);
+        Release(ref _spiralVs);
         Release(ref _maskZeroPs);
         Release(ref _maskColorPs);
         Release(ref _pieceMaskPs);
@@ -181,11 +193,13 @@ internal sealed unsafe class D3D11LinePipeline
         var clipRight = (int)Math.Clamp(polyline.Clip.Right, 0, width);
         var clipBottom = (int)Math.Clamp(polyline.Clip.Bottom, 0, height);
 
-        // A miter reaches MiterLimit half widths past its point, a square cap or dot √2 half widths (design §5.3).
-        var masked = RenderList.UsesPieces(polyline.Style);
+        // A miter reaches MiterLimit half widths past its point, a square cap or dot √2 half widths (design §5.3). A polar
+        // panel's segments of the shader's chords join round, whatever the join.
+        var spiral = polyline.Chords > 0;
+        var masked = Masked(polyline);
         var spread =
             !masked ? 1
-            : polyline.Style.Join == LineJoin.Miter ? MathF.Max(polyline.Style.MiterLimit, 1.4143f)
+            : !spiral && polyline.Style.Join == LineJoin.Miter ? MathF.Max(polyline.Style.MiterLimit, 1.4143f)
             : 1.4143f;
         var reach = (polyline.Style.Width * 0.5f * spread) + 1;
         var left = MathF.Max(polyline.MinX - reach, clipLeft);
@@ -206,12 +220,12 @@ internal sealed unsafe class D3D11LinePipeline
             return;
         }
 
-        // 1. Coverage of every segment into R8, combined with MAX.
+        // 1. Coverage of every segment (or chord) into R8, combined with MAX.
         context->OMSetRenderTargets(1, &coverageTarget, null);
         context->OMSetBlendState(_maxBlend, null, 0xFFFFFFFF);
-        context->VSSetShader(_segmentVs, null, 0);
+        context->VSSetShader(spiral ? _spiralVs : _segmentVs, null, 0);
         context->PSSetShader(_coveragePs, null, 0);
-        context->DrawInstanced(4, (uint)polyline.SegmentCount, 0, 0);
+        context->DrawInstanced(4, (uint)(spiral ? polyline.Chords : polyline.SegmentCount), 0, 0);
 
         // 2. The color once, over the target. The coverage texture leaves the output first: D3D11 cannot bind one texture
         // as a target and a shader resource at once.
@@ -252,11 +266,22 @@ internal sealed unsafe class D3D11LinePipeline
         var mask = target.MaskAccess;
         var maskView = target.MaskResourceView;
 
-        // 1. The samples of every segment, then of every join and cap; no render target, the mask as an unordered view.
+        // 1. The samples of every segment, then of every join and cap; no render target, the mask as an unordered view. A
+        // polar panel's chords set their own joins and caps.
         context->OMSetRenderTargetsAndUnorderedAccessViews(0, null, null, 0, 1, &mask, null);
-        context->VSSetShader(_segmentVs, null, 0);
-        context->PSSetShader(_segmentMaskPs, null, 0);
-        context->DrawInstanced(4, (uint)polyline.SegmentCount, 0, 0);
+        if (polyline.Chords > 0)
+        {
+            context->VSSetShader(_spiralVs, null, 0);
+            context->PSSetShader(_spiralMaskPs, null, 0);
+            context->DrawInstanced(4, (uint)polyline.Chords, 0, 0);
+        }
+        else
+        {
+            context->VSSetShader(_segmentVs, null, 0);
+            context->PSSetShader(_segmentMaskPs, null, 0);
+            context->DrawInstanced(4, (uint)polyline.SegmentCount, 0, 0);
+        }
+
         if (polyline.PieceCount > 0)
         {
             context->VSSetShader(_pieceVs, null, 0);
@@ -278,6 +303,13 @@ internal sealed unsafe class D3D11LinePipeline
         context->PSSetShader(_maskZeroPs, null, 0);
         context->Draw(4, 0);
     }
+
+    /// <summary>
+    /// Returns whether a polyline is drawn with R4's 32 samples: a join or a cap that is not round, or more than one dash and
+    /// gap; for a polar panel's segments of the shader's chords, whose chords join round, the cap or the dashes alone.
+    /// </summary>
+    private static bool Masked(in PolylineRecord polyline) =>
+        polyline.Chords > 0 ? RenderList.SamplesElements(polyline.Style) : RenderList.UsesPieces(polyline.Style);
 
     private static void Release<T>(ref T* pointer)
         where T : unmanaged
@@ -364,7 +396,7 @@ internal sealed unsafe class D3D11LinePipeline
         var style = polyline.Style;
         var color = style.Color;
         var dash = style.Dash.GetValueOrDefault();
-        var masked = RenderList.UsesPieces(style);
+        var masked = Masked(polyline);
         var ends = default(DashEnds);
         var sum = 0f;
         for (var i = 0; i < dash.Count; i++)
@@ -397,6 +429,10 @@ internal sealed unsafe class D3D11LinePipeline
             Top = top,
             Right = right,
             Bottom = bottom,
+            CenterX = polyline.Center.X,
+            CenterY = polyline.Center.Y,
+            SpiralSegments = polyline.Chords > 0 ? (uint)polyline.SegmentCount : 0,
+            SpiralChords = (uint)polyline.Chords,
         };
         D3D11_MAPPED_SUBRESOURCE mapped;
         _backend.Check(_backend.Context->Map((ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
@@ -412,9 +448,10 @@ internal sealed unsafe class D3D11LinePipeline
     }
 
     /// <summary>
-    /// The <c>Line</c> constant buffer: Line.hlsl reads its first 64 bytes, LineMask.hlsl all 96. The second 16 bytes are
+    /// The <c>Line</c> constant buffer: Line.hlsl reads its first 64 bytes, LineMask.hlsl all 112. The second 16 bytes are
     /// one dash and gap, its offset, and whether it is dashed for a round line; the first piece, the cap, the count of
-    /// intervals (0 for solid), and the offset for a masked one.
+    /// intervals (0 for solid), and the offset for a masked one. The last 16 are a polar panel's segments of the shader's
+    /// chords: the center, the segments, and the chords in all.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     private struct LineConstants
@@ -436,5 +473,9 @@ internal sealed unsafe class D3D11LinePipeline
         public float Right;
         public float Bottom;
         public DashEnds Ends;
+        public float CenterX;
+        public float CenterY;
+        public uint SpiralSegments;
+        public uint SpiralChords;
     }
 }

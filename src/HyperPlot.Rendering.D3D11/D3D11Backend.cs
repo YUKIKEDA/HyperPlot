@@ -312,10 +312,8 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         var residentRuns = list.ResidentRuns;
         _sectors.Upload(list.Sectors);
         _elementLines.Upload(list.ElementLines);
-        _elementLines.Upload(list.PieceLines, list.PieceSegments);
         var polylines = list.Polylines;
         var elementLineCalls = list.ElementLineCalls;
-        var pieceLineCalls = list.PieceLineCalls;
         var sectorCalls = list.SectorCalls;
         DrawStepKind? bound = null;
         foreach (ref readonly var step in steps)
@@ -348,7 +346,6 @@ public sealed unsafe class D3D11Backend : IGpuBackend
                         _residentMarkers.Bind(own);
                         break;
                     case DrawStepKind.ElementLines:
-                    case DrawStepKind.PieceLines:
                         _elementLines.Bind(own);
                         break;
                     default:
@@ -384,9 +381,6 @@ public sealed unsafe class D3D11Backend : IGpuBackend
                     break;
                 case DrawStepKind.ElementLines:
                     _elementLines.Draw(own, elementLineCalls[step.Index]);
-                    break;
-                case DrawStepKind.PieceLines:
-                    _elementLines.Draw(own, pieceLineCalls[step.Index]);
                     break;
                 default:
                     _columns.Draw(own, step);
@@ -448,7 +442,6 @@ public sealed unsafe class D3D11Backend : IGpuBackend
                 _residentMarkers.Unbind();
                 break;
             case DrawStepKind.ElementLines:
-            case DrawStepKind.PieceLines:
                 _elementLines.Unbind();
                 break;
             default:

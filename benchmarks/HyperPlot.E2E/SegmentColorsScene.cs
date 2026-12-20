@@ -210,7 +210,7 @@ internal static class SegmentColorsScene
                 allocated += GC.GetAllocatedBytesForCurrentThread() - bytes;
             }
 
-            if (list.ElementLines.Length + list.PieceLines.Length == 0)
+            if (list.ElementLines.Length == 0)
             {
                 Console.Error.WriteLine("The plan recorded no element.");
                 return 1;
@@ -220,7 +220,7 @@ internal static class SegmentColorsScene
         Console.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"record: scene={args[0]} count={count} elements={plan.List.ElementLines.Length} pieces={plan.List.PieceLines.Length} sectors={(plan.List.ElementLineCalls.Length > 0 ? plan.List.ElementLineCalls[0].Polar.Sectors : 0)} record_bytes={System.Runtime.CompilerServices.Unsafe.SizeOf<HyperPlot.Rendering.ElementLineRecord>()} iterations={iterations} p50={Percentile(times, 0.5):F3} p95={Percentile(times, 0.95):F3} p99={Percentile(times, 0.99):F3} ms allocated={allocated} bytes"
+                $"record: scene={args[0]} count={count} elements={plan.List.ElementLines.Length} chords={(plan.List.ElementLineCalls.Length > 0 ? plan.List.ElementLineCalls[0].Polar.Chords : 0)} sectors={(plan.List.ElementLineCalls.Length > 0 ? plan.List.ElementLineCalls[0].Polar.Sectors : 0)} record_bytes={System.Runtime.CompilerServices.Unsafe.SizeOf<HyperPlot.Rendering.ElementLineRecord>()} iterations={iterations} p50={Percentile(times, 0.5):F3} p95={Percentile(times, 0.95):F3} p99={Percentile(times, 0.99):F3} ms allocated={allocated} bytes"
             )
         );
         foreach (var column in columns)

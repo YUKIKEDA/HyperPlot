@@ -183,8 +183,8 @@ public sealed class ElementLineTests
     /// - A center at (48, 48) and radii [6, 44.25]; full circles, radial lines, error bars with arc caps (theta = x) and with
     ///   radial caps on an arc (theta = y), crossing; a radial line that runs past the outer radius and one into the hole, cut
     ///   there; an arc cap outside the radii, left out; the six styles, half-transparent.
-    /// - No part's length a whole period of (5, 2, 1, 2): a dash would start exactly at its end, a point whose side float
-    ///   rounding picks.
+    /// - No part's length a whole period of (4, 2) or (5, 2, 1, 2): a dash would start exactly at its end, a point whose side
+    ///   float rounding picks.
     ///
     /// Steps:
     /// - Draw each call; read back.
@@ -219,54 +219,145 @@ public sealed class ElementLineTests
         ElementLineRecord[] arcs =
         [
             new(new Vector2(0.4f, 25.5f), new Vector2(2.2f, 25.5f), 4, C(3)),
-            new(new Vector2(-1, 34.2f), new Vector2(1.5f, 34.2f), 3, C(0)),
+            new(new Vector2(-1, 34.2f), new Vector2(1.5f, 34.2f), 2.75f, C(0)),
         ];
         Check(arcs, 3, false, style, 160, reversedDiffers: false, polar with { CapsArcs = false });
     }
 
     /// <summary>
-    /// A polar panel's segments as chord pieces match the reference that draws each segment as its chain of pieces, joined
-    /// round, the cap at its two ends only, the dashes along the whole chain (design §5.3 "らせんの segment", Issue #810
-    /// Decisions 3 and 10).
+    /// A polar panel's segments of their own colors, sent as their ends, match the reference that draws each segment as its
+    /// chain of chords, joined round, the cap at its two ends only, the dashes along the whole chain, each segment over the
+    /// last (design §5.3 "らせんの segment", Issue #810 Decisions 3, 10, and 15).
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - Three spirals of 20 to 40 pieces each, crossing; the six styles, half-transparent.
+    /// - Three spirals of 20 to 40 chords each, crossing, on a center at (48, 48); the six styles, half-transparent.
     ///
     /// Steps:
-    /// - Add each as a piece segment; draw the call; read back.
+    /// - Write each as an element of its (θ, ρ) ends and its first chord's number; draw the call; read back.
     ///
     /// Expected:
-    /// - Within the reference's tolerance.
+    /// - Within the reference's tolerance, of the chains of the points k / n of the linear map from end to end, in double.
     /// </remarks>
     [Theory]
     [MemberData(nameof(Styles))]
-    public void Polar_SpiralPieces_MatchTheReference(int kind)
+    public void Polar_SpiralSegments_MatchTheReference(int kind)
     {
         var style = StyleOf(kind) with { Width = kind == 1 ? 3 : 2 };
-        var spirals = new[] { Spiral(0.2, 10, 3.5, 40, 30), Spiral(2.5, 40, 4.5, 12, 20), Spiral(-1, 20, 1.5, 42, 35) };
         var list = new RenderList();
-        for (var i = 0; i < spirals.Length; i++)
+        var space = list.ElementLineSpace(Spirals.Length);
+        var chords = 0;
+        for (var i = 0; i < Spirals.Length; i++)
         {
-            list.AddPieceSegment(spirals[i], RenderList.PackPremultiplied(Palette[i] with { A = 160 }));
+            var (start, end, n) = Spirals[i];
+            space[i] = new ElementLineRecord(start, end, RenderList.ChordBits(chords), RenderList.PackPremultiplied(Palette[i] with { A = 160 }));
+            chords += n;
         }
 
-        list.DrawPieceLines(style);
-        var reference = spirals
-            .Select((points, i) => Element.Of(Palette[i] with { A = 160 }, new Chain(points.Select(p => (Vector2d)p).ToArray())))
-            .ToArray();
+        list.DrawPolarSegmentLines(Spirals.Length, style, new Vector2(48, 48), chords);
+        var reference = Spirals.Select((spiral, i) => Element.Of(Palette[i] with { A = 160 }, ChainOf(spiral))).ToArray();
         AssertDrawn(list, reference, style, reversedDiffers: false);
+    }
 
-        static Vector2[] Spiral(double theta0, double rho0, double theta1, double rho1, int pieces) =>
-            Enumerable
-                .Range(0, pieces + 1)
+    /// <summary>
+    /// A polar panel's segments of one color, sent as their ends, are one shape (design §5.5.3 "線のまとめ方", Issue #810
+    /// Decision 15): they match the reference that draws the union of their chains of chords once, joined round, the cap at
+    /// each segment's two ends only, the dashes along each chain from its start; a pixel two segments cover is not darker.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The three crossing spirals of the test above, in one color, half-transparent; the six styles, and solid round.
+    ///
+    /// Steps:
+    /// - Record them as one call of polar segments; draw; read back.
+    ///
+    /// Expected:
+    /// - Within the reference's tolerance of one element of the three chains, its unsampled coverage kept as 8 bits as the
+    ///   polylines' R8 texture keeps it.
+    /// </remarks>
+    [Theory]
+    [MemberData(nameof(Styles))]
+    [InlineData(6)]
+    public void Polar_OneColorSpiralSegments_AreOneShape(int kind)
+    {
+        var color = Palette[1] with { A = 160 };
+        var style = (kind == 6 ? new LineStyle(default, 2) : StyleOf(kind) with { Width = kind == 1 ? 3 : 2 }) with { Color = color };
+        var list = new RenderList();
+        list.DrawPolarSegments([.. Spirals.Select(s => new PolarSegment(s.Start, s.End, s.Chords))], new Vector2(48, 48), style);
+        var reference = new[] { Element.Of(color, [.. Spirals.Select(ChainOf)]) };
+        AssertDrawn(list, reference, style, reversedDiffers: false, eightBits: true);
+    }
+
+    /// <summary>
+    /// The dashes of a long spiral of many chords lie at their length along the whole chain, in both forms of a polar
+    /// segment (design §5.3 "らせんの segment": the start of chord k along its segment in closed form, Issue #810 Decision
+    /// 15): a start that drifts from the chain's length moves the dashes of the outer turns off the reference's.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - One spiral of three turns, ρ from 6 to 44 pixels (about 470 pixels long), of 400 chords; the dashed styles,
+    ///   half-transparent; of its own color, or a layer of one color.
+    ///
+    /// Steps:
+    /// - Draw it; read back.
+    ///
+    /// Expected:
+    /// - Within the reference's tolerance of its chain of chords dashed from its start; for one color, its unsampled
+    ///   coverage kept as 8 bits as the polylines' R8 texture keeps it.
+    /// </remarks>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(4, true)]
+    [InlineData(5, true)]
+    [InlineData(0, false)]
+    [InlineData(4, false)]
+    [InlineData(5, false)]
+    public void Polar_LongSpiral_DashesAlongItsLength(int kind, bool colored)
+    {
+        var color = Palette[2] with { A = 160 };
+        var style = StyleOf(kind) with { Width = 2, Color = color };
+        var spiral = (Start: new Vector2(0, 6), End: new Vector2(6 * MathF.PI, 44), Chords: 400);
+        var list = new RenderList();
+        if (colored)
+        {
+            list.ElementLineSpace(1)[0] = new ElementLineRecord(
+                spiral.Start,
+                spiral.End,
+                RenderList.ChordBits(0),
+                RenderList.PackPremultiplied(color)
+            );
+            list.DrawPolarSegmentLines(1, style, new Vector2(48, 48), spiral.Chords);
+        }
+        else
+        {
+            list.DrawPolarSegments([new PolarSegment(spiral.Start, spiral.End, spiral.Chords)], new Vector2(48, 48), style);
+        }
+
+        AssertDrawn(list, [Element.Of(color, ChainOf(spiral))], style, reversedDiffers: false, eightBits: !colored);
+    }
+
+    /// <summary>Three spirals that cross: the (θ, ρ) of their ends from a center at (48, 48), and their chords.</summary>
+    private static readonly (Vector2 Start, Vector2 End, int Chords)[] Spirals =
+    [
+        (new Vector2(0.2f, 10), new Vector2(3.5f, 40), 30),
+        (new Vector2(2.5f, 40), new Vector2(4.5f, 12), 20),
+        (new Vector2(-1, 20), new Vector2(1.5f, 42), 35),
+    ];
+
+    /// <summary>Returns a spiral's chain: the points k / n of the linear map of θ and ρ from end to end, in double.</summary>
+    private static Chain ChainOf((Vector2 Start, Vector2 End, int Chords) spiral)
+    {
+        var (start, end, n) = spiral;
+        return new Chain([
+            .. Enumerable
+                .Range(0, n + 1)
                 .Select(k =>
                 {
-                    var t = (double)k / pieces;
-                    var (theta, rho) = (theta0 + ((theta1 - theta0) * t), rho0 + ((rho1 - rho0) * t));
-                    return new Vector2((float)(48 + (rho * Math.Sin(theta))), (float)(48 - (rho * Math.Cos(theta))));
-                })
-                .ToArray();
+                    var t = (double)k / n;
+                    var (theta, rho) = (start.X + ((end.X - start.X) * t), start.Y + ((end.Y - start.Y) * t));
+                    return new Vector2d(48 + (rho * Math.Sin(theta)), 48 - (rho * Math.Cos(theta)));
+                }),
+        ]);
     }
 
     private static LineStyle StyleOf(int kind) =>
@@ -423,12 +514,12 @@ public sealed class ElementLineTests
         throw new ArgumentException("Not a palette color.");
     }
 
-    private static void AssertDrawn(RenderList list, Element[] reference, LineStyle style, bool reversedDiffers)
+    private static void AssertDrawn(RenderList list, Element[] reference, LineStyle style, bool reversedDiffers, bool eightBits = false)
     {
         var actual = Draw(list);
         var expected = Blank();
         var edges = new int[Size * Size];
-        var counts = ElementLineReference.Draw(expected, Size, Size, reference, style, edges);
+        var counts = ElementLineReference.Draw(expected, Size, Size, reference, style, edges, eightBits);
         var (worst, at) = Worst(expected, actual, counts, edges);
         Assert.True(
             worst <= 0,

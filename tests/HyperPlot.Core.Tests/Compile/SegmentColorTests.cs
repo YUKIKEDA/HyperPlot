@@ -502,24 +502,29 @@ public sealed class SegmentColorTests
     }
 
     /// <summary>
-    /// A polar panel's segments colored by a number are all chord pieces (Issue #810 Decisions 3, 10, and 11): each segment
-    /// a record of 16 bytes over its pieces of 24 bytes, cut into the number of §4.4, the pieces' lengths from its start
-    /// summed along it, and in one call of piece lines.
+    /// A polar panel's segments are sent as their ends, for the shader to cut into chords (Issue #810 Decisions 3, 11, and
+    /// 15): colored by a number, each segment one element record of 24 bytes, its ends the (θ, ρ) of its ends and its cap the
+    /// bits of its first chord's number, in one call over the chords in all; in one color, each segment one segment record of
+    /// 20 bytes in one polyline over the chords in all, so that the segments stay one shape. Both are bounded by the
+    /// segments, not by their chords.
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - 3 segments on a polar panel (theta = x): a spiral, a radial one, an arc; v the row's number.
     ///
     /// Steps:
-    /// - Render them colored by v.
+    /// - Render them colored by v, and in one color.
     ///
     /// Expected:
-    /// - No element lines; 3 segment records in row order, each of the transform's Pieces count, its first piece after the
-    ///   last segment's, its color that of v; each piece's start the last one's end, its length along the sum of the earlier
-    ///   pieces'; one call over all pieces. Records of 24 and 16 bytes.
+    /// - Colored: 3 element records in row order, each end (θ, ρ) of the transform's Theta and RadiusOf, its cap the bits of
+    ///   the sum of the earlier segments' Pieces counts, its color that of v; one call of the 3 with the panel's center and
+    ///   the sum of the 3 counts as its chords; no polyline of chords. One color: no element line, one polyline of 3
+    ///   segment records with the same ends and first chords, the panel's center, and the same chords.
     /// </remarks>
-    [Fact]
-    public void Polar_Segments_AreChordPieces()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Polar_Segments_AreTheirEndsForTheShadersChords(bool colored)
     {
         using var pool = new PlotWorkerPool(1);
         double[] x0 = [10, 40, 60];
@@ -538,45 +543,61 @@ public sealed class SegmentColorTests
             Y = t.Col<double>("y0"),
             XEnd = t.Col<double>("x1"),
             YEnd = t.Col<double>("y1"),
-            ColorBy = t.Col<double>("v"),
+            ColorBy = colored ? t.Col<double>("v") : null,
         };
         using var plan = TestPlans.Create(pool, Size, Size);
-        var spec = Colored(t, layer) with { ScaleColor = Scale.Sequential(scale: Scale.Linear().WithDomain(0, 2)), Coord = Coord.Polar() };
+        var spec = Colored(t, layer) with
+        {
+            ScaleColor = colored ? Scale.Sequential(scale: Scale.Linear().WithDomain(0, 2)) : null,
+            Coord = Coord.Polar(),
+        };
         var list = plan.Render(spec);
         var map = plan.Guides.Polar!.Value;
-        Assert.Equal((24, 16), (Unsafe.SizeOf<PieceLineRecord>(), Unsafe.SizeOf<PieceSegmentRecord>()));
-        Assert.Empty(list.ElementLines.ToArray());
-        var segments = list.PieceSegments.ToArray();
-        var pieces = list.PieceLines.ToArray();
-        Assert.Equal(3, segments.Length);
-        var first = 0u;
+        var center = new Vector2((float)map.CenterX, (float)map.CenterY);
+        Assert.Equal((24, 20), (Unsafe.SizeOf<ElementLineRecord>(), Unsafe.SizeOf<SegmentRecord>()));
+        var ends = new (Vector2 Start, Vector2 End, float First)[3];
+        var chords = 0;
         for (var s = 0; s < 3; s++)
         {
             var (a0, b0) = (x0[s] / 100 * map.AlongSize, y0[s] / 100 * map.AcrossSize);
             var (a1, b1) = (x1[s] / 100 * map.AlongSize, y1[s] / 100 * map.AcrossSize);
-            var n = map.Pieces(a0, b0, a1, b1);
-            Assert.Equal((first, (uint)n), (segments[s].First, segments[s].Count));
-            Assert.Equal(Pack(ColorMaps.Viridis.Map(s / 2.0)), segments[s].Color);
-            Near(map.Point(a0, b0), pieces[first].S);
-            Near(map.Point(a1, b1), pieces[first + n - 1].T);
-            var along = 0f;
-            for (var k = (int)first; k < first + n; k++)
-            {
-                Assert.Equal((uint)s, pieces[k].Segment);
-                Assert.Equal(along, pieces[k].Along, 1e-3f);
-                if (k > first)
-                {
-                    Assert.Equal(pieces[k - 1].T, pieces[k].S);
-                }
-
-                along += Vector2.Distance(pieces[k].S, pieces[k].T);
-            }
-
-            first += (uint)n;
+            ends[s] = (
+                new Vector2((float)map.Theta(a0), (float)map.RadiusOf(b0)),
+                new Vector2((float)map.Theta(a1), (float)map.RadiusOf(b1)),
+                BitConverter.Int32BitsToSingle(chords)
+            );
+            chords += map.Pieces(a0, b0, a1, b1);
         }
 
-        var call = Assert.Single(list.PieceLineCalls.ToArray());
-        Assert.Equal((0, pieces.Length), (call.Start, call.Count));
+        if (colored)
+        {
+            Assert.DoesNotContain(list.Polylines.ToArray(), polyline => polyline.Chords > 0);
+            var elements = list.ElementLines.ToArray();
+            Assert.Equal(3, elements.Length);
+            for (var s = 0; s < 3; s++)
+            {
+                Near(ends[s].Start, elements[s].A);
+                Near(ends[s].End, elements[s].B);
+                Assert.Equal(BitConverter.SingleToInt32Bits(ends[s].First), BitConverter.SingleToInt32Bits(elements[s].Cap));
+                Assert.Equal(Pack(ColorMaps.Viridis.Map(s / 2.0)), elements[s].Color);
+            }
+
+            var call = Assert.Single(list.ElementLineCalls.ToArray());
+            Assert.Equal((0, 3, 1, chords), (call.Start, call.Count, call.Parts, call.Polar.Chords));
+            Assert.Equal(center, call.Polar.Center);
+            return;
+        }
+
+        Assert.Empty(list.ElementLines.ToArray());
+        var polyline = Assert.Single(list.Polylines.ToArray());
+        Assert.Equal((3, chords, center), (polyline.SegmentCount, polyline.Chords, polyline.Center));
+        var segments = list.Segments.Slice(polyline.SegmentStart, 3).ToArray();
+        for (var s = 0; s < 3; s++)
+        {
+            Near(ends[s].Start, segments[s].Start);
+            Near(ends[s].End, segments[s].End);
+            Assert.Equal(BitConverter.SingleToInt32Bits(ends[s].First), BitConverter.SingleToInt32Bits(segments[s].Along));
+        }
     }
 
     private static PlotSpec Colored(DataTable table, LayerSpec layer) =>

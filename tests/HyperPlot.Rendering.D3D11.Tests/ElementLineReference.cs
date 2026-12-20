@@ -17,8 +17,18 @@ internal static class ElementLineReference
     /// Draws the elements in order over an image of RGBA bytes, and returns how many elements cover each pixel. With
     /// <paramref name="edges"/>, also counts each pixel's samples that lie within 1e-3 pixels of a shape's edge, whose side a
     /// float implementation of the same shape may take the other way.
+    /// With <paramref name="eightBits"/>, an unsampled coverage is kept as 8 bits before it is used, as the polylines' R8
+    /// texture keeps it (LineReference); the sampled share of 32 needs no rounding.
     /// </summary>
-    internal static int[] Draw(byte[] image, int width, int height, IReadOnlyList<Element> elements, LineStyle style, int[]? edges = null)
+    internal static int[] Draw(
+        byte[] image,
+        int width,
+        int height,
+        IReadOnlyList<Element> elements,
+        LineStyle style,
+        int[]? edges = null,
+        bool eightBits = false
+    )
     {
         var counts = new int[width * height];
         var r = style.Width / 2.0;
@@ -32,6 +42,11 @@ internal static class ElementLineReference
                 for (var x = 0; x < width; x++)
                 {
                     var coverage = sampled ? Sampled(ink, x, y, r, style.Cap, edges, (y * width) + x) : Solid(ink, new Vector2d(x + 0.5, y + 0.5), r);
+                    if (eightBits && !sampled)
+                    {
+                        coverage = Math.Round(coverage * 255) / 255;
+                    }
+
                     if (coverage <= 0)
                     {
                         continue;

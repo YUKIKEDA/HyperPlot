@@ -185,32 +185,34 @@ internal readonly struct PolarTransform
     }
 
     /// <summary>
-    /// Writes the target points of one segment of along × across points as a polyline's run of pieces (design §4.4): the part
-    /// between the inner edge and the outer one, cut where it crosses them, in <see cref="Pieces"/> pieces of equal steps in
-    /// the stretched space. Returns the number of points: 0 when an end is not finite or the segment lies outside the edges.
-    /// Grows the output to twice its size when it is short.
+    /// Returns the part of one segment of along × across points between the inner edge and the outer one, cut where it
+    /// crosses them, as the (θ, ρ) of its ends, θ in radians from 12 o'clock clockwise on the target and ρ in physical pixels,
+    /// and the number of chords the shader cuts it into: <see cref="Pieces"/> pieces of equal steps in the stretched space
+    /// (design §4.4, §5.3 "らせんの segment", Issue #810 Decision 15). Returns false when an end is not finite or the segment
+    /// lies outside the edges.
     /// </summary>
-    public int Run(Vector2 from, Vector2 to, ref Vector2[] output)
+    public bool Chords(Vector2 from, Vector2 to, out Vector2 start, out Vector2 end, out int chords)
     {
+        (start, end, chords) = (default, default, 0);
         var (a0, c0) = ThetaIsX ? ((double)from.X, (double)from.Y) : (from.Y, from.X);
         var (a1, c1) = ThetaIsX ? ((double)to.X, (double)to.Y) : (to.Y, to.X);
         if (!double.IsFinite(a0) || !double.IsFinite(c0) || !double.IsFinite(a1) || !double.IsFinite(c1))
         {
-            return 0;
+            return false;
         }
 
         var (t0, t1) = (Enter(c0, c1), Leave(c0, c1));
         if (!(t0 <= t1))
         {
-            return 0;
+            return false;
         }
 
         var (b0, d0) = t0 > 0 ? (a0 + ((a1 - a0) * t0), c0 + ((c1 - c0) * t0)) : (a0, c0);
         var (b1, d1) = t1 < 1 ? (a0 + ((a1 - a0) * t1), c0 + ((c1 - c0) * t1)) : (a1, c1);
-        var count = 0;
-        Put(ref output, ref count, Point(b0, d0));
-        Follow(b0, d0, b1, d1, ref output, ref count);
-        return count;
+        start = new Vector2((float)Theta(b0), (float)RadiusOf(d0));
+        end = new Vector2((float)Theta(b1), (float)RadiusOf(d1));
+        chords = Pieces(b0, d0, b1, d1);
+        return true;
     }
 
     /// <summary>

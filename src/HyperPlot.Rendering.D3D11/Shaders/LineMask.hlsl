@@ -6,6 +6,10 @@
 //   2. BoundsVS (Line.hlsl) + MaskColorPS: the color times the share of the bits set.
 //   3. BoundsVS + MaskZeroPS: 0 back for the next polyline.
 // The constant buffer begins as Line.hlsl's, so that its vertex shaders read the same fields.
+// A polar panel's segments of one color (design §5.3 "らせんの segment", Issue #810's decision 15) take SpiralSegmentVS in
+// place of SegmentVS, with CoveragePS (Line.hlsl) when round, SpiralMaskPS otherwise: each segment record holds the (θ, ρ)
+// of its ends and, in Along, the bits of its first chord's number among the call's, and the vertex shader makes chord k of
+// §4.4 from them. The chords join round; only a segment's ends take the layer's cap.
 
 cbuffer Line : register(b0)
 {
@@ -19,6 +23,9 @@ cbuffer Line : register(b0)
     float4 Color;          // premultiplied, 0..1
     float4 Bounds;         // left, top, right, bottom in pixels
     float4 Ends[2];        // the ends of the intervals 0 to 7, summed from the pattern's start; the last one used is the period
+    float2 Center;         // a polar panel's segments: the panel's center
+    uint SpiralSegments;   // the call's segments
+    uint SpiralChords;     // and its chords in all
 };
 
 struct Piece
@@ -363,4 +370,215 @@ float4 MaskColorPS(float4 position : SV_Position) : SV_Target
 void MaskZeroPS(float4 position : SV_Position)
 {
     Mask[int2(position.xy)] = 0;
+}
+
+
+// ---- A polar panel's segments of one color: the shader's chords ------------------------------------------------------
+
+struct Segment
+{
+    float2 Start;          // (θ, ρ) of the segment's first end
+    float2 End;            // of its other end
+    float Along;           // the bits of its first chord's number among the call's
+};
+
+StructuredBuffer<Segment> Segments : register(t0);
+
+struct SpiralVertex
+{
+    float4 Position : SV_Position;
+    nointerpolation float2 Start : START;
+    nointerpolation float2 End : END;
+    nointerpolation float Along : ALONG;
+    nointerpolation uint Ends : ENDS;   // 1: the chord is its segment's first; 2: its last
+};
+
+// The number of segment j's first chord among the call's; the call's chords in all for j past its last segment.
+uint ChordStart(uint j)
+{
+    return j < SpiralSegments ? asuint(Segments[SegmentStart + j].Along) : SpiralChords;
+}
+
+// (sin x, cos x) good to a few float steps: x less the nearest multiple of π/2 in three parts (Cody and Waite), then the
+// series on [−π/4, π/4]. WARP's own sin and cos moved a spiral's dash end
+// about 0.01 pixels at a radius of 34 pixels, past ElementLineTests' tolerance (design §5.3).
+float2 SinCos(float x)
+{
+    float q = round(x * 0.63661977);
+    float r = ((x - q * 1.5703125) - q * 4.8375129699707031e-4) - q * 7.5497899548918822e-8;
+    float r2 = r * r;
+    float s = r * (1 - r2 / 6 * (1 - r2 / 20 * (1 - r2 / 42 * (1 - r2 / 72))));
+    float c = 1 - r2 / 2 * (1 - r2 / 12 * (1 - r2 / 30 * (1 - r2 / 56)));
+    uint quadrant = (uint)((int)q & 3);
+    float2 v = (quadrant & 1) != 0 ? float2(c, -s) : float2(s, c);
+    return quadrant >= 2 ? -v : v;
+}
+
+float2 ChordPoint(Segment segment, uint k, uint n)
+{
+    float t = (float)k / n;
+    float theta = lerp(segment.Start.x, segment.End.x, t);
+    float rho = lerp(segment.Start.y, segment.End.y, t);
+    float2 v = SinCos(theta);
+    return Center + rho * float2(v.x, -v.y);
+}
+
+// asinh(z) / z, 1 at 0.
+float Asinhc(float z)
+{
+    float a = abs(z);
+    return a < 1e-3 ? 1 - z * z / 6 : log(a + sqrt(a * a + 1)) / a;
+}
+
+// The length along a segment's chords from its start to chord k's start, in closed form, so that it costs the same for
+// every k. Chord i of n is sqrt(p² + (s m_i)²) long, m_i its middle radius, s = 2 sin(δ / 2) for the angle step δ, and
+// p = d √(1 − s² / 4) for the radius step d: the sum is the integral over m with the Euler–Maclaurin term, written as
+// differences that divide by neither d nor s, so that arcs (d = 0) and radial lines (s = 0) come out exact.
+float ChordAlong(Segment segment, uint n, uint k)
+{
+    float rho0 = segment.Start.y;
+    float d = (segment.End.y - rho0) / n;
+    float sv = 2 * SinCos(abs(segment.End.x - segment.Start.x) / (2 * n)).x;
+    float p = abs(d) * sqrt(max(1 - sv * sv / 4, 0));
+    float v0 = sv * rho0;
+    float v1 = sv * (rho0 + k * d);
+    float w0 = sqrt(v0 * v0 + p * p);
+    float w1 = sqrt(v1 * v1 + p * p);
+    float sum = w1 + w0;
+    float first = sum > 0 ? 0.5 * k * (sum / 2 + (v1 + v0) * (v1 + v0) / (2 * sum)) : 0;
+    float cross = v1 * w0 + v0 * w1;
+    float ratio = v1 + v0 > 1e-12 && cross > 0 ? (v1 + v0) / cross : 1 / max(p, 1e-30);
+    float z = cross > 0 ? (v1 - v0) * (v1 + v0) / cross : 0;
+    float second = 0.5 * p * p * k * ratio * Asinhc(z);
+    float slope0 = w0 > 0 ? v0 / w0 : 0;
+    float slope1 = w1 > 0 ? v1 / w1 : 0;
+    return first + second - d * sv * (slope1 - slope0) / 24;
+}
+
+// Instance i is chord i of the call: of the last segment whose first chord is not past i. Its quad reaches past it by √2
+// half widths and 1 pixel. The length along the chords is read only when the line is dashed: IntervalCount, or a round
+// line's Dashed at the same place, is not 0.
+SpiralVertex SpiralSegmentVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    uint low = 0;
+    uint high = SpiralSegments - 1;
+    [loop]
+    while (low < high)
+    {
+        uint middle = (low + high + 1) / 2;
+        [flatten]
+        if (ChordStart(middle) <= instance)
+        {
+            low = middle;
+        }
+        else
+        {
+            high = middle - 1;
+        }
+    }
+
+    uint first = ChordStart(low);
+    uint n = ChordStart(low + 1) - first;
+    uint k = instance - first;
+    Segment segment = Segments[SegmentStart + low];
+    float2 s = ChordPoint(segment, k, n);
+    float2 t = ChordPoint(segment, k + 1, n);
+    float2 direction = t - s;
+    float length = sqrt(dot(direction, direction));
+    float2 tangent = length > 1e-6 ? direction / length : float2(1, 0);
+    float2 normal = float2(-tangent.y, tangent.x);
+    // √2 half widths whatever the cap: a round line's constants hold a dash where a masked one's hold the cap.
+    float reach = HalfWidth * 1.4143 + 1;
+    float side = (vertex & 1) != 0 ? 1 : -1;
+    float2 corner = (vertex & 2) != 0 ? t + tangent * reach : s - tangent * reach;
+    SpiralVertex output;
+    output.Position = ToClip(corner + normal * side * reach);
+    output.Start = s;
+    output.End = t;
+    output.Along = IntervalCount == 0 ? 0 : ChordAlong(segment, n, k);
+    output.Ends = (k == 0 ? 1u : 0u) | (k == n - 1 ? 2u : 0u);
+    return output;
+}
+
+// Whether a point at a along a chord and c across it lies in [from, to] with the given ends: the layer's cap where an end
+// is the segment's end or a dash's own end, a round join where the chord meets the next (SVG 2 §13.5.7, as InDash).
+bool InChordDash(float a, float c, float from, float to, bool capFrom, bool capTo)
+{
+    bool squareFrom = capFrom && Cap == 2;
+    bool squareTo = capTo && Cap == 2;
+    float low = from - (squareFrom ? HalfWidth : 0);
+    float high = to + (squareTo ? HalfWidth : 0);
+    bool box = abs(c) <= HalfWidth && a >= low && a <= high && (!(capFrom && capTo && Cap == 1) || to > from);
+    float r2 = HalfWidth * HalfWidth;
+    bool roundFrom = !capFrom || Cap == 0;
+    bool roundTo = !capTo || Cap == 0;
+    bool disks = (roundFrom && dot(float2(a - from, c), float2(a - from, c)) <= r2) || (roundTo && dot(float2(a - to, c), float2(a - to, c)) <= r2);
+    return box || disks;
+}
+
+// Whether a point at a along a chord of a length, starting at along on its segment, lies in the segment's ink: solid, or
+// the dashes of the point's period and of the two beside it, each cut to the chord.
+bool InChord(float a, float c, float length, float along, bool first, bool last)
+{
+    if (IntervalCount == 0)
+    {
+        return InChordDash(a, c, 0, length, first, last);
+    }
+
+    float period = IntervalEnd(IntervalCount - 1);
+    float k = floor((clamp(a, 0, length) + along + DashOffset) / period);
+    bool inside = false;
+    [loop]
+    for (int dk = -1; dk <= 1; dk++)
+    {
+        float base = (k + dk) * period - DashOffset - along;
+        float start = 0;
+        [loop]
+        for (uint j = 0; j < IntervalCount; j += 2)
+        {
+            float from = base + start;
+            float to = base + IntervalEnd(j);
+            start = IntervalEnd(j + 1);
+
+            // A dash that only touches the chord's start from before it, or its end from past it, is not the chord's.
+            bool off = to < 0 || from > length || (to == 0 && from < 0) || (from == length && to > length);
+            inside = inside || (!off && InChordDash(a, c, max(from, 0), min(to, length), from >= 0 || first, to <= length || last));
+        }
+    }
+
+    return inside;
+}
+
+// The samples of the pixel that the chord covers, ORed into the mask: the chords of a segment and the segments of the call
+// set their union.
+void SpiralMaskPS(SpiralVertex input)
+{
+    int2 pixel = int2(input.Position.xy);
+    float2 direction = input.End - input.Start;
+    float length = sqrt(dot(direction, direction));
+    float2 tangent = length > 1e-6 ? direction / length : float2(1, 0);
+    float2 normal = float2(-tangent.y, tangent.x);
+    float2 center = float2(pixel) + 0.5 - input.Start;
+    float margin = HalfWidth * (Cap == 2 ? 1.4143 : 1) + 0.7072;
+    float ac = dot(center, tangent);
+    float cc = dot(center, normal);
+    if (abs(cc) > margin || ac < -margin || ac > length + margin)
+    {
+        return;
+    }
+
+    bool first = (input.Ends & 1u) != 0;
+    bool last = (input.Ends & 2u) != 0;
+    uint bits = 0;
+    [loop]
+    for (uint i = 0; i < 32; i++)
+    {
+        float2 q = float2(pixel) + SampleAt(i) - input.Start;
+        bits |= InChord(dot(q, tangent), dot(q, normal), length, input.Along, first, last) ? (1u << i) : 0u;
+    }
+
+    if (bits != 0)
+    {
+        InterlockedOr(Mask[pixel], bits);
+    }
 }

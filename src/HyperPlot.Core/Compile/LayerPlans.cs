@@ -1789,6 +1789,7 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     private MarkerShape[] _markerShapes = [];
     private ColumnTrapezoid[] _trapezoids = new ColumnTrapezoid[64];
     private Vector2[] _polarPoints = new Vector2[256];
+    private PolarSegment[] _polarSegments = new PolarSegment[64];
     private SectorTrapezoid[] _sectors = new SectorTrapezoid[64];
     private int _pendingSectors;
     private Color _pendingFill;
@@ -2036,8 +2037,9 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
 
     /// <summary>
     /// Records segments of their own colors written into the room of <see cref="ElementLineSpace"/> along × across (design §5.3
-    /// "線分ごとの色", row R3e4): as <see cref="DrawElementLines"/> with one part, or on a polar panel each segment as the chord
-    /// pieces of §4.4 between the edges, a call of piece lines (design §5.3 "らせんの segment", Issue #810 Decision 11).
+    /// "線分ごとの色", row R3e4): as <see cref="DrawElementLines"/> with one part, or on a polar panel each segment moved in
+    /// place to the (θ, ρ) of its part between the edges and the number of its first chord, for the shader to cut into the
+    /// chords of §4.4 (design §5.3 "らせんの segment", Issue #810 Decisions 11 and 15). A segment outside the edges is left out.
     /// </summary>
     public void DrawElementSegments(Span<ElementLineRecord> written, in LineStyle style)
     {
@@ -2047,13 +2049,50 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
             return;
         }
 
+        var map = PolarMap;
+        var (kept, chords) = (0, 0);
         foreach (ref readonly var element in written)
         {
-            var count = PolarMap.Run(element.A, element.B, ref _polarPoints);
-            list.AddPieceSegment(_polarPoints.AsSpan(0, count), element.Color);
+            if (map.Chords(element.A, element.B, out var start, out var end, out var n))
+            {
+                written[kept++] = new ElementLineRecord(start, end, RenderList.ChordBits(chords), element.Color);
+                chords += n;
+            }
         }
 
-        list.DrawPieceLines(guides.Scaled(style));
+        list.DrawPolarSegmentLines(kept, guides.Scaled(style), Center, chords);
+    }
+
+    /// <summary>
+    /// Records segments of one color, a polyline of (a, b, NaN) triples along × across (design §5.5.3 "線のまとめ方"): as
+    /// <see cref="DrawPolyline"/>, or on a polar panel each segment's part between the edges as the (θ, ρ) of its ends, for the
+    /// shader to cut into the chords of §4.4, one shape as the polyline is (design §5.3 "らせんの segment", Issue #810
+    /// Decision 15).
+    /// </summary>
+    public void DrawSegments(Span<Vector2> triples, in LineStyle style)
+    {
+        if (!Polar)
+        {
+            DrawPolyline(triples, style);
+            return;
+        }
+
+        var map = PolarMap;
+        var count = 0;
+        for (var i = 0; i + 1 < triples.Length; i += 3)
+        {
+            if (map.Chords(triples[i], triples[i + 1], out var start, out var end, out var n))
+            {
+                if (count == _polarSegments.Length)
+                {
+                    Array.Resize(ref _polarSegments, _polarSegments.Length * 2);
+                }
+
+                _polarSegments[count++] = new PolarSegment(start, end, n);
+            }
+        }
+
+        list.DrawPolarSegments(_polarSegments.AsSpan(0, count), Center, guides.Scaled(style));
     }
 
     /// <summary>

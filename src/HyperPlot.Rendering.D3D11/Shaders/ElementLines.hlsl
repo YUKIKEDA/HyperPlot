@@ -12,9 +12,9 @@
 //   ElementPolar*: a polar panel's rules and error bars (Issue #810's decision 8). An element's ends are (θ, ρ) from the
 //   center; each part is a radial line or an arc, and the distance to an arc is found by formula. An arc is drawn in up to S
 //   sectors, a quad each, and only the owner's sector that holds the pixel's angle (the nearer end's beyond the arc) draws it.
-//   Piece*: a polar panel's segments, each the chord pieces of §4.4 (Issue #810's decisions 3, 10, and 11), a quad a piece;
-//   only the piece of its segment nearest the pixel center draws it, so the pieces join round and only the segment's ends
-//   take the layer's cap.
+//   SpiralLine*: a polar panel's segments (Issue #810's decisions 3, 10, 11, and 15): each element holds the (θ, ρ) of its
+//   ends, and the shaders make the chords of §4.4 from them, a quad a chord; only the chord of its segment nearest the pixel
+//   center draws it, so the chords join round and only the segment's ends take the layer's cap.
 // Positions are physical pixels of the target, origin at the top left; SV_Position.xy is the pixel center.
 
 cbuffer ElementLines : register(b0)
@@ -35,7 +35,7 @@ cbuffer ElementLines : register(b0)
     float Outer;
     uint Sectors;         // polar: S, the most sectors an arc of the call is drawn in
     uint CapsArcs;        // polar: 1 when an error bar's caps are arcs (theta = x), 0 when radial lines
-    uint2 Unused2;
+    uint2 Spiral;         // polar segments: the call's elements and its chords in all
 };
 
 struct Element
@@ -346,9 +346,25 @@ struct PolarPart
     float Span;
 };
 
+// (sin x, cos x) good to a few float steps: x less the nearest multiple of π/2 in three parts (Cody and Waite), then the
+// series on [−π/4, π/4], as LineMask.hlsl's. WARP's own sin and cos moved a spiral's dash end
+// about 0.01 pixels at a radius of 34 pixels, past ElementLineTests' tolerance (design §5.3).
+float2 SinCos(float x)
+{
+    float q = round(x * 0.63661977);
+    float r = ((x - q * 1.5703125) - q * 4.8375129699707031e-4) - q * 7.5497899548918822e-8;
+    float r2 = r * r;
+    float s = r * (1 - r2 / 6 * (1 - r2 / 20 * (1 - r2 / 42 * (1 - r2 / 72))));
+    float c = 1 - r2 / 2 * (1 - r2 / 12 * (1 - r2 / 30 * (1 - r2 / 56)));
+    uint quadrant = (uint)((int)q & 3);
+    float2 v = (quadrant & 1) != 0 ? float2(c, -s) : float2(s, c);
+    return quadrant >= 2 ? -v : v;
+}
+
 float2 PolarPoint(float theta, float rho)
 {
-    return Center + rho * float2(sin(theta), -cos(theta));
+    float2 v = SinCos(theta);
+    return Center + rho * float2(v.x, -v.y);
 }
 
 PolarPart Radial(float theta, float r0, float r1)
@@ -673,51 +689,74 @@ float4 ElementPolarDashMaskPS(PolarVertex input) : SV_Target
 }
 
 
-// ---- A polar panel's segments as chord pieces (design §5.3 "らせんの segment", Issue #810's decisions 3, 10, and 11) -------
+// ---- A polar panel's segments, the shader's chords (design §5.3 "らせんの segment", Issue #810's decisions 3, 10, 11, 15) ----
+// An element's ends are (θ, ρ) from the center, and its Cap holds the bits of its first chord's number among the call's
+// chords: chord k of a segment of n is the line between the points at k / n and (k + 1) / n of the linear map from A to B.
+// Instance i is chord i of the call, a quad around it widened by the reach; only the chord of its segment nearest the pixel
+// center draws it, so the chords join round and only the segment's ends take the layer's cap.
 
-struct Piece
-{
-    float2 S;             // the piece's start on the target
-    float2 T;             // its end
-    float Along;          // its start's length along the segment's pieces
-    uint Segment;         // its segment's number in Segments
-};
-
-struct PieceSegment
-{
-    uint First;           // the segment's first piece in Pieces
-    uint Count;           // its number of pieces
-    uint Color;           // premultiplied RGBA8, R in the low byte
-    uint Unused;
-};
-
-StructuredBuffer<Piece> Pieces : register(t1);
-StructuredBuffer<PieceSegment> Segments : register(t2);
-
-struct PieceVertex
+struct ChordVertex
 {
     float4 Position : SV_Position;
-    nointerpolation uint Piece : PIECE;
+    nointerpolation uint Element : ELEMENT;
+    nointerpolation uint Chord : CHORD;
+    nointerpolation uint Count : COUNT;
 };
 
-// Instance i is piece First + i: a quad around it widened by the reach, as an element's part.
-PieceVertex PieceLineVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+// The number of element j's first chord among the call's, j from 0; the call's chords in all for j past its last element.
+uint ChordStart(uint j)
 {
-    Piece piece = Pieces[First + instance];
+    return j < Spiral.x ? asuint(Elements[First + j].Cap) : Spiral.y;
+}
+
+float2 ChordPoint(Element e, uint k, uint n)
+{
+    float t = (float)k / n;
+    return PolarPoint(lerp(e.A.x, e.B.x, t), lerp(e.A.y, e.B.y, t));
+}
+
+ChordVertex SpiralLineVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    // The element of chord i: the last whose first chord is not past i.
+    uint low = 0;
+    uint high = Spiral.x - 1;
+    [loop]
+    while (low < high)
+    {
+        uint middle = (low + high + 1) / 2;
+        [flatten]
+        if (ChordStart(middle) <= instance)
+        {
+            low = middle;
+        }
+        else
+        {
+            high = middle - 1;
+        }
+    }
+
+    uint first = ChordStart(low);
+    uint n = ChordStart(low + 1) - first;
+    uint k = instance - first;
+    Element e = Elements[First + low];
+    float2 s = ChordPoint(e, k, n);
+    float2 t = ChordPoint(e, k + 1, n);
     float length;
-    float2 tangent = TangentOf(piece.S, piece.T, length);
+    float2 tangent = TangentOf(s, t, length);
     float2 normal = float2(-tangent.y, tangent.x);
     float side = (vertex & 1) != 0 ? 1 : -1;
-    float2 corner = (vertex & 2) != 0 ? piece.T + tangent * Reach : piece.S - tangent * Reach;
-    PieceVertex output;
+    float2 corner = (vertex & 2) != 0 ? t + tangent * Reach : s - tangent * Reach;
+    ChordVertex output;
     output.Position = ToClip(corner + normal * side * Reach);
-    output.Piece = First + instance;
+    output.Element = First + low;
+    output.Chord = k;
+    output.Count = n;
     return output;
 }
 
-// Distance from p to the nearest dash of one dash and gap laid along the segment's pieces from 0, on the piece that starts
+// Distance from p to the nearest dash of one dash and gap laid along the segment's chords from 0, on the chord that starts
 // at along: as DashedDistance, its pattern shifted by along.
-float PieceDashedDistance(float2 p, float2 s, float2 t, float along)
+float ChordDashedDistance(float2 p, float2 s, float2 t, float along)
 {
     float length;
     float2 tangent = TangentOf(s, t, length);
@@ -731,56 +770,54 @@ float PieceDashedDistance(float2 p, float2 s, float2 t, float along)
         PieceDistance(p, s, tangent, max(second, 0), min(second + on, length)));
 }
 
-// The segment's piece nearest p (with one dash and gap, nearest by its dashes), the earlier of equal ones, and its distance.
-uint PieceOwner(PieceSegment segment, float2 p, out float nearest)
+// The segment's chord nearest p (with one dash and gap, nearest by its dashes), the earlier of equal ones, and its distance.
+uint ChordOwner(Element e, uint n, float2 p, out float nearest)
 {
     nearest = 1e9;
-    uint owner = segment.First;
+    uint owner = 0;
+    float along = 0;
+    float2 s = ChordPoint(e, 0, n);
     [loop]
-    for (uint j = segment.First; j < segment.First + segment.Count; j++)
+    for (uint j = 0; j < n; j++)
     {
-        Piece piece = Pieces[j];
+        float2 t = ChordPoint(e, j + 1, n);
         float d;
         [branch]
         if (IntervalCount == 2)
         {
-            d = PieceDashedDistance(p, piece.S, piece.T, piece.Along);
+            d = ChordDashedDistance(p, s, t, along);
         }
         else
         {
-            d = SegmentDistance(p, piece.S, piece.T);
+            d = SegmentDistance(p, s, t);
         }
 
         owner = d < nearest ? j : owner;
         nearest = min(d, nearest);
+        along += distance(s, t);
+        s = t;
     }
 
     return owner;
 }
 
-float4 SegmentColorOf(PieceSegment segment)
+float4 SpiralLinePS(ChordVertex input) : SV_Target
 {
-    uint c = segment.Color;
-    return float4(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF, c >> 24) / 255;
-}
-
-float4 PieceLinePS(PieceVertex input) : SV_Target
-{
-    PieceSegment segment = Segments[Pieces[input.Piece].Segment];
+    Element e = Elements[input.Element];
     float nearest;
-    uint owner = PieceOwner(segment, input.Position.xy, nearest);
+    uint owner = ChordOwner(e, input.Count, input.Position.xy, nearest);
     float coverage = saturate(0.5 + HalfWidth - nearest) - saturate(0.5 - HalfWidth - nearest);
-    if (owner != input.Piece || coverage <= 0)
+    if (owner != input.Chord || coverage <= 0)
     {
         discard;
     }
 
-    return SegmentColorOf(segment) * coverage;
+    return ColorOf(e) * coverage;
 }
 
-// Whether a point at a along a piece and c across it lies in [from, to] with the given ends: the layer's cap where an end
-// is the segment's end or a dash's own end, a round join where the piece meets the next (SVG 2 §13.5.7, as InDash).
-bool InPieceDash(float a, float c, float from, float to, bool capFrom, bool capTo)
+// Whether a point at a along a chord and c across it lies in [from, to] with the given ends: the layer's cap where an end
+// is the segment's end or a dash's own end, a round join where the chord meets the next (SVG 2 §13.5.7, as InDash).
+bool InChordDash(float a, float c, float from, float to, bool capFrom, bool capTo)
 {
     bool squareFrom = capFrom && Cap == 2;
     bool squareTo = capTo && Cap == 2;
@@ -794,13 +831,13 @@ bool InPieceDash(float a, float c, float from, float to, bool capFrom, bool capT
     return box || disks;
 }
 
-// Whether a point at a along a piece of a length, starting at along on its segment, lies in the segment's ink: solid, or
-// the dashes of the point's period and of the two beside it, each cut to the piece.
-bool InPiece(float a, float c, float length, float along, bool first, bool last)
+// Whether a point at a along a chord of a length, starting at along on its segment, lies in the segment's ink: solid, or
+// the dashes of the point's period and of the two beside it, each cut to the chord.
+bool InChord(float a, float c, float length, float along, bool first, bool last)
 {
     if (IntervalCount == 0)
     {
-        return InPieceDash(a, c, 0, length, first, last);
+        return InChordDash(a, c, 0, length, first, last);
     }
 
     float period = IntervalEnd(IntervalCount - 1);
@@ -818,50 +855,55 @@ bool InPiece(float a, float c, float length, float along, bool first, bool last)
             float to = base + IntervalEnd(j);
             start = IntervalEnd(j + 1);
 
-            // A dash that only touches the piece's start from before it, or its end from past it, is not the piece's.
+            // A dash that only touches the chord's start from before it, or its end from past it, is not the chord's.
             bool off = to < 0 || from > length || (to == 0 && from < 0) || (from == length && to > length);
-            inside = inside || (!off && InPieceDash(a, c, max(from, 0), min(to, length), from >= 0 || first, to <= length || last));
+            inside = inside || (!off && InChordDash(a, c, max(from, 0), min(to, length), from >= 0 || first, to <= length || last));
         }
     }
 
     return inside;
 }
 
-float4 PieceLineMaskPS(PieceVertex input) : SV_Target
+float4 SpiralLineMaskPS(ChordVertex input) : SV_Target
 {
-    PieceSegment segment = Segments[Pieces[input.Piece].Segment];
+    Element e = Elements[input.Element];
+    uint n = input.Count;
     float nearest;
-    uint owner = PieceOwner(segment, input.Position.xy, nearest);
+    uint owner = ChordOwner(e, n, input.Position.xy, nearest);
     float far = HalfWidth * (Cap == 2 ? 1.4143 : 1) + 0.7072;
-    if (owner != input.Piece || nearest > far)
+    if (owner != input.Chord || nearest > far)
     {
         discard;
     }
 
+    // Chord by chord, the samples of the pixel it covers: each chord's ends are made once.
     float2 corner = floor(input.Position.xy);
-    uint count = 0;
+    uint bits = 0;
+    float along = 0;
+    float2 s = ChordPoint(e, 0, n);
     [loop]
-    for (uint i = 0; i < 32; i++)
+    for (uint j = 0; j < n && bits != 0xFFFFFFFFu; j++)
     {
-        float2 sample = corner + SampleAt(i);
-        bool inside = false;
+        float2 t = ChordPoint(e, j + 1, n);
+        float length;
+        float2 tangent = TangentOf(s, t, length);
+        float2 normal = float2(-tangent.y, tangent.x);
         [loop]
-        for (uint j = segment.First; j < segment.First + segment.Count && !inside; j++)
+        for (uint i = 0; i < 32; i++)
         {
-            Piece piece = Pieces[j];
-            float length;
-            float2 tangent = TangentOf(piece.S, piece.T, length);
-            float2 v = sample - piece.S;
-            inside = InPiece(dot(v, tangent), dot(v, float2(-tangent.y, tangent.x)), length, piece.Along, j == segment.First, j == segment.First + segment.Count - 1);
+            float2 v = corner + SampleAt(i) - s;
+            bool inside = (bits & (1u << i)) == 0 && InChord(dot(v, tangent), dot(v, normal), length, along, j == 0, j == n - 1);
+            bits |= inside ? (1u << i) : 0u;
         }
 
-        count += inside ? 1 : 0;
+        along += length;
+        s = t;
     }
 
-    if (count == 0)
+    if (bits == 0)
     {
         discard;
     }
 
-    return SegmentColorOf(segment) * (count / 32.0);
+    return ColorOf(e) * (countbits(bits) / 32.0);
 }

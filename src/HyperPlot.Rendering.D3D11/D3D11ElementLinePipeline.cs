@@ -7,7 +7,8 @@ namespace HyperPlot.Rendering.D3D11;
 /// <summary>
 /// The GPU objects of the element lines (design §5.3 "線分ごとの色", row R3e4): the shaders, the blend and rasterizer states,
 /// the constant buffer, and the dynamic structured buffer of element records. A call draws one layer's elements with one
-/// <c>DrawInstanced</c>, a quad a part, over the target. Made with the device and made again after a loss.
+/// <c>DrawInstanced</c>, a quad a part (a polar panel's segment, a quad a chord the shader makes), over the target. Made
+/// with the device and made again after a loss.
 /// </summary>
 internal sealed unsafe class D3D11ElementLinePipeline
 {
@@ -20,21 +21,15 @@ internal sealed unsafe class D3D11ElementLinePipeline
     private ID3D11PixelShader* _polarSolidShader;
     private ID3D11PixelShader* _polarMaskShader;
     private ID3D11PixelShader* _polarDashMaskShader;
-    private ID3D11VertexShader* _pieceVertexShader;
-    private ID3D11PixelShader* _pieceSolidShader;
-    private ID3D11PixelShader* _pieceMaskShader;
+    private ID3D11VertexShader* _spiralVertexShader;
+    private ID3D11PixelShader* _spiralSolidShader;
+    private ID3D11PixelShader* _spiralMaskShader;
     private ID3D11BlendState* _overBlend;
     private ID3D11RasterizerState* _rasterizer;
     private ID3D11Buffer* _constants;
     private ID3D11Buffer* _instances;
     private ID3D11ShaderResourceView* _instanceView;
     private int _instanceCapacity;
-    private ID3D11Buffer* _pieces;
-    private ID3D11ShaderResourceView* _pieceView;
-    private int _pieceCapacity;
-    private ID3D11Buffer* _segments;
-    private ID3D11ShaderResourceView* _segmentView;
-    private int _segmentCapacity;
 
     internal D3D11ElementLinePipeline(D3D11Backend backend) => _backend = backend;
 
@@ -58,15 +53,15 @@ internal sealed unsafe class D3D11ElementLinePipeline
             _polarVertexShader = shader;
         }
 
-        fixed (byte* code = Shaders.PieceLineVS)
+        fixed (byte* code = Shaders.SpiralLineVS)
         {
             ID3D11VertexShader* shader;
-            _backend.Check(device->CreateVertexShader(code, (nuint)Shaders.PieceLineVS.Length, null, &shader), "CreateVertexShader");
-            _pieceVertexShader = shader;
+            _backend.Check(device->CreateVertexShader(code, (nuint)Shaders.SpiralLineVS.Length, null, &shader), "CreateVertexShader");
+            _spiralVertexShader = shader;
         }
 
-        _pieceSolidShader = MakePixelShader(Shaders.PieceLinePS);
-        _pieceMaskShader = MakePixelShader(Shaders.PieceLineMaskPS);
+        _spiralSolidShader = MakePixelShader(Shaders.SpiralLinePS);
+        _spiralMaskShader = MakePixelShader(Shaders.SpiralLineMaskPS);
         _solidShader = MakePixelShader(Shaders.ElementPS);
         _maskShader = MakePixelShader(Shaders.ElementMaskPS);
         _dashMaskShader = MakePixelShader(Shaders.ElementDashMaskPS);
@@ -117,14 +112,9 @@ internal sealed unsafe class D3D11ElementLinePipeline
 
     internal void Release()
     {
-        Release(ref _segmentView);
-        Release(ref _segments);
-        Release(ref _pieceView);
-        Release(ref _pieces);
-        (_pieceCapacity, _segmentCapacity) = (0, 0);
-        Release(ref _pieceMaskShader);
-        Release(ref _pieceSolidShader);
-        Release(ref _pieceVertexShader);
+        Release(ref _spiralMaskShader);
+        Release(ref _spiralSolidShader);
+        Release(ref _spiralVertexShader);
         Release(ref _instanceView);
         Release(ref _instances);
         Release(ref _constants);
@@ -144,13 +134,6 @@ internal sealed unsafe class D3D11ElementLinePipeline
     /// <summary>Sends the list's element records, growing the buffer to twice its size when they do not fit.</summary>
     internal void Upload(ReadOnlySpan<ElementLineRecord> elements) => Write(elements, ref _instances, ref _instanceView, ref _instanceCapacity);
 
-    /// <summary>Sends the list's pieces and their segments (row R3e4), as <see cref="Upload(ReadOnlySpan{ElementLineRecord})"/> does.</summary>
-    internal void Upload(ReadOnlySpan<PieceLineRecord> pieces, ReadOnlySpan<PieceSegmentRecord> segments)
-    {
-        Write(pieces, ref _pieces, ref _pieceView, ref _pieceCapacity);
-        Write(segments, ref _segments, ref _segmentView, ref _segmentCapacity);
-    }
-
     /// <summary>Sets what every call shares: after a step of another kind, which binds its own.</summary>
     internal void Bind(D3D11RenderTarget target)
     {
@@ -168,9 +151,9 @@ internal sealed unsafe class D3D11ElementLinePipeline
         var constants = _constants;
         context->VSSetConstantBuffers(0, 1, &constants);
         context->PSSetConstantBuffers(0, 1, &constants);
-        var views = stackalloc ID3D11ShaderResourceView*[3] { _instanceView, _pieceView, _segmentView };
-        context->VSSetShaderResources(0, 3, views);
-        context->PSSetShaderResources(0, 3, views);
+        var view0 = _instanceView;
+        context->VSSetShaderResources(0, 1, &view0);
+        context->PSSetShaderResources(0, 1, &view0);
         context->OMSetBlendState(_overBlend, null, 0xFFFFFFFF);
         var view = target.View;
         context->OMSetRenderTargets(1, &view, null);
@@ -178,11 +161,12 @@ internal sealed unsafe class D3D11ElementLinePipeline
 
     /// <summary>
     /// Draws one call: its elements under its clip in one <c>DrawInstanced</c>, a quad a part, or on a polar panel a quad a
-    /// part and a sector, S of them a part (design §5.3 "四角").
+    /// part and a sector, S of them a part (design §5.3 "四角"), or for a polar panel's segments a quad a chord (Issue #810
+    /// Decision 15).
     /// </summary>
     internal void Draw(D3D11RenderTarget target, in ElementLineCall call)
     {
-        if (!SetUp(target, call.Clip, call.Style, call.Start, call.Parts, call.CapsAlongY, call.Polar))
+        if (!SetUp(target, call))
         {
             return;
         }
@@ -193,6 +177,14 @@ internal sealed unsafe class D3D11ElementLinePipeline
         var sampled = RenderList.SamplesElements(style);
         var dashed = style.Dash is { Count: > 0 };
         var polar = call.Polar.Enabled;
+        if (call.Polar.Chords > 0)
+        {
+            context->VSSetShader(_spiralVertexShader, null, 0);
+            context->PSSetShader(sampled ? _spiralMaskShader : _spiralSolidShader, null, 0);
+            context->DrawInstanced(4, (uint)call.Polar.Chords, 0, 0);
+            return;
+        }
+
         var shader =
             !sampled ? (polar ? _polarSolidShader : _solidShader)
             : dashed ? (polar ? _polarDashMaskShader : _dashMaskShader)
@@ -204,23 +196,10 @@ internal sealed unsafe class D3D11ElementLinePipeline
         context->DrawInstanced(4, (uint)instances, 0, 0);
     }
 
-    /// <summary>Draws one call of piece lines: its pieces under its clip, a quad a piece, in one <c>DrawInstanced</c> (row R3e4).</summary>
-    internal void Draw(D3D11RenderTarget target, in PieceLineCall call)
-    {
-        if (!SetUp(target, call.Clip, call.Style, call.Start, 1, capsAlongY: false, default))
-        {
-            return;
-        }
-
-        var context = _backend.Context;
-        context->VSSetShader(_pieceVertexShader, null, 0);
-        context->PSSetShader(RenderList.SamplesElements(call.Style) ? _pieceMaskShader : _pieceSolidShader, null, 0);
-        context->DrawInstanced(4, (uint)call.Count, 0, 0);
-    }
-
     /// <summary>Sets a call's scissor and constants; returns false when its clip holds no pixel.</summary>
-    private bool SetUp(D3D11RenderTarget target, ClipRect clip, in LineStyle style, int start, int parts, bool capsAlongY, in ElementLinePolar polar)
+    private bool SetUp(D3D11RenderTarget target, in ElementLineCall call)
     {
+        var (clip, style, polar) = (call.Clip, call.Style, call.Polar);
         var width = target.Description.Width;
         var height = target.Description.Height;
         var scissor = new RECT(
@@ -252,14 +231,14 @@ internal sealed unsafe class D3D11ElementLinePipeline
         {
             InverseWidth = 1f / width,
             InverseHeight = 1f / height,
-            First = (uint)start,
-            Parts = (uint)parts,
+            First = (uint)call.Start,
+            Parts = (uint)call.Parts,
             HalfWidth = half,
             Cap = (uint)style.Cap,
             DashOffset = dash.Offset,
             IntervalCount = (uint)dash.Count,
-            CapAxisX = capsAlongY ? 0 : 1,
-            CapAxisY = capsAlongY ? 1 : 0,
+            CapAxisX = call.CapsAlongY ? 0 : 1,
+            CapAxisY = call.CapsAlongY ? 1 : 0,
             Reach = (half * (sampled && style.Cap == LineCap.Square ? 1.4143f : 1)) + 1,
             Ends = ends,
             CenterX = polar.Center.X,
@@ -268,6 +247,8 @@ internal sealed unsafe class D3D11ElementLinePipeline
             Outer = polar.Outer,
             Sectors = (uint)Math.Max(1, polar.Sectors),
             CapsArcs = polar.CapsArcs ? 1u : 0u,
+            SpiralElements = polar.Chords > 0 ? (uint)call.Count : 0,
+            SpiralChords = (uint)polar.Chords,
         };
         D3D11_MAPPED_SUBRESOURCE mapped;
         _backend.Check(context->Map((ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
@@ -280,9 +261,9 @@ internal sealed unsafe class D3D11ElementLinePipeline
     internal void Unbind()
     {
         var context = _backend.Context;
-        var noViews = stackalloc ID3D11ShaderResourceView*[3];
-        context->VSSetShaderResources(0, 3, noViews);
-        context->PSSetShaderResources(0, 3, noViews);
+        ID3D11ShaderResourceView* noView = null;
+        context->VSSetShaderResources(0, 1, &noView);
+        context->PSSetShaderResources(0, 1, &noView);
         context->OMSetRenderTargets(0, null, null);
     }
 
@@ -385,7 +366,7 @@ internal sealed unsafe class D3D11ElementLinePipeline
         public float Outer;
         public uint Sectors;
         public uint CapsArcs;
-        public uint Unused2X;
-        public uint Unused2Y;
+        public uint SpiralElements;
+        public uint SpiralChords;
     }
 }
