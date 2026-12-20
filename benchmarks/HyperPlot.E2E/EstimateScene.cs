@@ -21,7 +21,8 @@ namespace HyperPlot.E2E;
 /// goes to the file: the time of day at the frame's start and end, for the GPU clock log of nvidia-smi; the GPU time; what
 /// the layer's choice read (the upper count, the largest bin, the predicted time and its terms); the plan's tick sum and the
 /// other plans' terms; the backend's time scale; the points of the resident runs recorded, and of those whose page is on the
-/// GPU (a run of a page not on the GPU yet draws nothing); the bytes the frame staged; and the provisional mark.
+/// GPU (a run of a page not on the GPU yet draws nothing); the bytes the frame staged; and the provisional mark. With
+/// "clamp", both scales clamp, so that the raw path draws every point outside a view at the view's edges (Issue #712).
 /// </summary>
 /// <remarks>
 /// Row R3b5 (Issue #759, docs/benchmarks/r3b5-clock-impl.md) adds the columns of the ratio that follows the GPU's clock, in
@@ -48,12 +49,15 @@ internal static class EstimateScene
     private static readonly PanelId Panel = new(0, 0);
 
     /// <summary>Runs the scene; returns the exit code.</summary>
-    /// <param name="args">The folder of the data files, the count, "one" or "two" engines, and the file for one row a frame.</param>
+    /// <param name="args">
+    /// The folder of the data files, the count, "one" or "two" engines, the file for one row a frame, and "clamp" to clamp
+    /// both axes (Issue #712: the raw points outside the view are drawn at its edges) or "free", the default.
+    /// </param>
     public static int Run(ReadOnlySpan<string> args)
     {
-        if (args.Length < 4 || args[2] is not ("one" or "two"))
+        if (args.Length < 4 || args[2] is not ("one" or "two") || (args.Length > 4 && args[4] is not ("clamp" or "free")))
         {
-            Console.Error.WriteLine("estimate <dir> <count> <one|two> <frame file>");
+            Console.Error.WriteLine("estimate <dir> <count> <one|two> <frame file> [clamp|free]");
             return 2;
         }
 
@@ -61,7 +65,7 @@ internal static class EstimateScene
         TickTimer.Begin();
         try
         {
-            return Measure(args[0], count, args[2] == "two" ? 2 : 1, args[3]);
+            return Measure(args[0], count, args[2] == "two" ? 2 : 1, args[3], args.Length > 4 && args[4] == "clamp");
         }
         finally
         {
@@ -70,7 +74,7 @@ internal static class EstimateScene
         }
     }
 
-    private static int Measure(string directory, long count, int engineCount, string file)
+    private static int Measure(string directory, long count, int engineCount, string file, bool clamp)
     {
         _ = Directory.CreateDirectory(directory);
         var made = Stopwatch.StartNew();
@@ -88,8 +92,8 @@ internal static class EstimateScene
         PlotSpec Make() =>
             Plot.Create(table)
                 .Point(table.Col<float>("x"), table.Col<float>("y"), p => p.Draw(PointDraw.Auto))
-                .ScaleX(Scale.Linear().WithDomain(lo, hi))
-                .ScaleY(Scale.Linear().WithDomain(lo, hi))
+                .ScaleX(Scale.Linear().WithDomain(lo, hi) with { Clamp = clamp })
+                .ScaleY(Scale.Linear().WithDomain(lo, hi) with { Clamp = clamp })
                 .Build();
 
         using var device = D3D11Backend.Create();
@@ -303,7 +307,7 @@ internal static class EstimateScene
             Console.WriteLine(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"estimate {count} uniform, {engineCount} engine(s): ran {from:HH:mm:ss.fff} to {to:HH:mm:ss.fff}; {total} ticks ({zoomTicks} of the zoom, {total - zoomTicks} of the holds), {rows} frames, {raw} with raw points, {timed} timed; other processes' cores {others:F2}, this process's {own:F2}"
+                    $"estimate {count} uniform, {engineCount} engine(s), {(clamp ? "clamped" : "free")} axes: ran {from:HH:mm:ss.fff} to {to:HH:mm:ss.fff}; {total} ticks ({zoomTicks} of the zoom, {total - zoomTicks} of the holds), {rows} frames, {raw} with raw points, {timed} timed; other processes' cores {others:F2}, this process's {own:F2}"
                 )
             );
             return 0;

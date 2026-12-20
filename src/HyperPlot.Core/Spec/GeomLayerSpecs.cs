@@ -280,7 +280,8 @@ public sealed record PointLayerSpec : LayerSpec
 
     /// <summary>
     /// Gets the most points in the view that <see cref="PointDraw.Auto"/> draws as raw points (design §5.5.2 "点の数の上限"):
-    /// above it, the layer draws a density whatever the predicted time; at or below it, the predicted time decides.
+    /// above it, the layer draws a density whatever the predicted time; at or below it, the predicted time decides. On an axis
+    /// that clamps, the points outside the view that the raw points draw at its ends count too (§5.5.2 "クランプする軸").
     /// 10,000,000 by default, and 1 or more. A value below 1 throws <see cref="ArgumentOutOfRangeException"/> when the plot
     /// is compiled.
     /// </summary>

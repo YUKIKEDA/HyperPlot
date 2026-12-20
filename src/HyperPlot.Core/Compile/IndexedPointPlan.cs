@@ -168,7 +168,8 @@ internal sealed class IndexedPointPlan : LayerPlan
     private bool _drawsDensity;
 
     // What the scan before the recording found (design §5.5.2 "`Auto` の切り替え", Issue #472's decision of 2026-11-22): the
-    // frame it ran in, whether it read a full snapshot, the upper count of the view, the largest bin, and the positions of
+    // frame it ran in, whether it read a full snapshot, the upper counts of the points drawn, of the view, and of the piles a
+    // clamping axis puts at the view's corners and edges (Issue #712), the largest bin, and the positions of
     // the resident cells whose points the view draws.
     private long _scanFrame = -1;
     private bool _scanFull;
@@ -176,6 +177,9 @@ internal sealed class IndexedPointPlan : LayerPlan
     // Whether the last scan was of a polar panel (row R3e2): the part draws raw points on the panel's circle, never a density.
     private bool _polar;
     private long _scanCount;
+    private long _scanInView;
+    private long _scanCorner;
+    private long _scanEdge;
     private double _largestBin;
     private double _estimate;
     private int[] _visible = new int[64];
@@ -241,8 +245,30 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// <summary>Gets the positions of the resident cells the last scan found the view draws, in the copy's order. Tests only.</summary>
     internal ReadOnlySpan<int> VisibleCells => _visible.AsSpan(0, _visibleCount);
 
-    /// <summary>Gets the upper count of the view the scan of this frame found, on a full snapshot; 0 otherwise.</summary>
+    /// <summary>
+    /// Gets the upper count of the points the part draws the scan of this frame found, on a full snapshot; 0 otherwise: the
+    /// view's, and on a clamping axis the view widened to the data's range on that axis, every point when both clamp (design
+    /// §5.5.2 "クランプする軸" "数え方").
+    /// </summary>
     internal long ScannedCount => _scanCount;
+
+    /// <summary>
+    /// Gets the upper count of the view itself the scan of this frame found (design §5.5.2 "クランプする軸" "数え方"): the
+    /// points the overlap term takes, which on a clamping axis are fewer than <see cref="ScannedCount"/>; 0 off a full snapshot.
+    /// </summary>
+    internal long ScannedInView => _scanInView;
+
+    /// <summary>
+    /// Gets the points the scan of this frame found piled at the view's corners (design §5.5.2 "端の山"): when both axes
+    /// clamp, the snapshot's points less the lower counts of the view and of its four bands; 0 otherwise.
+    /// </summary>
+    internal long ScannedCorner => _scanCorner;
+
+    /// <summary>
+    /// Gets the points the scan of this frame found piled along the view's edges (design §5.5.2 "端の山"): the upper counts
+    /// of the bands beside the view on each clamping axis; 0 when no axis clamps.
+    /// </summary>
+    internal long ScannedEdge => _scanEdge;
 
     /// <summary>
     /// Gets the bytes the part needs to draw raw points in the view the scan of this frame found (design §5.5.2 "予算"): the
@@ -861,7 +887,8 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// <summary>
     /// Scans the part before any layer of the frame records (design §5.5.2 "`Auto` の切り替え", Issue #472's decision of
     /// 2026-11-22), once a frame, in the panel's context: on a coarse snapshot, the coarse density's piece; on a full one,
-    /// the upper count of the view and the density's pieces and their top, for <see cref="PointDraw.Auto"/>, and one walk
+    /// the upper counts of the view and of the bands beside it on a clamping axis (<see cref="CountView"/>) and the density's
+    /// pieces and their top, for <see cref="PointDraw.Auto"/>, and one walk
     /// over the resident cells, which finds the cells whose points the view draws and the estimate of the largest bin from
     /// them. The largest bin is the pieces' top once the tiles have come, and the estimate before. A
     /// <see cref="PointDraw.Points"/> layer plans no piece and a <see cref="PointDraw.Density"/> one walks no cell.
@@ -870,6 +897,7 @@ internal sealed class IndexedPointPlan : LayerPlan
     {
         var point = (PointLayerSpec)Spec;
         (_scanFrame, _scanFull, _scanCount, _largestBin, _estimate, _needed) = (context.Images.Stage, false, 0, 0, 0, 0);
+        (_scanInView, _scanCorner, _scanEdge) = (0, 0, 0);
         _polar = context.Polar;
         _switch.Enter(context, point);
         (_pieceCount, _top, _visibleCount) = (0, 0, 0);
@@ -914,8 +942,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         // §5.5.2 "比を取るフレーム", Issue #806 Decision 6).
         if (point.Draw != PointDraw.Density)
         {
-            var count = snapshot.Count(view, DensityMath.PixelLevel(rangeX * x.PerUnit, rangeY * y.PerUnit));
-            _scanCount = count.Inside + count.Touching;
+            CountView(snapshot, view, x, y, rangeX, rangeY);
             var binArea = DensityMath.BinArea(Math.ScaleB(rangeX, -_tileLevel), Math.ScaleB(rangeY, -_tileLevel), x.PerUnit, y.PerUnit);
             ScanCells(snapshot.ResidentCells, x, y, point.Size * context.Scale, binArea);
             _needed = NeededOf(snapshot, snapshot.ResidentCells, _visible.AsSpan(0, _visibleCount));
@@ -927,6 +954,72 @@ internal sealed class IndexedPointPlan : LayerPlan
             point.Draw == PointDraw.Density ? 0
             : point.Draw == PointDraw.Points || snapshot.Tiles is null ? _estimate
             : _top;
+    }
+
+    /// <summary>
+    /// Counts the points the part draws as raw points (design §5.5.2 "クランプする軸" "数え方", Issue #712): the view at the
+    /// level whose cells are about a physical pixel wide, and on each clamping axis the two bands from the view's ends to the
+    /// data's, the view's span on the other axis, each at <see cref="DensityMath.BandLevel"/>, so that the work stays
+    /// bounded by the view's pixels however deep the zoom.
+    /// </summary>
+    private void CountView(SpatialSnapshot snapshot, in SpatialRect view, in AxisMap x, in AxisMap y, double rangeX, double rangeY)
+    {
+        var level = DensityMath.PixelLevel(rangeX * x.PerUnit, rangeY * y.PerUnit);
+        var count = snapshot.Count(view, level);
+        _scanInView = count.Inside + count.Touching;
+        long edge = 0;
+        var inside = count.Inside;
+        if (x.Clamps)
+        {
+            var pixels = x.PerUnit * (view.XMax - view.XMin);
+            var (lower, upper) = (snapshot.XRange.Lower, snapshot.XRange.Upper);
+            if (lower < view.XMin)
+            {
+                var band = snapshot.Count(
+                    new SpatialRect(lower, Math.BitDecrement(view.XMin), view.YMin, view.YMax),
+                    DensityMath.BandLevel(pixels, rangeX, view.XMin - lower, level)
+                );
+                (edge, inside) = (edge + band.Inside + band.Touching, inside + band.Inside);
+            }
+
+            if (upper > view.XMax)
+            {
+                var band = snapshot.Count(
+                    new SpatialRect(Math.BitIncrement(view.XMax), upper, view.YMin, view.YMax),
+                    DensityMath.BandLevel(pixels, rangeX, upper - view.XMax, level)
+                );
+                (edge, inside) = (edge + band.Inside + band.Touching, inside + band.Inside);
+            }
+        }
+
+        if (y.Clamps)
+        {
+            var pixels = y.PerUnit * (view.YMax - view.YMin);
+            var (lower, upper) = (snapshot.YRange.Lower, snapshot.YRange.Upper);
+            if (lower < view.YMin)
+            {
+                var band = snapshot.Count(
+                    new SpatialRect(view.XMin, view.XMax, lower, Math.BitDecrement(view.YMin)),
+                    DensityMath.BandLevel(pixels, rangeY, view.YMin - lower, level)
+                );
+                (edge, inside) = (edge + band.Inside + band.Touching, inside + band.Inside);
+            }
+
+            if (upper > view.YMax)
+            {
+                var band = snapshot.Count(
+                    new SpatialRect(view.XMin, view.XMax, Math.BitIncrement(view.YMax), upper),
+                    DensityMath.BandLevel(pixels, rangeY, upper - view.YMax, level)
+                );
+                (edge, inside) = (edge + band.Inside + band.Touching, inside + band.Inside);
+            }
+        }
+
+        // Both axes clamping draw every point: what is in neither the view nor a band lies outside on both axes, at a corner.
+        var both = x.Clamps && y.Clamps;
+        _scanEdge = edge;
+        _scanCorner = both ? Math.Max(0, snapshot.PointCount - inside) : 0;
+        _scanCount = both ? snapshot.PointCount : _scanInView + edge;
     }
 
     /// <summary>
@@ -1441,6 +1534,9 @@ internal sealed class IndexedPointPlan : LayerPlan
 
         /// <summary>Gets the physical pixels of one unit of the scale space, signed.</summary>
         public double PerUnit => _perUnit;
+
+        /// <summary>Gets a value indicating whether the axis clamps: the raw points outside the view are drawn at its ends.</summary>
+        public bool Clamps => _clamps;
 
         /// <summary>Returns the pixel of a difference from the snapshot's origin along this axis.</summary>
         public double Pixel(double difference) => Map(difference + _shift);

@@ -431,6 +431,53 @@ public sealed class ClockRatioTests : IDisposable
     }
 
     /// <summary>
+    /// The estimate of a frame whose Auto layer clamps both axes takes the terms of the piles at the view's corners and edges
+    /// too (design §5.5.2 "比を取るフレーム", "端の山", §10 R3b3 row).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine of one Auto layer on a null backend whose view is [30, 60]² with both axes clamping, settled at 1 DIP,
+    ///   then sized to 6 ms with its piles.
+    ///
+    /// Steps:
+    /// - Draw a frame with a mark; give it 9 ms.
+    ///
+    /// Expected:
+    /// - The layer draws raw points at 6 ms with piles at the corners and edges; the fed ratio is 9 over 1.56 plus the
+    ///   layer's terms, which are more than the terms of its view's points alone.
+    /// </remarks>
+    [Fact]
+    public void Frame_ClampingLayer_EstimateTakesThePiles()
+    {
+        var backend = Backend();
+        var table = Table(Count);
+        PlotSpec Clamped(float size) =>
+            Spec(table, Auto(table, 0, size)) with
+            {
+                ScaleX = Scale.Linear().WithDomain(30, 60) with { Clamp = true },
+                ScaleY = Scale.Linear().WithDomain(30, 60) with { Clamp = true },
+            };
+
+        using var engine = Engine(backend, Clamped(1));
+        Settle(backend, engine);
+        var choice = Layer(engine).Switch;
+        var (count, (inView, corner, edge), bin) = (choice.LastCount, choice.LastCounts, choice.LastLargestBin);
+        var unit = PredictedTime.PointsUnit;
+        var rest = 6 - PredictedTime.Fixed - (PredictedTime.PerPoints * count / unit) - (PredictedTime.Corner * corner / unit);
+        var perArea = (PredictedTime.Overlap * inView / unit * Math.Pow(bin, PredictedTime.Exponent)) + (PredictedTime.Edge * edge / unit);
+        var size = (float)Math.Sqrt(rest / perArea * 4 / Math.PI);
+        engine.SetPlot(Clamped(size));
+        Draw(backend, engine);
+        backend.Deliver(backend.OuterFrame, 9);
+
+        choice = Layer(engine).Switch;
+        Assert.True(choice.LastCounts.Corner > 0 && choice.LastCounts.Edge > 0);
+        Assert.Equal((false, 6), (Layer(engine).DrewDensity, Math.Round(choice.LastTime, 4)));
+        Assert.Equal(9 / (PredictedTime.Fixed + choice.Terms), backend.Tick.LastFed);
+        Assert.True(PredictedTime.Terms(choice.LastCounts.InView, choice.LastCounts.InView, 0, 0, size, choice.LastLargestBin) < choice.Terms);
+    }
+
+    /// <summary>
     /// No ratio comes from a frame with no layer on raw points or under the floor (design §5.5.2 "比を取るフレーム"): a
     /// Density layer, an Auto layer drawn as a density, and an Auto layer of 3 ms; one of 6 ms gives one. A Points layer
     /// gives one (Issue #806 Decision 5, Frame_PointsOrPolarAlone_GivesARatio).
@@ -524,7 +571,10 @@ public sealed class ClockRatioTests : IDisposable
             Settle(backend, a, b, () => Role(a, 1) == DensitySwitch.Share.Counted && !Layer(a).DrewDensity && Layer(b).Switch.TimeStep == 1);
             var (cartesian, auto) = (Layer(a, 1).Switch, Layer(a).Switch);
             Assert.Equal((0, 1), (cartesian.DrawnStep, Layer(b).Switch.DrawnStep));
-            var terms = auto.Terms + PredictedTime.Terms(cartesian.LastCount, 1, cartesian.LastLargestBin) + PredictedTime.Terms(5_000_000, 6, 50);
+            var terms =
+                auto.Terms
+                + PredictedTime.Terms(cartesian.LastCount, cartesian.LastCount, 0, 0, 1, cartesian.LastLargestBin)
+                + PredictedTime.Terms(5_000_000, 5_000_000, 0, 0, 6, 50);
             Assert.Equal(9 / (PredictedTime.Fixed + terms), Fed(backend, a, b), 1e-12);
             Assert.Equal(PredictedTime.Fixed + auto.Terms, a.Plan!.Budget.LastTickTime, 1e-12);
         }
@@ -538,7 +588,9 @@ public sealed class ClockRatioTests : IDisposable
             Settle(tight, c, d, () => Layer(d).Switch.TimeStep == 1);
             var cartesian = Layer(c).Switch;
             Assert.Equal((1, 1, 1), (cartesian.DrawnStep, Layer(d).Switch.Step, Layer(d).Switch.DrawnStep));
-            var terms = PredictedTime.Terms(cartesian.LastCount / 2.0, 1, cartesian.LastLargestBin / 2) + PredictedTime.Terms(5_000_000, 6, 50);
+            var terms =
+                PredictedTime.Terms(cartesian.LastCount / 2.0, cartesian.LastCount / 2.0, 0, 0, 1, cartesian.LastLargestBin / 2)
+                + PredictedTime.Terms(5_000_000, 5_000_000, 0, 0, 6, 50);
             Assert.Equal(9 / (PredictedTime.Fixed + terms), Fed(tight, c, d), 1e-12);
         }
 
@@ -615,7 +667,11 @@ public sealed class ClockRatioTests : IDisposable
             backend.Deliver(backend.OuterFrame, 9);
             var layer = Layer(engine).Switch;
             Assert.Equal(0, layer.DrawnStep);
-            Assert.Equal(9 / (PredictedTime.Fixed + PredictedTime.Terms(layer.LastCount, size, layer.LastLargestBin)), backend.Tick.LastFed, 1e-9);
+            Assert.Equal(
+                9 / (PredictedTime.Fixed + PredictedTime.Terms(layer.LastCount, layer.LastCount, 0, 0, size, layer.LastLargestBin)),
+                backend.Tick.LastFed,
+                1e-9
+            );
         }
 
         var polarBackend = Backend();
@@ -631,7 +687,7 @@ public sealed class ClockRatioTests : IDisposable
             Draw(polarBackend, engine);
             Assert.Equal(1, layer.TimeStep);
             polarBackend.Deliver(polarBackend.OuterFrame, 9);
-            var estimate = PredictedTime.Fixed + PredictedTime.Terms(5_000_000, 6, 50);
+            var estimate = PredictedTime.Fixed + PredictedTime.Terms(5_000_000, 5_000_000, 0, 0, 6, 50);
             Assert.Equal(9 / estimate, polarBackend.Tick.LastFed, 1e-12);
             for (var fed = 0; fed < 2; fed++)
             {

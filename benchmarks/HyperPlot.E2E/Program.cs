@@ -43,9 +43,14 @@ using HyperPlot.Samples;
 //   <dir>/HyperPlot.E2E.exe tick upload <folder for the data files> <count> <pan a tick>, or tick zoom <folder> <count>
 //     <uniform|cluster>: the scenes of two engines that pass the tick's mark of row R3b4's closing measurements (Issue
 //     #758) instead, over the density scene's files (TickScene).
-//   <dir>/HyperPlot.E2E.exe estimate <folder for the data files> <count> <one|two> <frame file>: the zoom of row R3b4's
-//     "tick zoom" with one or two engines, then views held at low and risen clocks, one row a frame, of spike Issue #761
-//     instead, over the density scene's uniform files (EstimateScene).
+//   <dir>/HyperPlot.E2E.exe estimate <folder for the data files> <count> <one|two> <frame file> [clamp|free]: the zoom of
+//     row R3b4's "tick zoom" with one or two engines, then views held at low and risen clocks, one row a frame, of spike
+//     Issue #761 instead, over the density scene's uniform files, both axes clamped with "clamp" (Issue #712)
+//     (EstimateScene).
+//   <dir>/HyperPlot.E2E.exe pile <folder for the data files> <count> <frame file> <forward|reverse> [rect] [clamp=x|y|both]
+//     [shape=<marker>] [views=<names>] [diameters=<list>]: the piles that clamped axes put at a view's edges and corners,
+//     over diameters of 1 to 12 DIP, one row a frame, of Issue #712's spike and of its implementation's measurement instead
+//     (PileScene).
 //   <dir>/HyperPlot.E2E.exe polar drift <count> <turns> <540|4000> <warp|hardware>, or polar frames <count> <diameter>
 //     <uniform|cluster> <auto|points> [frames] [turns] [whole|zoom]: the scenes of the polar point layers on the index path
 //     of row R3e2 instead, with no data file (PolarScene).
@@ -104,6 +109,13 @@ if (args.Length > 0 && args[0] == "estimate")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.EstimateScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "pile")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.PileScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "rounds")
