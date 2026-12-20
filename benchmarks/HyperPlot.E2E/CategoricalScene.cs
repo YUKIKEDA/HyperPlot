@@ -90,7 +90,8 @@ internal static class CategoricalScene
     }
 
     // The workers' count of each category's rows for a vertical rule over categories (CategoryCountsWork, Issue #798
-    // Decision 12): the time from its start to its end, over the whole column, a repeat a fresh pass.
+    // Decisions 12, 15 and 16): the time from its start to its end, over the whole column, a repeat a fresh pass, and
+    // whether it added into the shared counts.
     private static int Counts(long rows, int categories, int repeats)
     {
         var (x, y, _) = Data(rows, categories);
@@ -100,13 +101,14 @@ internal static class CategoricalScene
         {
             var mark = MachineLoad.Now();
             var start = Stopwatch.GetTimestamp();
-            pool.StartCategoryCounts(x, new RowRange(0, rows)).Completion.GetAwaiter().GetResult();
+            var counts = pool.StartCategoryCounts(x, new RowRange(0, rows));
+            counts.Completion.GetAwaiter().GetResult();
             var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             var (others, own) = MachineLoad.CoresSince(mark);
             Console.WriteLine(
                 string.Create(
                     CultureInfo.InvariantCulture,
-                    $"counts rows={rows} categories={categories} repeat={r}: {ms:F1} ms ({rows / ms * 1e3:E3} rows/s); cores own={own:F1} others={others:F1}"
+                    $"counts rows={rows} categories={categories} shared={counts.Shared} repeat={r}: {ms:F1} ms ({rows / ms * 1e3:E3} rows/s); cores own={own:F1} others={others:F1}"
                 )
             );
         }
