@@ -84,8 +84,13 @@ public sealed class FrameTick
     /// Gets or sets how much longer this machine's GPU takes to draw raw points than the reference machine's (design §5.5.2
     /// "ほかの機械", §8.4 "倍率"): 1, the default, for the reference machine (an RTX 3060 Ti); 2.0 for a GPU half as fast. A
     /// point layer drawn with <see cref="PointDraw.Auto"/> multiplies its predicted GPU time by it before comparing the time
-    /// with the switch's threshold and the band of the way back, so that a higher value draws a density sooner; the plans of
-    /// every engine and renderer of the backend read the one value. The cap on the points
+    /// with the switch's threshold and the band of the way back, so that a higher value draws a density sooner, and a polar
+    /// panel's <see cref="PointDraw.Auto"/> or <see cref="PointDraw.Density"/> layer multiplies the times of its steps by it, so
+    /// that a higher value draws fewer points; the plans of every engine and renderer of the backend read the one value. The
+    /// plans also multiply it by a ratio that follows the GPU's clock, which only the frames that draw a raw-point
+    /// <see cref="PointDraw.Auto"/> layer, a <see cref="PointDraw.Points"/> layer, or a polar layer feed: each such layer adds
+    /// its term at the step it draws to the frame's estimate, which the frame's GPU time is divided by (design §5.5.2
+    /// "比を取るフレーム", Issue #806 Decision 5). The cap on the points
     /// (<see cref="PointLayerSpec.DensityThreshold"/>) and the budget's condition take no scale. A plan reads a new value at
     /// its next frame, which records the plot again and judges each layer's remembered drawing by the new times; setting it
     /// asks no engine for a frame. Set it from the thread that uses the backend.
@@ -249,18 +254,17 @@ public sealed class FrameTick
 
     /// <summary>
     /// Posts a plan's estimate for the outermost frame open now, at the end of its choice (design §5.5.2 "比を取るフレーム",
-    /// "環", decisions 12, 14, 18, 21, and 39): the terms past the fixed one of its Auto layers on raw points, at the
-    /// reference machine's speed with no scale, whether it has such a layer, whether a layer of it draws raw points on a
-    /// trial, and whether it draws a Points layer, whose time the estimate does not hold. A plan's later post in the same
-    /// outermost frame replaces its earlier one. Only a user that passed a mark posts. Allocates nothing once the list of
-    /// the posters has grown.
+    /// "環", decisions 12, 14, 18, and 21, Issue #806 Decision 5): the terms past the fixed one of its Auto layers on raw
+    /// points and of its Points and polar layers at the step each draws, at the reference machine's speed with no scale,
+    /// whether it has a layer on raw points, and whether a layer of it draws raw points on a trial. A plan's later post in
+    /// the same outermost frame replaces its earlier one. Only a user that passed a mark posts. Allocates nothing once the
+    /// list of the posters has grown.
     /// </summary>
     /// <param name="plan">The plan that chose.</param>
-    /// <param name="terms">The terms of its Auto layers on raw points, in ms.</param>
-    /// <param name="raw">Whether it has an Auto layer on raw points.</param>
+    /// <param name="terms">The terms of its layers on raw points, in ms.</param>
+    /// <param name="raw">Whether it has a layer on raw points: an Auto layer, or a Points or polar layer at a step that draws.</param>
     /// <param name="trial">Whether one of its layers draws raw points on a trial.</param>
-    /// <param name="points">Whether it draws a Points layer.</param>
-    internal void Post(ResidencyCache.SharingPlan plan, double terms, bool raw, bool trial, bool points)
+    internal void Post(ResidencyCache.SharingPlan plan, double terms, bool raw, bool trial)
     {
         if (!_clocked)
         {
@@ -273,15 +277,14 @@ public sealed class FrameTick
             _posters.Add(plan);
         }
 
-        (plan.PostTerms, plan.PostRaw, plan.PostTrial, plan.PostPoints) = (terms, raw, trial, points);
+        (plan.PostTerms, plan.PostRaw, plan.PostTrial) = (terms, raw, trial);
     }
 
     /// <summary>
     /// Pairs the outermost frame that closes with the estimate its plans posted (design §5.5.2 "環", "比を取るフレーム",
-    /// decisions 12, 14, and 39): the fixed term once and every plan's last terms. A frame with no post, with no Auto layer
-    /// on raw points, with a layer on a trial, with a Points layer of any plan, or whose estimate is under
-    /// <see cref="ClockFloor"/> is not kept. A full ring lets
-    /// its oldest pair go. The backend calls it when it closes an outermost frame that saw no loss. Allocates nothing.
+    /// decisions 12 and 14, Issue #806 Decision 5): the fixed term once and every plan's last terms. A frame with no post,
+    /// with no layer on raw points, with a layer on a trial, or whose estimate is under <see cref="ClockFloor"/> is not
+    /// kept. A full ring lets its oldest pair go. The backend calls it when it closes an outermost frame that saw no loss. Allocates nothing.
     /// </summary>
     /// <param name="frame">The outermost frame's number, as <see cref="GpuFrameTime.Frame"/> will give it.</param>
     internal void Pair(long frame)
@@ -291,14 +294,14 @@ public sealed class FrameTick
             return;
         }
 
-        var (estimate, raw, trial, points) = (PredictedTime.Fixed, false, false, false);
+        var (estimate, raw, trial) = (PredictedTime.Fixed, false, false);
         foreach (var plan in CollectionsMarshal.AsSpan(_posters))
         {
-            (estimate, raw, trial, points) = (estimate + plan.PostTerms, raw || plan.PostRaw, trial || plan.PostTrial, points || plan.PostPoints);
+            (estimate, raw, trial) = (estimate + plan.PostTerms, raw || plan.PostRaw, trial || plan.PostTrial);
         }
 
         Unpost();
-        if (!raw || trial || points || estimate < ClockFloor)
+        if (!raw || trial || estimate < ClockFloor)
         {
             return;
         }

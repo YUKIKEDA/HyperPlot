@@ -29,7 +29,7 @@ Read the rules that match the work before changing anything. `alwaysApply` rules
 | `git` | Finished work goes to a PR on its branch without asking; destructive git needs a named order; never `main` |
 | `scope` | Requirements decide scope; no half-shipped capability |
 | `defer` | Deferral only as a named roadmap row |
-| `pace` | Split off what is outside the row; limit an investigation and a spike, its safe side measured too; long runs on the side |
+| `pace` | Close open rows before starting more; split off what is outside the row; bound a figure below the frame budget; ask an implementation's questions together; limit an investigation and a spike, its safe side measured too; long runs on the side |
 | `open-ends` | No untimed frame-path stage and no unexplained figure in a PR |
 | `record-corrections` | A correction lands in the rule, design, ADR, or skill it belongs to |
 | `review-comments` | A finding is about the head it was written on; a review the owner asks for is posted on the PR |

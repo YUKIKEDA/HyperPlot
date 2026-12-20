@@ -799,7 +799,8 @@ public sealed class AutoSwitchTests
 
     /// <summary>
     /// Points and Density layers read no condition, and a layer on its coarse snapshot predicts no time (design §5.5.2
-    /// "`Auto` の切り替え", "スナップショットが確定する前").
+    /// "`Auto` の切り替え", "スナップショットが確定する前"). A Points layer reads its view's count, for the clock's estimate
+    /// alone (design §5.5.2 "比を取るフレーム", Issue #806 Decision 6).
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -813,7 +814,8 @@ public sealed class AutoSwitchTests
     ///   go, and draw until a full snapshot is scanned.
     ///
     /// Expected:
-    /// - Points draws raw points and Density a density; the switch read no count and no time for either (0 both).
+    /// - Points draws raw points and Density a density; the switch read no time for either, and a count for Points alone: its
+    ///   300,000 points in view.
     /// - The coarse frame draws the coarse density, scanned no full snapshot, and predicted no time; the layer, with no
     ///   decision yet, is on raw points. Its first full frame predicts 14.1 ms or more and draws a density.
     /// </remarks>
@@ -842,7 +844,7 @@ public sealed class AutoSwitchTests
             engine.RenderFrame();
             var plan = (IndexedPointPlan)engine.Plan!.Layers[0];
             Assert.False(plan.DrewDensity);
-            Assert.Equal((0L, 0.0), (plan.Switch.LastCount, plan.Switch.LastTime));
+            Assert.Equal(((long)Count, 0.0), (plan.Switch.LastCount, plan.Switch.LastTime));
 
             engine.SetPlot(Spec(PointDraw.Density));
             engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(4.5, 5.5), ViewRange.FromValues(4.5, 5.5)));
