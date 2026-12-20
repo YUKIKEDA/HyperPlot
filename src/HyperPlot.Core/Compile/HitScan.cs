@@ -428,6 +428,124 @@ internal ref struct HitScan
     }
 
     /// <summary>
+    /// Answers for a layer of error bars colored one by one by a number from the pixels its last recording kept (design §6.3
+    /// "エラーバー", Issue #810 Decisions 1 and 10): the row's low end as series 0 and its high end as series 1, of the
+    /// elements drawn only. <see cref="HitMode.X"/> takes the element whose x pixel lies nearest the cursor's;
+    /// <see cref="HitMode.XY"/> the element whose line and caps lie nearest within the radius. Of equal distances the later
+    /// row answers: it is drawn over. Over a sorted x the rows the radius reaches are found by two searches of x, and only they
+    /// are read; over categories every element is.
+    /// </summary>
+    /// <param name="drawn">The pixels of the last recording.</param>
+    /// <param name="x">The x column: numbers, or categories, whose code is the answer's x.</param>
+    /// <param name="low">The YMin column, read for the answer's y.</param>
+    /// <param name="high">The YMax column.</param>
+    public void RecordedErrorBars(ErrorBarPixels drawn, Column x, Column low, Column high)
+    {
+        if (_summing || drawn.Count == 0)
+        {
+            return;
+        }
+
+        var xs = drawn.Xs;
+        var lows = drawn.Lows;
+        var highs = drawn.Highs;
+        var cap = drawn.Cap;
+        var (from, to) = (0, drawn.Count);
+        if (drawn.Sorted && Mode == HitMode.XY)
+        {
+            // The rows whose x lies within the radius and the caps of the cursor's, either way the axis runs.
+            var reach = Radius + cap;
+            var end = drawn.First + drawn.Count;
+            var (a, b) = (RowAt(x, Along - reach, drawn.First, end), RowAt(x, Along + reach, drawn.First, end));
+            (a, b) = (Math.Min(a, b), Math.Max(a, b));
+            (from, to) = ((int)(a - drawn.First), (int)Math.Min(b - drawn.First + 1, drawn.Count));
+        }
+
+        var (best, answer) = (Mode == HitMode.X ? double.PositiveInfinity : Radius, -1);
+        for (var i = from; i < to; i++)
+        {
+            if (!(lows[i] <= double.PositiveInfinity && highs[i] <= double.PositiveInfinity))
+            {
+                continue;
+            }
+
+            var distance = Mode == HitMode.X ? Math.Abs(xs[i] - Along) : ErrorBarPixelDistance(xs[i], lows[i], highs[i], cap);
+            if (distance <= best && (Mode == HitMode.X || distance < Radius))
+            {
+                (best, answer) = (distance, i);
+            }
+        }
+
+        if (answer < 0)
+        {
+            return;
+        }
+
+        var row = drawn.First + answer;
+        var answerX = x is CategoricalColumn categories ? categories.GetCode(row) : ValueOf(X, x, row);
+        var (lowValue, highValue) = (low.DifferenceAt(row, 0), high.DifferenceAt(row, 0));
+        var (lowDistance, highDistance) =
+            Mode == HitMode.X ? (Distance(xs[answer], lows[answer]), Distance(xs[answer], highs[answer])) : (best, best);
+        Add(0, row, answerX, lowValue, lowDistance, derived: false, provisional: false);
+        Add(1, row, answerX, highValue, highDistance, derived: false, provisional: false);
+    }
+
+    /// <summary>Returns the pixel distance from the cursor to an error bar's line and its caps, given in pixels, a cap half wide.</summary>
+    private readonly double ErrorBarPixelDistance(double along, double a, double b, double cap)
+    {
+        var line = Box(along, along, a, b);
+        return cap > 0 ? Math.Min(line, Math.Min(Box(along - cap, along + cap, a, a), Box(along - cap, along + cap, b, b))) : line;
+    }
+
+    /// <summary>
+    /// Answers for a layer of bars colored one by one by a number from the pixel rectangles its last recording kept (design
+    /// §6.3, Issue #811): of the bars drawn only, in <see cref="HitMode.X"/> the bar whose center lies nearest the cursor's x,
+    /// in <see cref="HitMode.XY"/> the bar whose rectangle lies nearest within the radius. Of equal distances the later row
+    /// answers: it is drawn over.
+    /// </summary>
+    /// <param name="drawn">The rectangles of the last recording.</param>
+    /// <param name="x">The x column: numbers, or categories, whose code is the answer's x.</param>
+    /// <param name="y">The y column, read for the answer's y.</param>
+    public void RecordedBars(BarPixels drawn, Column x, Column y)
+    {
+        if (_summing || drawn.Count == 0)
+        {
+            return;
+        }
+
+        var lefts = drawn.Lefts;
+        var rights = drawn.Rights;
+        var tops = drawn.Tops;
+        var bases = drawn.Bases;
+        var xMode = Mode == HitMode.X;
+        var (best, answer) = (xMode ? double.PositiveInfinity : Radius, -1);
+        for (var i = 0; i < drawn.Count; i++)
+        {
+            // A bar not drawn has NaN pixels, and one of no height draws nothing: neither answers (PR #360's review).
+            if (!(lefts[i] <= double.PositiveInfinity) || tops[i] == bases[i])
+            {
+                continue;
+            }
+
+            var distance = xMode ? Math.Abs(((lefts[i] + rights[i]) / 2) - Along) : Box(lefts[i], rights[i], bases[i], tops[i]);
+            if (distance <= best && (xMode || distance < Radius))
+            {
+                (best, answer) = (distance, i);
+            }
+        }
+
+        if (answer < 0)
+        {
+            return;
+        }
+
+        var row = drawn.First + answer;
+        var answerX = x is CategoricalColumn categories ? categories.GetCode(row) : ValueOf(X, x, row);
+        var distanceToBar = Box(lefts[answer], rights[answer], bases[answer], tops[answer]);
+        Add(0, row, answerX, y.DifferenceAt(row, 0), distanceToBar, derived: false, provisional: false);
+    }
+
+    /// <summary>
     /// Answers for a layer of rectangles from the pixels its last recording mapped (row I2c, Issue #355 Decision 7):
     /// <see cref="HitMode.X"/> takes, of the rectangles whose x span holds the cursor's, one whose y span holds it too, else
     /// the nearest across; <see cref="HitMode.XY"/> the nearest of those the radius reaches. Of equal distances the later row

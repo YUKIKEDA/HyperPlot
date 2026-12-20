@@ -101,28 +101,6 @@ public sealed class ColorChannelTests
                     ColorBy = v,
                 }
             ),
-            Spec(t, new RuleLayerSpec { X = x, ColorBy = v }),
-            Spec(
-                t,
-                new SegmentLayerSpec
-                {
-                    X = x,
-                    Y = y,
-                    XEnd = x,
-                    YEnd = y2,
-                    ColorBy = v,
-                }
-            ),
-            Spec(
-                t,
-                new ErrorBarLayerSpec
-                {
-                    X = x,
-                    YMin = y,
-                    YMax = y2,
-                    ColorBy = v,
-                }
-            ),
             Spec(t, new CustomLayerSpec(new NoGeom()) { ColorBy = cat }),
             Spec(
                 t,

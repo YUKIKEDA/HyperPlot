@@ -548,6 +548,10 @@ internal sealed class StackedCategoryBarPlan : LayerPlan
 /// </summary>
 internal sealed class CategoryErrorBarPlan : LayerPlan
 {
+    // The pixels of the bars colored one by one at the last recording, a row each, which their hit test reads (Issue #810
+    // Decisions 1 and 4).
+    private readonly ErrorBarPixels _drawn = new();
+
     // The envelope drawn, and the one of newer versions of the Y columns that the workers make meanwhile (row W1b1).
     private CategoryEnvelope? _done;
     private CategoryEnvelope? _making;
@@ -556,7 +560,7 @@ internal sealed class CategoryErrorBarPlan : LayerPlan
     private double _cap;
 
     public CategoryErrorBarPlan(ErrorBarLayerSpec spec, RowRange rows)
-        : base(spec, rows) => SetColumns(spec.X.Column, spec.YMin.Column, spec.YMax.Column);
+        : base(spec, rows) => SetColumns(AndColors(spec.X.Column, spec.YMin.Column, spec.YMax.Column));
 
     private CategoricalColumn Categories => (CategoricalColumn)Columns[0];
 
@@ -577,6 +581,13 @@ internal sealed class CategoryErrorBarPlan : LayerPlan
     /// </summary>
     internal override void Hit(ref HitScan scan)
     {
+        if (ElementColors is not null)
+        {
+            // Colored one by one: every row drawn, from its pixels; one not drawn answers nothing (Issue #810 Decision 1).
+            scan.RecordedErrorBars(_drawn, Columns[0], Columns[1], Columns[2]);
+            return;
+        }
+
         if (_done is not { } envelope || scan.X.Band is not { Count: > 0 } band)
         {
             return;
@@ -687,6 +698,12 @@ internal sealed class CategoryErrorBarPlan : LayerPlan
         var b = context.PixelX(0 - origin);
         var a = context.PixelX(1 - origin) - b;
         _cap = 0;
+        if (ElementColors is { } colors)
+        {
+            RecordColored(context, colors, band, a, b);
+            return;
+        }
+
         if (Math.Abs(a * band.Width) >= 1)
         {
             var half = bars.CapWidth * context.Scale / 2;
@@ -755,6 +772,49 @@ internal sealed class CategoryErrorBarPlan : LayerPlan
         _making?.Free();
         (_done, _making) = (null, null);
     }
+
+    /// <summary>
+    /// Records error bars over categories colored one by one by a number (design §5.3 "カテゴリの x", Issue #810 Decision 4):
+    /// a bar and its caps a row, in the middle of its category's band or of its dodged place, in the rows' order, each in its
+    /// own color. The compile holds the rows to 131,072. A row whose code is −1, or whose color or end is NaN, is not drawn.
+    /// </summary>
+    private void RecordColored(RecordContext context, Column colors, BandAxis band, double a, double b)
+    {
+        var bars = (ErrorBarLayerSpec)Spec;
+        var categories = Categories;
+        var (low, high) = (Columns[1], Columns[2]);
+        var half = bars.CapWidth * context.Scale / 2;
+        _cap = half;
+        var (start, end) = (Rows.Start, Rows.EndIn(categories.Length));
+        var space = context.ElementLineSpace((int)(end - start));
+        _drawn.Start(start, (int)(end - start), half, sorted: false);
+        var count = 0;
+        for (var i = start; i < end; i++)
+        {
+            var code = categories.GetCode(i);
+            if (code < 0 || ElementColor(colors, i) is not { } color)
+            {
+                continue;
+            }
+
+            var j = band.Position(code);
+            var (from, to) = Place((a * j) + b, (a * (j + band.Width)) + b);
+            var px = (from + to) / 2;
+            var (y0, y1) = (context.ElementY(low, i), context.ElementY(high, i));
+            if (double.IsFinite(px) && double.IsFinite(y0) && double.IsFinite(y1))
+            {
+                _drawn.Set((int)(i - start), px, y0, y1);
+                space[count++] = new ElementLineRecord(
+                    new Vector2((float)px, (float)y0),
+                    new Vector2((float)px, (float)y1),
+                    half,
+                    RenderList.PackPremultiplied(color)
+                );
+            }
+        }
+
+        context.DrawElementLines(space[..count], half > 0 ? 3 : 1, Stroke(bars.Style));
+    }
 }
 
 /// <summary>
@@ -774,7 +834,7 @@ internal sealed class CategoryRulePlan : LayerPlan
     private long[] _tallies = [];
 
     public CategoryRulePlan(RuleLayerSpec spec, RowRange rows)
-        : base(spec, rows) => SetColumns(spec.X.Column);
+        : base(spec, rows) => SetColumns(AndColors(spec.X.Column));
 
     private CategoricalColumn Categories => (CategoricalColumn)Columns[0];
 
@@ -849,6 +909,35 @@ internal sealed class CategoryRulePlan : LayerPlan
         var a = context.PixelX(1 - origin) - b;
         var across = context.Y;
         var (top, bottom) = ((float)across.Offset, (float)(across.Offset + across.Size));
+        if (ElementColors is { } colors)
+        {
+            // A rule a row in the rows' order, each in its own color, in the middle of its band or dodged place (design §5.3
+            // "カテゴリの x", Issue #810 Decision 4): the compile holds the rows to 131,072.
+            var categories = Categories;
+            var (start, end) = (Rows.Start, Rows.EndIn(categories.Length));
+            var space = context.ElementLineSpace((int)(end - start));
+            var n = 0;
+            for (var i = start; i < end; i++)
+            {
+                var code = categories.GetCode(i);
+                if (code < 0 || ElementColor(colors, i) is not { } color)
+                {
+                    continue;
+                }
+
+                var j = band.Position(code);
+                var (from, to) = Place((a * j) + b, (a * (j + band.Width)) + b);
+                var at = (float)((from + to) / 2);
+                if (float.IsFinite(at))
+                {
+                    space[n++] = new ElementLineRecord(new Vector2(at, top), new Vector2(at, bottom), 0, RenderList.PackPremultiplied(color));
+                }
+            }
+
+            context.DrawElementLines(space[..n], 1, Stroke(rule.Style));
+            return;
+        }
+
         var axis = context.X;
         var wide = Math.Abs(a * band.Width) >= 1;
         var (shownFirst, shownLast) = band.Visible(a, b, axis.Offset, axis.Size);

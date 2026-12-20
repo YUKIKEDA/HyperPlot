@@ -31,6 +31,9 @@ public sealed class RenderList
     private ResidentCellRecord[] _residentCells = new ResidentCellRecord[64];
     private ElementLineRecord[] _elementLines = new ElementLineRecord[16];
     private ElementLineCall[] _elementLineCalls = new ElementLineCall[4];
+    private PieceLineRecord[] _pieceLines = new PieceLineRecord[16];
+    private PieceSegmentRecord[] _pieceSegments = new PieceSegmentRecord[16];
+    private PieceLineCall[] _pieceLineCalls = new PieceLineCall[4];
     private HighlightRegion[] _highlights = new HighlightRegion[2];
     private uint[] _highlightMasks = [];
     private int _highlightCount;
@@ -50,6 +53,10 @@ public sealed class RenderList
     private int _residentCellCount;
     private int _elementLineCount;
     private int _elementLineCallCount;
+    private int _pieceLineCount;
+    private int _pieceSegmentCount;
+    private int _pieceLineCallCount;
+    private int _pieceCallStart = -1;
     private int _commandCount;
     private ClipRect _clip = ClipRect.All;
 
@@ -107,6 +114,15 @@ public sealed class RenderList
     /// <summary>Gets the recorded calls of element lines, in order: each is one layer's elements, drawn in one call (row R3e4).</summary>
     internal ReadOnlySpan<ElementLineCall> ElementLineCalls => _elementLineCalls.AsSpan(0, _elementLineCallCount);
 
+    /// <summary>Gets the pieces of every recorded call of piece lines, as the GPU reads them (Issue #810 Decision 11).</summary>
+    internal ReadOnlySpan<PieceLineRecord> PieceLines => _pieceLines.AsSpan(0, _pieceLineCount);
+
+    /// <summary>Gets the segments of every recorded call of piece lines: each names its run of pieces and its color.</summary>
+    internal ReadOnlySpan<PieceSegmentRecord> PieceSegments => _pieceSegments.AsSpan(0, _pieceSegmentCount);
+
+    /// <summary>Gets the recorded calls of piece lines, in order: each is one polar layer's segments, drawn in one call.</summary>
+    internal ReadOnlySpan<PieceLineCall> PieceLineCalls => _pieceLineCalls.AsSpan(0, _pieceLineCallCount);
+
     /// <summary>Gets every recorded command in order: each names a polyline, a text, a rectangle, a column trapezoid, a sector call, an image tile, or a call of markers.</summary>
     internal ReadOnlySpan<RenderCommand> Commands => _commands.AsSpan(0, _commandCount);
 
@@ -135,6 +151,10 @@ public sealed class RenderList
         _residentCellCount = 0;
         _elementLineCount = 0;
         _elementLineCallCount = 0;
+        _pieceLineCount = 0;
+        _pieceSegmentCount = 0;
+        _pieceLineCallCount = 0;
+        _pieceCallStart = -1;
         _highlightCount = 0;
         _highlightMaskCount = 0;
         _commandCount = 0;
@@ -1065,7 +1085,25 @@ public sealed class RenderList
     /// <param name="style">The stroke: its width, cap, and dashes. A line has no join.</param>
     /// <param name="capsAlongY">Whether the caps run along the target's y (a flipped panel) rather than its x.</param>
     /// <exception cref="ArgumentOutOfRangeException">The style is out of range, or <paramref name="parts"/> is neither 1 nor 3.</exception>
-    internal void DrawElementLines(int count, int parts, in LineStyle style, bool capsAlongY)
+    internal void DrawElementLines(int count, int parts, in LineStyle style, bool capsAlongY) =>
+        RecordElementLines(count, parts, style, capsAlongY, default);
+
+    /// <summary>
+    /// Records the first elements written into the room of <see cref="ElementLineSpace"/> as one call of a polar panel's
+    /// radial lines and arcs (design §5.3 "polar", Issue #810 Decision 8): each element's ends are (θ, ρ) from the center, θ
+    /// in radians from 12 o'clock clockwise and ρ in physical pixels, and its part 0 is the radial line when the two θ are
+    /// equal, else the arc at the first ρ from the first θ to the second. An error bar's caps are arcs of the caps' half
+    /// angle when <see cref="ElementLinePolar.CapsArcs"/>, else radial lines of the caps' half length.
+    /// </summary>
+    /// <param name="count">The number of elements written.</param>
+    /// <param name="parts">1 for lines alone, 3 for error bars with caps.</param>
+    /// <param name="style">The stroke: its width, cap, and dashes. A line has no join.</param>
+    /// <param name="polar">The center, the radii the parts are cut to, the sectors of the longest arc, and the caps' kind.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The style is out of range, or <paramref name="parts"/> is neither 1 nor 3.</exception>
+    internal void DrawPolarElementLines(int count, int parts, in LineStyle style, in ElementLinePolar polar) =>
+        RecordElementLines(count, parts, style, capsAlongY: false, polar with { Enabled = true });
+
+    private void RecordElementLines(int count, int parts, in LineStyle style, bool capsAlongY, in ElementLinePolar polar)
     {
         ValidateStyle(style);
         if (parts is not (1 or 3))
@@ -1084,8 +1122,75 @@ public sealed class RenderList
         }
 
         AddCommand(new RenderCommand(RenderCommandKind.ElementLines, _elementLineCallCount));
-        _elementLineCalls[_elementLineCallCount++] = new ElementLineCall(style, _elementLineCount, count, parts, capsAlongY, _clip);
+        _elementLineCalls[_elementLineCallCount++] = new ElementLineCall(style, _elementLineCount, count, parts, capsAlongY, _clip, polar);
         _elementLineCount += count;
+    }
+
+    /// <summary>
+    /// Adds one segment of a polar layer of its own colors as the chord pieces between its points (design §5.3 "らせんの
+    /// segment", Issue #810 Decisions 3, 10, and 11): the pieces of a call are recorded by <see cref="DrawPieceLines"/>.
+    /// Fewer than 2 points add nothing.
+    /// </summary>
+    /// <param name="points">The target points of the segment's run of pieces, in order.</param>
+    /// <param name="color">The color premultiplied into RGBA8 (<see cref="PackPremultiplied"/>).</param>
+    internal void AddPieceSegment(ReadOnlySpan<Vector2> points, uint color)
+    {
+        if (points.Length < 2)
+        {
+            return;
+        }
+
+        if (_pieceCallStart < 0)
+        {
+            _pieceCallStart = _pieceLineCount;
+        }
+
+        var pieces = points.Length - 1;
+        if (_pieceLineCount + pieces > _pieceLines.Length)
+        {
+            Array.Resize(ref _pieceLines, Math.Max(_pieceLineCount + pieces, _pieceLines.Length * 2));
+        }
+
+        if (_pieceSegmentCount == _pieceSegments.Length)
+        {
+            Array.Resize(ref _pieceSegments, _pieceSegments.Length * 2);
+        }
+
+        var along = 0f;
+        for (var k = 0; k < pieces; k++)
+        {
+            _pieceLines[_pieceLineCount + k] = new PieceLineRecord(points[k], points[k + 1], along, (uint)_pieceSegmentCount);
+            along += Vector2.Distance(points[k], points[k + 1]);
+        }
+
+        _pieceSegments[_pieceSegmentCount++] = new PieceSegmentRecord((uint)_pieceLineCount, (uint)pieces, color, 0);
+        _pieceLineCount += pieces;
+    }
+
+    /// <summary>
+    /// Records the segments added by <see cref="AddPieceSegment"/> since the last call as one call of piece lines (design §5.3
+    /// "らせんの segment"): one instanced draw, a quad a piece, each segment in its own color, in order, under the current
+    /// clip. The style's color and join are not used: the pieces of a segment join round. Its width 0, or no piece, records
+    /// nothing.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The style is out of range.</exception>
+    internal void DrawPieceLines(in LineStyle style)
+    {
+        ValidateStyle(style);
+        var start = _pieceCallStart;
+        _pieceCallStart = -1;
+        if (start < 0 || style.Width == 0)
+        {
+            return;
+        }
+
+        if (_pieceLineCallCount == _pieceLineCalls.Length)
+        {
+            Array.Resize(ref _pieceLineCalls, _pieceLineCalls.Length * 2);
+        }
+
+        AddCommand(new RenderCommand(RenderCommandKind.PieceLines, _pieceLineCallCount));
+        _pieceLineCalls[_pieceLineCallCount++] = new PieceLineCall(style, start, _pieceLineCount - start, _clip);
     }
 
     /// <summary>
@@ -1423,6 +1528,9 @@ internal enum RenderCommandKind : byte
 
     /// <summary>One call of element lines: the index is into <see cref="RenderList.ElementLineCalls"/> (row R3e4).</summary>
     ElementLines,
+
+    /// <summary>One call of piece lines: the index is into <see cref="RenderList.PieceLineCalls"/> (row R3e4).</summary>
+    PieceLines,
 }
 
 /// <summary>
@@ -1759,5 +1867,55 @@ internal readonly record struct SegmentRecord(Vector2 Start, Vector2 End, float 
 [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
 internal readonly record struct ElementLineRecord(Vector2 A, Vector2 B, float Cap, uint Color);
 
-/// <summary>One recorded call of element lines: its stroke, its run of elements, their parts, the caps' direction, and its clip (row R3e4).</summary>
-internal readonly record struct ElementLineCall(LineStyle Style, int Start, int Count, int Parts, bool CapsAlongY, ClipRect Clip);
+/// <summary>
+/// One recorded call of element lines: its stroke, its run of elements, their parts, the caps' direction, its clip, and
+/// on a polar panel its arcs (row R3e4).
+/// </summary>
+internal readonly record struct ElementLineCall(
+    LineStyle Style,
+    int Start,
+    int Count,
+    int Parts,
+    bool CapsAlongY,
+    ClipRect Clip,
+    ElementLinePolar Polar
+);
+
+/// <summary>
+/// The polar side of a call of element lines (design §5.3 "polar", Issue #810 Decision 8): whether its ends are (θ, ρ),
+/// the center, the radii between which its parts are drawn (a radial part cut to them, an arc outside them left out), the
+/// most sectors an arc of the call is drawn in (S), and whether an error bar's caps are arcs.
+/// </summary>
+internal readonly record struct ElementLinePolar(bool Enabled, Vector2 Center, float Inner, float Outer, int Sectors, bool CapsArcs)
+{
+    /// <summary>The largest deviation of a sector's chord from its arc that sets the sectors, in physical pixels: §4.4's ε.</summary>
+    public const double Tolerance = 0.25;
+
+    /// <summary>
+    /// Returns the sectors an arc of a radius and an angle span is drawn in (design §5.3 "四角"): §4.4's count with Δr = 0,
+    /// ⌈√(ρ Δθ² / (8ε))⌉, the span held to a turn, at least 1 (104 for a circle of radius 540).
+    /// </summary>
+    public static int SectorsOf(double rho, double span)
+    {
+        var turn = Math.Min(Math.Abs(span), 2 * Math.PI);
+        return Math.Max(1, (int)Math.Ceiling(Math.Sqrt(Math.Abs(rho) * turn * turn / (8 * Tolerance))));
+    }
+}
+
+/// <summary>
+/// One chord piece of a polar segment of its own color, as the GPU reads it (design §5.3 "らせんの segment", row R3e4): its
+/// ends on the target, its start's length along the segment's pieces, and its segment's number in
+/// <see cref="RenderList.PieceSegments"/>. 24 bytes, laid out as the HLSL structure of ElementLines.hlsl.
+/// </summary>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+internal readonly record struct PieceLineRecord(Vector2 S, Vector2 T, float Along, uint Segment);
+
+/// <summary>
+/// One polar segment of its own color, as the GPU reads it (row R3e4): its first piece in <see cref="RenderList.PieceLines"/>,
+/// its number of pieces, and its color premultiplied into RGBA8, with 4 bytes to align it. 16 bytes.
+/// </summary>
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+internal readonly record struct PieceSegmentRecord(uint First, uint Count, uint Color, uint Unused);
+
+/// <summary>One recorded call of piece lines: its stroke, its run of pieces, and its clip (row R3e4).</summary>
+internal readonly record struct PieceLineCall(LineStyle Style, int Start, int Count, ClipRect Clip);

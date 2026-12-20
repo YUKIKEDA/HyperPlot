@@ -179,6 +179,35 @@ internal readonly struct PolarTransform
     }
 
     /// <summary>
+    /// Writes the target points of one segment of along × across points as a polyline's run of pieces (design §4.4): the part
+    /// between the inner edge and the outer one, cut where it crosses them, in <see cref="Pieces"/> pieces of equal steps in
+    /// the stretched space. Returns the number of points: 0 when an end is not finite or the segment lies outside the edges.
+    /// Grows the output to twice its size when it is short.
+    /// </summary>
+    public int Run(Vector2 from, Vector2 to, ref Vector2[] output)
+    {
+        var (a0, c0) = ThetaIsX ? ((double)from.X, (double)from.Y) : (from.Y, from.X);
+        var (a1, c1) = ThetaIsX ? ((double)to.X, (double)to.Y) : (to.Y, to.X);
+        if (!double.IsFinite(a0) || !double.IsFinite(c0) || !double.IsFinite(a1) || !double.IsFinite(c1))
+        {
+            return 0;
+        }
+
+        var (t0, t1) = (Enter(c0, c1), Leave(c0, c1));
+        if (!(t0 <= t1))
+        {
+            return 0;
+        }
+
+        var (b0, d0) = t0 > 0 ? (a0 + ((a1 - a0) * t0), c0 + ((c1 - c0) * t0)) : (a0, c0);
+        var (b1, d1) = t1 < 1 ? (a0 + ((a1 - a0) * t1), c0 + ((c1 - c0) * t1)) : (a1, c1);
+        var count = 0;
+        Put(ref output, ref count, Point(b0, d0));
+        Follow(b0, d0, b1, d1, ref output, ref count);
+        return count;
+    }
+
+    /// <summary>
     /// Writes the target points of the curve from (a0, c0) to (a1, c1) in angle and radius pixels, cut as a polyline's
     /// segment is (an arc of the grid or of an axis, design §4.6), and returns the number of points.
     /// </summary>
