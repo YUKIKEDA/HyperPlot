@@ -147,11 +147,27 @@ uint Owner(Element e, float2 p, out float nearest)
     [unroll]
     for (uint k = 0; k < 3; k++)
     {
-        float2 s, t;
-        PartOf(e, k, s, t);
-        float d = k >= Parts ? 1e9 : IntervalCount == 2 ? DashedDistance(p, s, t) : SegmentDistance(p, s, t);
-        owner = d < nearest ? k : owner;
-        nearest = min(d, nearest);
+        // Branches, not ?: which evaluates both sides: a rule's pixel then costs one distance, not six (the full-height
+        // rules of docs/benchmarks/r3e4-segment-colors.md took twice spike #516's GPU time).
+        [branch]
+        if (k < Parts)
+        {
+            float2 s, t;
+            PartOf(e, k, s, t);
+            float d;
+            [branch]
+            if (IntervalCount == 2)
+            {
+                d = DashedDistance(p, s, t);
+            }
+            else
+            {
+                d = SegmentDistance(p, s, t);
+            }
+
+            owner = d < nearest ? k : owner;
+            nearest = min(d, nearest);
+        }
     }
 
     return owner;
@@ -526,9 +542,13 @@ uint PolarOwner(Element e, float2 p, out float nearest, out uint sector)
     [unroll]
     for (uint k = 0; k < 3; k++)
     {
-        float d = k >= Parts ? 1e9 : PolarDistance(PolarPartOf(e, k), p);
-        owner = d < nearest ? k : owner;
-        nearest = min(d, nearest);
+        [branch]
+        if (k < Parts)
+        {
+            float d = PolarDistance(PolarPartOf(e, k), p);
+            owner = d < nearest ? k : owner;
+            nearest = min(d, nearest);
+        }
     }
 
     PolarPart q = PolarPartOf(e, owner);
@@ -720,7 +740,17 @@ uint PieceOwner(PieceSegment segment, float2 p, out float nearest)
     for (uint j = segment.First; j < segment.First + segment.Count; j++)
     {
         Piece piece = Pieces[j];
-        float d = IntervalCount == 2 ? PieceDashedDistance(p, piece.S, piece.T, piece.Along) : SegmentDistance(p, piece.S, piece.T);
+        float d;
+        [branch]
+        if (IntervalCount == 2)
+        {
+            d = PieceDashedDistance(p, piece.S, piece.T, piece.Along);
+        }
+        else
+        {
+            d = SegmentDistance(p, piece.S, piece.T);
+        }
+
         owner = d < nearest ? j : owner;
         nearest = min(d, nearest);
     }

@@ -193,13 +193,16 @@ internal static class SegmentColorsScene
         using var backend = D3D11Backend.Create();
         using var pool = new PlotWorkerPool(Environment.ProcessorCount);
         using var plan = new PlotPlan(pool, Width, Height, backend.Text, 1);
+
+        // Two specs of x domains a hair apart, in turn: a new mapping, so that each Render records the layer again.
+        PlotSpec[] specs = [spec, spec with { ScaleX = Scale.Linear().WithDomain(0, 100.000001) }];
         var times = new double[iterations];
         long allocated = 0;
         for (var k = -Warmup; k < iterations; k++)
         {
             var bytes = GC.GetAllocatedBytesForCurrentThread();
             var start = Stopwatch.GetTimestamp();
-            var list = plan.Render(spec);
+            var list = plan.Render(specs[k & 1]);
             var elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             if (k >= 0)
             {
@@ -217,7 +220,7 @@ internal static class SegmentColorsScene
         Console.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"record: scene={args[0]} count={count} record_bytes={System.Runtime.CompilerServices.Unsafe.SizeOf<HyperPlot.Rendering.ElementLineRecord>()} iterations={iterations} p50={Percentile(times, 0.5):F3} p95={Percentile(times, 0.95):F3} p99={Percentile(times, 0.99):F3} ms allocated={allocated} bytes"
+                $"record: scene={args[0]} count={count} elements={plan.List.ElementLines.Length} pieces={plan.List.PieceLines.Length} sectors={(plan.List.ElementLineCalls.Length > 0 ? plan.List.ElementLineCalls[0].Polar.Sectors : 0)} record_bytes={System.Runtime.CompilerServices.Unsafe.SizeOf<HyperPlot.Rendering.ElementLineRecord>()} iterations={iterations} p50={Percentile(times, 0.5):F3} p95={Percentile(times, 0.95):F3} p99={Percentile(times, 0.99):F3} ms allocated={allocated} bytes"
             )
         );
         foreach (var column in columns)
@@ -272,9 +275,13 @@ internal static class SegmentColorsScene
             ScaleColor = Scale.Sequential(scale: Scale.Linear().WithDomain(0, count - 1)),
         };
         using var backend = D3D11Backend.Create();
-        using var engine = new PlotEngine(backend, Width, Height);
+        using var engine = new PlotEngine(backend, Width, Height) { WaitsForIndexes = true };
         engine.SetPlot(spec);
-        engine.RenderFrame();
+        for (var f = 0; f < 3; f++)
+        {
+            engine.RenderFrame();
+        }
+
         var hits = new HyperPlot.Interaction.SeriesHit[8];
         foreach (var mode in (HitMode[])[HitMode.X, HitMode.XY])
         {
