@@ -123,7 +123,8 @@ internal static class ElementLineReference
 
     /// <summary>
     /// The ink of a part: the intervals along it, each with whether its ends take the cap (else a round join), clipped to the
-    /// part, for a segment a list of pieces (a chain's pieces each), for an arc one.
+    /// part, for a segment a list of pieces (a chain's pieces each), for an arc one; with the direction of the piece before
+    /// in the piece's frame, for a join at its start.
     /// </summary>
     private static Ink InkOf(Part part, (List<(double From, double To)> Dashes, double Period) pattern, double offset, bool sampled)
     {
@@ -167,7 +168,7 @@ internal static class ElementLineReference
         }
 
         // Each span cut to each piece: an end the cut makes inside the chain is a round join.
-        var cuts = new List<(Part Piece, double From, double To, bool CapFrom, bool CapTo)>();
+        var cuts = new List<(Part Piece, double From, double To, bool CapFrom, bool CapTo, Vector2d Before)>();
         foreach (var (a, b) in spans)
         {
             for (var i = 0; i < pieces.Length; i++)
@@ -187,11 +188,20 @@ internal static class ElementLineReference
 
                 var capFrom = a >= starts[i] || i == 0;
                 var capTo = b <= starts[i] + lengths[i] || i == pieces.Length - 1;
-                cuts.Add((pieces[i], from - starts[i], to - starts[i], capFrom, capTo));
+                cuts.Add((pieces[i], from - starts[i], to - starts[i], capFrom, capTo, i > 0 ? BeforeOf(pieces[i - 1], pieces[i]) : default));
             }
         }
 
         return new Ink(cuts);
+    }
+
+    /// <summary>Returns the direction of the line before in the frame of the line after: (along, across).</summary>
+    private static Vector2d BeforeOf(Part before, Part after)
+    {
+        var (b, a) = ((Line)before, (Line)after);
+        var back = (b.T - b.S) * (1 / (b.T - b.S).Length());
+        var tangent = (a.T - a.S) * (1 / (a.T - a.S).Length());
+        return new Vector2d(back.Dot(tangent), (back.X * -tangent.Y) + (back.Y * tangent.X));
     }
 
     /// <summary>Returns a box around a piece grown by a margin: a line's ends, or an arc's whole circle.</summary>
@@ -281,15 +291,18 @@ internal static class ElementLineReference
         foreach (var cut in ink.Pieces)
         {
             var (a, c) = Coordinates(cut.Piece, q);
-            var (capFrom, capTo) = (cut.CapFrom ? cap : LineCap.Round, cut.CapTo ? cap : LineCap.Round);
+            var (capFrom, capTo) = (cut.CapFrom ? cap : (LineCap?)null, cut.CapTo ? cap : (LineCap?)null);
 
             // An arc of more than half a turn comes near its start from past its end: its along a turn away too.
             var turn = cut.Piece is Arc { Span: > Math.PI } arc ? 2 * Math.PI * arc.Rho : 0;
             if (
-                InShape(a, c, cut.From, cut.To, capFrom, capTo, r)
+                InShape(a, c, cut.From, cut.To, capFrom, capTo, r, cut.Before)
                 || (
                     turn > 0
-                    && (InShape(a - turn, c, cut.From, cut.To, capFrom, capTo, r) || InShape(a + turn, c, cut.From, cut.To, capFrom, capTo, r))
+                    && (
+                        InShape(a - turn, c, cut.From, cut.To, capFrom, capTo, r, cut.Before)
+                        || InShape(a + turn, c, cut.From, cut.To, capFrom, capTo, r, cut.Before)
+                    )
                 )
             )
             {
@@ -317,9 +330,12 @@ internal static class ElementLineReference
 
     /// <summary>
     /// Whether (a, c) lies in [from, to] stroked half a width r with an end shape at each end (SVG 2 §13.5.7): butt cut flat,
-    /// square half a width past, round a disk. A stretch of length 0 with butt ends is nothing.
+    /// square half a width past, round a disk. A stretch of length 0 with butt ends is nothing. An end with no cap (null) is
+    /// a round join with the piece beside it (SVG 2 §13.5.6): at the start, the join's round sector, the points within r of
+    /// the corner past the end of the piece before (before: its direction in this frame) and before this start; at the end,
+    /// nothing, the sector being the piece after's.
     /// </summary>
-    private static bool InShape(double a, double c, double from, double to, LineCap capFrom, LineCap capTo, double r)
+    private static bool InShape(double a, double c, double from, double to, LineCap? capFrom, LineCap? capTo, double r, Vector2d before)
     {
         if (to == from && capFrom == LineCap.Butt && capTo == LineCap.Butt)
         {
@@ -333,8 +349,10 @@ internal static class ElementLineReference
             return true;
         }
 
-        return (capFrom == LineCap.Round && (((a - from) * (a - from)) + (c * c)) <= r * r)
-            || (capTo == LineCap.Round && (((a - to) * (a - to)) + (c * c)) <= r * r);
+        var (nearFrom, nearTo) = ((((a - from) * (a - from)) + (c * c)) <= r * r, (((a - to) * (a - to)) + (c * c)) <= r * r);
+        return (capFrom == LineCap.Round && nearFrom)
+            || (capTo == LineCap.Round && nearTo)
+            || (capFrom is null && nearFrom && a <= from && (((a - from) * before.X) + (c * before.Y)) >= 0);
     }
 
     /// <summary>A part of an element: a line, an arc, or a chain of pieces that the dashes run along as one path.</summary>
@@ -381,7 +399,7 @@ internal static class ElementLineReference
             );
     }
 
-    private sealed record Ink(List<(Part Piece, double From, double To, bool CapFrom, bool CapTo)> Pieces);
+    private sealed record Ink(List<(Part Piece, double From, double To, bool CapFrom, bool CapTo, Vector2d Before)> Pieces);
 
     internal readonly record struct Vector2d(double X, double Y)
     {

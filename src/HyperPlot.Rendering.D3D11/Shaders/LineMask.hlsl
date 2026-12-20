@@ -391,6 +391,7 @@ struct SpiralVertex
     nointerpolation float2 End : END;
     nointerpolation float Along : ALONG;
     nointerpolation uint Ends : ENDS;   // 1: the chord is its segment's first; 2: its last
+    nointerpolation float2 Before : BEFORE; // the chord before's direction in this chord's frame (InChordDash)
 };
 
 // The number of segment j's first chord among the call's; the call's chords in all for j past its last segment.
@@ -434,12 +435,24 @@ float Asinhc(float z)
 // every k. Chord i of n is sqrt(p² + (s m_i)²) long, m_i its middle radius, s = 2 sin(δ / 2) for the angle step δ, and
 // p = d √(1 − s² / 4) for the radius step d: the sum is the integral over m with the Euler–Maclaurin term, written as
 // differences that divide by neither d nor s, so that arcs (d = 0) and radial lines (s = 0) come out exact.
+// A segment of at most this many chords has its length along summed, as ElementLines.hlsl's.
+static const uint FewChords = 8;
+
 float ChordAlong(Segment segment, uint n, uint k)
 {
     float rho0 = segment.Start.y;
     float d = (segment.End.y - rho0) / n;
     float sv = 2 * SinCos(abs(segment.End.x - segment.Start.x) / (2 * n)).x;
     float p = abs(d) * sqrt(max(1 - sv * sv / 4, 0));
+    // A few chords are summed: the closed form holds only as far as the chords are as fine as PolarMap's (see the design).
+    float summed = 0;
+    [loop]
+    for (uint i = 0; i < k && n <= FewChords; i++)
+    {
+        float m = sv * (rho0 + (i + 0.5) * d);
+        summed += sqrt(p * p + m * m);
+    }
+
     float v0 = sv * rho0;
     float v1 = sv * (rho0 + k * d);
     float w0 = sqrt(v0 * v0 + p * p);
@@ -452,7 +465,7 @@ float ChordAlong(Segment segment, uint n, uint k)
     float second = 0.5 * p * p * k * ratio * Asinhc(z);
     float slope0 = w0 > 0 ? v0 / w0 : 0;
     float slope1 = w1 > 0 ? v1 / w1 : 0;
-    return first + second - d * sv * (slope1 - slope0) / 24;
+    return n <= FewChords ? summed : first + second - d * sv * (slope1 - slope0) / 24;
 }
 
 // Instance i is chord i of the call: of the last segment whose first chord is not past i. Its quad reaches past it by √2
@@ -497,12 +510,19 @@ SpiralVertex SpiralSegmentVS(uint vertex : SV_VertexID, uint instance : SV_Insta
     output.End = t;
     output.Along = IntervalCount == 0 ? 0 : ChordAlong(segment, n, k);
     output.Ends = (k == 0 ? 1u : 0u) | (k == n - 1 ? 2u : 0u);
+    float2 back = k > 0 ? s - ChordPoint(segment, k - 1, n) : tangent;
+    float backLength = sqrt(dot(back, back));
+    back = backLength > 1e-6 ? back / backLength : tangent;
+    output.Before = float2(dot(back, tangent), dot(back, normal));
     return output;
 }
 
 // Whether a point at a along a chord and c across it lies in [from, to] with the given ends: the layer's cap where an end
-// is the segment's end or a dash's own end, a round join where the chord meets the next (SVG 2 §13.5.7, as InDash).
-bool InChordDash(float a, float c, float from, float to, bool capFrom, bool capTo)
+// is the segment's end or a dash's own end (SVG 2 §13.5.7, as InDash), else a round join with the chord before or after.
+// A join is its round sector alone, the points within the half width of the corner past the chord before's end and before
+// this chord's start (before: the chord before's direction in this chord's frame), held by the chord after the corner: a
+// whole disk would reach a half width past a dash's end that lies just past a corner.
+bool InChordDash(float a, float c, float from, float to, bool capFrom, bool capTo, float2 before)
 {
     bool squareFrom = capFrom && Cap == 2;
     bool squareTo = capTo && Cap == 2;
@@ -510,19 +530,20 @@ bool InChordDash(float a, float c, float from, float to, bool capFrom, bool capT
     float high = to + (squareTo ? HalfWidth : 0);
     bool box = abs(c) <= HalfWidth && a >= low && a <= high && (!(capFrom && capTo && Cap == 1) || to > from);
     float r2 = HalfWidth * HalfWidth;
-    bool roundFrom = !capFrom || Cap == 0;
-    bool roundTo = !capTo || Cap == 0;
-    bool disks = (roundFrom && dot(float2(a - from, c), float2(a - from, c)) <= r2) || (roundTo && dot(float2(a - to, c), float2(a - to, c)) <= r2);
-    return box || disks;
+    float2 fromSide = float2(a - from, c);
+    float2 toSide = float2(a - to, c);
+    bool disks = Cap == 0 && ((capFrom && dot(fromSide, fromSide) <= r2) || (capTo && dot(toSide, toSide) <= r2));
+    bool join = !capFrom && a <= from && dot(fromSide, fromSide) <= r2 && dot(fromSide, before) >= 0;
+    return box || disks || join;
 }
 
 // Whether a point at a along a chord of a length, starting at along on its segment, lies in the segment's ink: solid, or
-// the dashes of the point's period and of the two beside it, each cut to the chord.
-bool InChord(float a, float c, float length, float along, bool first, bool last)
+// the dashes of the point's period and of the two beside it, each cut to the chord; before as InChordDash's.
+bool InChord(float a, float c, float length, float along, bool first, bool last, float2 before)
 {
     if (IntervalCount == 0)
     {
-        return InChordDash(a, c, 0, length, first, last);
+        return InChordDash(a, c, 0, length, first, last, before);
     }
 
     float period = IntervalEnd(IntervalCount - 1);
@@ -542,7 +563,7 @@ bool InChord(float a, float c, float length, float along, bool first, bool last)
 
             // A dash that only touches the chord's start from before it, or its end from past it, is not the chord's.
             bool off = to < 0 || from > length || (to == 0 && from < 0) || (from == length && to > length);
-            inside = inside || (!off && InChordDash(a, c, max(from, 0), min(to, length), from >= 0 || first, to <= length || last));
+            inside = inside || (!off && InChordDash(a, c, max(from, 0), min(to, length), from >= 0 || first, to <= length || last, before));
         }
     }
 
@@ -574,7 +595,7 @@ void SpiralMaskPS(SpiralVertex input)
     for (uint i = 0; i < 32; i++)
     {
         float2 q = float2(pixel) + SampleAt(i) - input.Start;
-        bits |= InChord(dot(q, tangent), dot(q, normal), length, input.Along, first, last) ? (1u << i) : 0u;
+        bits |= InChord(dot(q, tangent), dot(q, normal), length, input.Along, first, last, input.Before) ? (1u << i) : 0u;
     }
 
     if (bits != 0)

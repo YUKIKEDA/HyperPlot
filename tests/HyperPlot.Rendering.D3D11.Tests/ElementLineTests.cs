@@ -289,6 +289,63 @@ public sealed class ElementLineTests
     }
 
     /// <summary>
+    /// A corner of a polar segment's chords adds only its round join's sector, in both forms of a polar segment (design §5.3
+    /// "らせんの segment"): a dash that ends on a corner or just past it ends there, not a half width further; and a few coarse
+    /// chords' dashes lie at the sum of their lengths.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - One of the two corner shapes, half-transparent, on a center at (48, 48); round dashes (4, 2) (R2's distance) and
+    ///   dashes (3, 2, 1, 2) with butt caps (R4's samples); of its own color, or a layer of one color.
+    ///
+    /// Steps:
+    /// - Draw it; read back.
+    ///
+    /// Expected:
+    /// - Within the reference's tolerance of its chain of chords; for one color, its unsampled coverage kept as 8 bits.
+    /// </remarks>
+    [Theory]
+    [MemberData(nameof(CornerCases))]
+    public void Polar_SegmentCorners_AddOnlyTheirSector(int shape, int kind, bool colored)
+    {
+        var color = Palette[3] with { A = 160 };
+        var style = StyleOf(kind) with { Width = 2, Color = color };
+        var spiral = CornerShapes[shape];
+        var list = new RenderList();
+        if (colored)
+        {
+            list.ElementLineSpace(1)[0] = new ElementLineRecord(
+                spiral.Start,
+                spiral.End,
+                RenderList.ChordBits(0),
+                RenderList.PackPremultiplied(color)
+            );
+            list.DrawPolarSegmentLines(1, style, new Vector2(48, 48), spiral.Chords);
+        }
+        else
+        {
+            list.DrawPolarSegments([new PolarSegment(spiral.Start, spiral.End, spiral.Chords)], new Vector2(48, 48), style);
+        }
+
+        AssertDrawn(list, [Element.Of(color, ChainOf(spiral))], style, reversedDiffers: false, eightBits: !colored);
+    }
+
+    public static TheoryData<int, int, bool> CornerCases()
+    {
+        var data = new TheoryData<int, int, bool>();
+        for (var shape = 0; shape < CornerShapes.Length; shape++)
+        {
+            foreach (var kind in new[] { 0, 5 })
+            {
+                data.Add(shape, kind, true);
+                data.Add(shape, kind, false);
+            }
+        }
+
+        return data;
+    }
+
+    /// <summary>
     /// The dashes of a long spiral of many chords lie at their length along the whole chain, in both forms of a polar
     /// segment (design §5.3 "らせんの segment": the start of chord k along its segment in closed form, Issue #810 Decision
     /// 15): a start that drifts from the chain's length moves the dashes of the outer turns off the reference's.
@@ -396,6 +453,16 @@ public sealed class ElementLineTests
         (new Vector2(0.4f, 30), new Vector2(0.4f + (12 * (MathF.PI - 0.2f)), 36), 12),
         (new Vector2(0.3f, 30), new Vector2(0.3f + (40 * ((2 * MathF.PI) - 0.3f)), 36), 40),
         (new Vector2(1, 10), new Vector2(4, 40), 6),
+    ];
+
+    /// <summary>
+    /// A radial segment of 16 chords of 2.25 pixels, where a dash of (3, 2, 1, 2) ends on a corner (at 27) and 0.5 and 0.75
+    /// pixels past corners (at 14 and 30); 3 chords of 1 radian, coarser than PolarMap makes, their length along summed.
+    /// </summary>
+    private static readonly (Vector2 Start, Vector2 End, int Chords)[] CornerShapes =
+    [
+        (new Vector2(0.7f, 8), new Vector2(0.7f, 44), 16),
+        (new Vector2(1, 10), new Vector2(4, 40), 3),
     ];
 
     /// <summary>Three spirals that cross: the (θ, ρ) of their ends from a center at (48, 48), and their chords.</summary>
