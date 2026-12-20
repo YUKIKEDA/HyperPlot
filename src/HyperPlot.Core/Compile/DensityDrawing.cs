@@ -1337,9 +1337,11 @@ internal static class DensityMath
 
     /// <summary>
     /// Returns the points a square physical pixel of a polar panel's cell in the ring (design §5.5.2 "予算と時間の段" "ρ",
-    /// Issue #806 Decision 13): the cell's points taken as even along its radius pixels, those of the part cut to
-    /// [0, R − r0], over the area of that part's sector (<see cref="SectorArea"/>), at least a square pixel. A cell that
-    /// barely touches the ring gives the density its own points have there, not its whole count over a sliver.
+    /// Issue #806 Decision 14): the cell's points over the area of its sector (<see cref="SectorArea"/>), at least a square
+    /// pixel. A cell that [0, R − r0] cuts gives its points over the sector of a band of its own radius width, placed in
+    /// the ring from where the cut starts and moved in to stay within it, so that a cell barely touching an edge has the
+    /// density it has inside, not its count over a sliver. A cell wider than the ring keeps the share of its points in it,
+    /// over the whole ring, and a cell that does not touch the ring gives 0.
     /// </summary>
     /// <param name="count">The cell's points.</param>
     /// <param name="angle">The cell's width Δa in angle pixels.</param>
@@ -1348,10 +1350,20 @@ internal static class DensityMath
     /// <param name="polar">The panel's polar transform.</param>
     public static double SectorDensity(long count, double angle, double c0, double c1, in PolarTransform polar)
     {
-        // A cell of no radius width holds its points at one radius: all of them are in the ring when it touches it.
-        var (low, high) = (Math.Max(0, c0), Math.Min(polar.Radius - polar.Inner, c1));
-        var share = c1 > c0 ? Math.Max(0, high - low) / (c1 - c0) : 1;
-        return count * share / Math.Max(1, SectorArea(angle, c0, c1, polar));
+        var (span, width) = (polar.Radius - polar.Inner, c1 - c0);
+        if (c1 < 0 || c0 > span)
+        {
+            return 0;
+        }
+
+        if (width > span)
+        {
+            return count * span / width / Math.Max(1, SectorArea(angle, 0, span, polar));
+        }
+
+        // A cell inside the ring stays where it is; a cut one moves to the nearest place where all of it is in the ring.
+        var low = Math.Clamp(c0, 0, span - width);
+        return count / Math.Max(1, SectorArea(angle, low, low + width, polar));
     }
 
     /// <summary>

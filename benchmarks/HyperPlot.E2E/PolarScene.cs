@@ -307,6 +307,61 @@ internal static class PolarScene
                     )
                 );
             }
+
+            // The cell that gave ρ on each frame where the step changes or ρ moves by more than 1.5 times, found again from
+            // the view and the snapshot's cells as the scan finds it (radius on y, the angle's view [0, 100]).
+            var part = (IndexedPointPlan)engine.Plan!.Panels[0].Layers[0];
+            var polar = engine.Plan.Guides.PanelAt(0).Polar!.Value;
+            var (length, span) = ((double)polar.Circumference, polar.Radius - polar.Inner);
+            var snapshot = part.SpatialIndex!.Acquire();
+            try
+            {
+                var cells = snapshot.ResidentCells;
+                var origin = (double)snapshot.YRange.Origin;
+                var unmatched = 0;
+                foreach (var f in kept)
+                {
+                    var (low, high) = (views[f].Y.LowValue, views[f].Y.HighValue);
+                    var (best, bestRho, bestC0, bestC1) = (-1, 0.0, 0.0, 0.0);
+                    for (var c = 0; c < cells.Length; c++)
+                    {
+                        var (from, to) = (origin + cells[c].CornerY, origin + cells[c].CornerY + cells[c].ExtentY);
+                        if (from > high || to < low)
+                        {
+                            continue;
+                        }
+
+                        var (c0, c1) = ((from - low) / (high - low) * span, (to - low) / (high - low) * span);
+                        var rho = DensityMath.SectorDensity(cells[c].Count, cells[c].ExtentX / 100 * length, c0, c1, polar);
+                        if (rho > bestRho)
+                        {
+                            (best, bestRho, bestC0, bestC1) = (c, rho, c0, c1);
+                        }
+                    }
+
+                    unmatched += Math.Abs(bestRho - rhos[f]) > 1e-6 * Math.Max(1, rhos[f]) ? 1 : 0;
+                    var jump = f > Warmup && (steps[f] != steps[f - 1] || rhos[f] > 1.5 * rhos[f - 1] || rhos[f - 1] > 1.5 * rhos[f]);
+                    if (jump && best >= 0)
+                    {
+                        var edge =
+                            bestC0 < 0 ? "inner"
+                            : bestC1 > span ? "outer"
+                            : "inside";
+                        Console.WriteLine(
+                            string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"argmax f={f - Warmup} at={(f - Warmup) % 300} step={steps[f - 1]}->{steps[f]} rho={rhos[f - 1]:G6}->{rhos[f]:G6} cell={best} count={cells[best].Count} c0={bestC0:F3} c1={bestC1:F3} da={cells[best].ExtentX / 100 * length:F3} edge={edge} found={bestRho:G6}"
+                            )
+                        );
+                    }
+                }
+
+                Console.WriteLine($"argmax frames whose found rho differs from the scan's: {unmatched} of {kept.Length}");
+            }
+            finally
+            {
+                snapshot.Release();
+            }
         }
 
         // The steps in order as runs, "step×frames" with the predicted time of the run's first frame, for a zoom's way there

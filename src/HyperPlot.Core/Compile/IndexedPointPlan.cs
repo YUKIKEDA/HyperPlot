@@ -1006,7 +1006,7 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// (<see cref="AxisMap.Of"/>); keeps the cells whose points the recording draws, every cell whose box reaches the radius
     /// pixels drawn widened by a marker's reach, whatever its angle; and takes the load of the time step: n, the points of
     /// the cells drawn, and ρ, the greatest density in the ring (<see cref="DensityMath.SectorDensity"/>, Issue #806
-    /// Decision 13) of the cells that touch [0, R − r0] without the reach (Decision 7).
+    /// Decision 14) of the cells that touch [0, R − r0] without the reach (Decision 7).
     /// </summary>
     private void ScanPolarCells(ReadOnlySpan<ResidentCell> cells, in AxisMap x, in AxisMap y, float diameter, in PolarTransform polar)
     {

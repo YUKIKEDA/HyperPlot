@@ -525,34 +525,39 @@ public sealed class PolarIndexedPointTests : IDisposable
     }
 
     /// <summary>
-    /// A cell's density in the ring takes its points as even along its radius pixels and counts those of the part in
-    /// [0, R − r0] only (design §5.5.2 "ρ", Issue #806 Decision 13): a cell that barely touches the ring gives the density
-    /// its own points have there, that of a cell holding just them, not its whole count over the sliver.
+    /// A cell that [0, R − r0] cuts gives its points over the sector of a band of its own radius width in the ring, from
+    /// where the cut starts and moved in to stay within it (design §5.5.2 "ρ", Issue #806 Decision 14): a cell that barely
+    /// touches the inner edge, the center, has the density of the same cell just inside, not its count over a sliver.
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - The polar transform of R = 540, r0 = 0 (L = 3,393).
     ///
     /// Steps:
-    /// - Take the densities of (count, Δa, c0, c1): (1,100, 10, 539, 649), a pixel of 110 in the ring, and (10, 10, 539,
-    ///   540), its share alone; (1,000, 10, −99, 1) and (10, 10, 0, 1) at the inner edge; (1,000, 10, 100, 110), inside;
-    ///   (5, 10, 100, 100), of no width; and (1,000, 10, 545, 560), past the ring.
+    /// - Take the densities of (count, Δa, c0, c1): (1,000, 10, −99, 1), a pixel of 100 in the ring at the center, and
+    ///   (1,000, 10, 0, 100), the same cell inside; (1,100, 10, 539, 649) at the outer edge and (1,100, 10, 430, 540);
+    ///   (1,000, 10, −100, 1,000), wider than the ring; (1,000, 10, 100, 110), inside; (5, 10, 100, 100), of no width;
+    ///   and (1,000, 10, 545, 560), past the ring.
     ///
     /// Expected:
-    /// - The cell past the outer edge has its share's density, 10 ÷ 9.99 ≈ 1.0 (its whole count over the sliver would be
-    ///   about 110), and the one past the inner edge its share's, 10 (the sliver's 0.009 square pixels count as 1).
+    /// - The cell at the center has the density of the one inside, 1,000 ÷ 92.59 ≈ 10.8 (over its sliver of 0.009 square
+    ///   pixels, taken as 1, it would be 1,000), and the one at the outer edge that of the band [430, 540], ≈ 1.11.
+    /// - The wide cell has its share in the ring, 1,000 × 540 ÷ 1,100, over the ring's area.
     /// - Inside, 1,000 ÷ 19.444; of no width, 5 (all its points at one radius, over a pixel); past the ring, 0.
     /// </remarks>
     [Fact]
-    public void SectorDensity_OfACellAtTheEdge_IsItsOwnPointsDensity()
+    public void SectorDensity_OfACellAtTheEdge_IsThatOfTheCellInside()
     {
         var polar = new PolarTransform(0, 0, 540, 0, Coord.Polar());
-        var sliver = DensityMath.SectorDensity(1_100, 10, 539, 649, polar);
-        Assert.Equal(DensityMath.SectorDensity(10, 10, 539, 540, polar), sliver, 1e-12);
-        Assert.Equal(10 / DensityMath.SectorArea(10, 539, 540, polar), sliver, 1e-12);
-        Assert.InRange(sliver, 0.99, 1.01);
-        Assert.Equal(DensityMath.SectorDensity(10, 10, 0, 1, polar), DensityMath.SectorDensity(1_000, 10, -99, 1, polar), 1e-12);
-        Assert.Equal(10, DensityMath.SectorDensity(1_000, 10, -99, 1, polar), 1e-12);
+        var center = DensityMath.SectorDensity(1_000, 10, -99, 1, polar);
+        Assert.Equal(DensityMath.SectorDensity(1_000, 10, 0, 100, polar), center, 1e-12);
+        Assert.Equal(1_000 / DensityMath.SectorArea(10, 0, 100, polar), center, 1e-12);
+        Assert.InRange(center, 10.7, 10.9);
+        var outer = DensityMath.SectorDensity(1_100, 10, 539, 649, polar);
+        Assert.Equal(DensityMath.SectorDensity(1_100, 10, 430, 540, polar), outer, 1e-12);
+        Assert.InRange(outer, 1.10, 1.12);
+        var ring = DensityMath.SectorArea(10, 0, 540, polar);
+        Assert.Equal(1_000.0 * 540 / 1_100 / ring, DensityMath.SectorDensity(1_000, 10, -100, 1_000, polar), 1e-12);
         Assert.Equal(1_000 / 19.444, DensityMath.SectorDensity(1_000, 10, 100, 110, polar), 1e-2);
         Assert.Equal(5, DensityMath.SectorDensity(5, 10, 100, 100, polar));
         Assert.Equal(0, DensityMath.SectorDensity(1_000, 10, 545, 560, polar));
@@ -560,7 +565,7 @@ public sealed class PolarIndexedPointTests : IDisposable
 
     /// <summary>
     /// The same density in the ring gives the same ρ whether the points stop at the ring's edge or go on past it (design
-    /// §5.5.2 "ρ", Issue #806 Decision 13): the cells that straddle the outer edge count only their points in the ring.
+    /// §5.5.2 "ρ", Issue #806 Decision 14): the cells that straddle the outer edge give their density inside the ring.
     /// </summary>
     /// <remarks>
     /// Preconditions:
