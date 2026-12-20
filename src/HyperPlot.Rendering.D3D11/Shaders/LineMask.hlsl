@@ -445,27 +445,35 @@ float ChordAlong(Segment segment, uint n, uint k)
     float sv = 2 * SinCos(abs(segment.End.x - segment.Start.x) / (2 * n)).x;
     float p = abs(d) * sqrt(max(1 - sv * sv / 4, 0));
     // A few chords are summed: the closed form holds only as far as the chords are as fine as PolarMap's (see the design).
-    float summed = 0;
-    [loop]
-    for (uint i = 0; i < k && n <= FewChords; i++)
+    float along = 0;
+    [branch]
+    if (n <= FewChords)
     {
-        float m = sv * (rho0 + (i + 0.5) * d);
-        summed += sqrt(p * p + m * m);
+        [loop]
+        for (uint i = 0; i < k; i++)
+        {
+            float m = sv * (rho0 + (i + 0.5) * d);
+            along += sqrt(p * p + m * m);
+        }
+    }
+    else
+    {
+        float v0 = sv * rho0;
+        float v1 = sv * (rho0 + k * d);
+        float w0 = sqrt(v0 * v0 + p * p);
+        float w1 = sqrt(v1 * v1 + p * p);
+        float sum = w1 + w0;
+        float first = sum > 0 ? 0.5 * k * (sum / 2 + (v1 + v0) * (v1 + v0) / (2 * sum)) : 0;
+        float cross = v1 * w0 + v0 * w1;
+        float ratio = v1 + v0 > 1e-12 && cross > 0 ? (v1 + v0) / cross : 1 / max(p, 1e-30);
+        float z = cross > 0 ? (v1 - v0) * (v1 + v0) / cross : 0;
+        float second = 0.5 * p * p * k * ratio * Asinhc(z);
+        float slope0 = w0 > 0 ? v0 / w0 : 0;
+        float slope1 = w1 > 0 ? v1 / w1 : 0;
+        along = first + second - d * sv * (slope1 - slope0) / 24;
     }
 
-    float v0 = sv * rho0;
-    float v1 = sv * (rho0 + k * d);
-    float w0 = sqrt(v0 * v0 + p * p);
-    float w1 = sqrt(v1 * v1 + p * p);
-    float sum = w1 + w0;
-    float first = sum > 0 ? 0.5 * k * (sum / 2 + (v1 + v0) * (v1 + v0) / (2 * sum)) : 0;
-    float cross = v1 * w0 + v0 * w1;
-    float ratio = v1 + v0 > 1e-12 && cross > 0 ? (v1 + v0) / cross : 1 / max(p, 1e-30);
-    float z = cross > 0 ? (v1 - v0) * (v1 + v0) / cross : 0;
-    float second = 0.5 * p * p * k * ratio * Asinhc(z);
-    float slope0 = w0 > 0 ? v0 / w0 : 0;
-    float slope1 = w1 > 0 ? v1 / w1 : 0;
-    return n <= FewChords ? summed : first + second - d * sv * (slope1 - slope0) / 24;
+    return along;
 }
 
 // Instance i is chord i of the call: of the last segment whose first chord is not past i. Its quad reaches past it by √2

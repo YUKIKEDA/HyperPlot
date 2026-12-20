@@ -780,8 +780,7 @@ float Asinhc(float z)
 // The length along a segment's chords from its start to chord k's start, in closed form, as LineMask.hlsl's ChordAlong:
 // chord i of n is sqrt(p² + (s m_i)²) long, m_i its middle radius, s = 2 sin(δ / 2) for the angle step δ, and
 // p = d √(1 − s² / 4) for the radius step d; the sum is the integral over m with the Euler–Maclaurin term.
-// A segment of at most this many chords is looked at whole, its loop costing less than the ranges (Issue #810 Decision 20),
-// and its length along is summed.
+// A segment of at most this many chords is looked at whole: its loop costs less than the ranges (Issue #810 Decision 20).
 static const uint FewChords = 8;
 
 float ChordAlong(Element e, uint n, uint k)
@@ -790,15 +789,6 @@ float ChordAlong(Element e, uint n, uint k)
     float d = (e.B.y - rho0) / n;
     float sv = 2 * SinCos(abs(e.B.x - e.A.x) / (2 * n)).x;
     float p = abs(d) * sqrt(max(1 - sv * sv / 4, 0));
-    // A few chords are summed: the closed form holds only as far as the chords are as fine as PolarMap's (see the design).
-    float summed = 0;
-    [loop]
-    for (uint i = 0; i < k && n <= FewChords; i++)
-    {
-        float m = sv * (rho0 + (i + 0.5) * d);
-        summed += sqrt(p * p + m * m);
-    }
-
     float v0 = sv * rho0;
     float v1 = sv * (rho0 + k * d);
     float w0 = sqrt(v0 * v0 + p * p);
@@ -811,7 +801,7 @@ float ChordAlong(Element e, uint n, uint k)
     float second = 0.5 * p * p * k * ratio * Asinhc(z);
     float slope0 = w0 > 0 ? v0 / w0 : 0;
     float slope1 = w1 > 0 ? v1 / w1 : 0;
-    return n <= FewChords ? summed : first + second - d * sv * (slope1 - slope0) / 24;
+    return first + second - d * sv * (slope1 - slope0) / 24;
 }
 
 // The chords of a segment that can lie within a reach of a pixel p, as ranges of k, so that a pixel looks at the chords
@@ -912,6 +902,21 @@ void TurnRange(ChordRanges r, int m, out int first, out int last)
     }
 }
 
+// The length along to chord first of a pixel's run of chords, whose own lengths are then added chord by chord: 0 for the
+// first chord, else the closed form. A segment of a few chords is looked at from chord 0, so that its length along is the
+// sum of its chords however coarse they are; the closed form holds for chords as fine as PolarMap's (see the design).
+float AlongTo(Element e, uint n, int first)
+{
+    float along = 0;
+    [branch]
+    if (IntervalCount != 0 && first > 0)
+    {
+        along = ChordAlong(e, n, (uint)first);
+    }
+
+    return along;
+}
+
 // The segment's chord nearest p (with one dash and gap, nearest by its dashes), the earlier of equal ones, and its
 // distance, among the chords within the reach of p: a chord farther off is the owner only when none is within the reach,
 // and then the pixel is not drawn either way. Its length along is the closed form's.
@@ -925,16 +930,17 @@ uint ChordOwner(Element e, uint n, float2 p, float reach, out float nearest)
     {
         int first, last;
         TurnRange(r, m, first, last);
+        float2 s = ChordPoint(e, (uint)first, n);
+        float along = AlongTo(e, n, first);
         [loop]
         for (int k = first; k <= last; k++)
         {
-            float2 s = ChordPoint(e, (uint)k, n);
             float2 t = ChordPoint(e, (uint)k + 1, n);
             float d;
             [branch]
             if (IntervalCount == 2)
             {
-                d = ChordDashedDistance(p, s, t, ChordAlong(e, n, (uint)k));
+                d = ChordDashedDistance(p, s, t, along);
             }
             else
             {
@@ -944,6 +950,8 @@ uint ChordOwner(Element e, uint n, float2 p, float reach, out float nearest)
             bool better = d < nearest || (d == nearest && (uint)k < owner);
             owner = better ? (uint)k : owner;
             nearest = min(d, nearest);
+            along += distance(s, t);
+            s = t;
         }
     }
 
@@ -1040,11 +1048,11 @@ float4 SpiralLineMaskPS(ChordVertex input) : SV_Target
         TurnRange(r, m, first, last);
         float2 previous = first > 0 ? ChordPoint(e, (uint)first - 1, n) : float2(0, 0);
         float2 s = ChordPoint(e, (uint)first, n);
+        float along = AlongTo(e, n, first);
         [loop]
         for (int k = first; k <= last && bits != 0xFFFFFFFFu; k++)
         {
             float2 t = ChordPoint(e, (uint)k + 1, n);
-            float along = IntervalCount == 0 ? 0 : ChordAlong(e, n, (uint)k);
             float length;
             float2 tangent = TangentOf(s, t, length);
             float2 normal = float2(-tangent.y, tangent.x);
@@ -1061,6 +1069,7 @@ float4 SpiralLineMaskPS(ChordVertex input) : SV_Target
 
             previous = s;
             s = t;
+            along += length;
         }
     }
 

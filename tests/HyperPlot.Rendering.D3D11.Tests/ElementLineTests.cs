@@ -456,12 +456,14 @@ public sealed class ElementLineTests
     ];
 
     /// <summary>
-    /// A radial segment of 16 chords of 2.25 pixels, where a dash of (3, 2, 1, 2) ends on a corner (at 27) and 0.5 and 0.75
-    /// pixels past corners (at 14 and 30); 3 chords of 1 radian, coarser than PolarMap makes, their length along summed.
+    /// A radial segment of 17 chords of 2.25 pixels, where a dash of (3, 2, 1, 2) ends on a corner (at 27) and 0.5 and 0.75
+    /// pixels past corners (at 14 and 30), its end (38.25) inside a dash of (4, 2), not on one's start (where R2's distance
+    /// draws a dash that only touches the end, Decision 17); 3 chords of 1 radian, coarser than PolarMap makes, their length
+    /// along summed.
     /// </summary>
     private static readonly (Vector2 Start, Vector2 End, int Chords)[] CornerShapes =
     [
-        (new Vector2(0.7f, 8), new Vector2(0.7f, 44), 16),
+        (new Vector2(0.7f, 8), new Vector2(0.7f, 46.25f), 17),
         (new Vector2(1, 10), new Vector2(4, 40), 3),
     ];
 
