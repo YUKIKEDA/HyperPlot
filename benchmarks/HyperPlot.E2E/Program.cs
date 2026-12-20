@@ -46,6 +46,9 @@ using HyperPlot.Samples;
 //   <dir>/HyperPlot.E2E.exe estimate <folder for the data files> <count> <one|two> <frame file>: the zoom of row R3b4's
 //     "tick zoom" with one or two engines, then views held at low and risen clocks, one row a frame, of spike Issue #761
 //     instead, over the density scene's uniform files (EstimateScene).
+//   <dir>/HyperPlot.E2E.exe segment-colors <rule|errorbar|segment|polar-circle|polar-radial|polar-errorbar|polar-mixed|
+//     polar-segment> <number|one> [count] [frames]: the lines colored one by one of row R3e4 instead, with no data file
+//     (SegmentColorsScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
 {
@@ -143,6 +146,13 @@ if (args.Length > 0 && args[0] == "hittest-lines")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.HitTestScene.RunLines(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "segment-colors")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.SegmentColorsScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "selection")
