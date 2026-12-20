@@ -517,6 +517,12 @@ internal sealed partial class PlotPlan : IDisposable
             }
         }
 
+        // A y range past double keeps the previous y (design §6.2 "Y の自動範囲", §4.8 "範囲の幅").
+        if (!ScaleRange.IsFiniteWidth(min, max))
+        {
+            return false;
+        }
+
         y = ScaleRange.FromDouble(min, max);
         return true;
     }
@@ -1555,16 +1561,20 @@ internal sealed partial class PlotPlan : IDisposable
                 continue;
             }
 
+            var before = _sink.Save();
             try
             {
                 _sink.AddColumn(reference.Column, spec.Data.GetName(reference.Index));
+                CheckDomain(inner, _size.Transform);
             }
             catch (Exception exception) when (!Waits)
             {
+                _sink.Restore(before);
                 Fail(i, exception);
             }
         }
 
+        // The layers left in the sink each passed CheckDomain, so this throws only while the plan waits.
         _size.Domain = FromSink(inner, _size.Transform);
     }
 
@@ -1728,16 +1738,20 @@ internal sealed partial class PlotPlan : IDisposable
                 continue;
             }
 
+            var before = _sink.Save();
             try
             {
                 LearnColor(spec, i);
+                CheckDomain(inner, _color.Transform);
             }
             catch (Exception exception) when (!Waits)
             {
+                _sink.Restore(before);
                 Fail(i, exception);
             }
         }
 
+        // The layers left in the sink each passed CheckDomain, so this throws only while the plan waits.
         _color.Domain = FromSink(inner, _color.Transform);
     }
 
@@ -2176,17 +2190,47 @@ internal sealed partial class PlotPlan : IDisposable
                     continue;
                 }
 
+                var before = _sink.Save();
                 try
                 {
                     layer.AddRanges(_sink, ofX, panel.Table ?? spec.Data);
+                    CheckDomain(scale, transform);
                 }
                 catch (Exception exception) when (!Waits)
                 {
+                    _sink.Restore(before);
                     Fail(i, exception);
                 }
             }
         }
 
+        // The layers left in the sink each passed the check above, so this throws only while the plan waits.
+        return Domain(scale, transform);
+    }
+
+    /// <summary>
+    /// Throws unless the sink, with the layer just added, makes a domain: its baselines and its mapped ends included, so that a
+    /// width past double or an end the scale maps to no finite value fails the layer that brings it, not the frame (design
+    /// §4.2, §4.8 "範囲の幅"). The sink is left as it was. The layer that fails is the one whose addition, in the spec's order,
+    /// makes the width past double: which layer that is depends on the order, and reordering the layers changes the layer
+    /// <see cref="Interaction.PlotEngine.WorkFailed"/> names.
+    /// </summary>
+    private void CheckDomain(ContinuousScaleSpec scale, IScale? transform)
+    {
+        var ranges = _sink.Save();
+        try
+        {
+            _ = Domain(scale, transform);
+        }
+        finally
+        {
+            _sink.Restore(ranges);
+        }
+    }
+
+    /// <summary>Returns the domain of the sink with its baselines added (design §4.2); throws as <see cref="FromSink"/> does.</summary>
+    private ScaleRange Domain(ContinuousScaleSpec scale, IScale? transform)
+    {
         if (_sink.BaselineMin <= _sink.BaselineMax)
         {
             AddBaseline(transform, _sink.BaselineMin);
@@ -2256,6 +2300,14 @@ internal sealed partial class PlotPlan : IDisposable
         transform.Forward(ends, mapped);
         CheckMapped(min, mapped[0], minName);
         CheckMapped(max, mapped[1], maxName);
+        if (!ScaleRange.IsFiniteWidth(mapped[0], mapped[1]))
+        {
+            // A given domain cannot come here: WithDomain and the compile's check refuse it first (design §4.8 "範囲の幅").
+            throw new InvalidOperationException(
+                $"The columns \"{minName}\" and \"{maxName}\" hold {min} and {max}, which the scale maps to {mapped[0]} and {mapped[1]}, so a learned domain would have a width that is not a finite double; give the scale a domain with WithDomain."
+            );
+        }
+
         return ScaleRange.FromDouble(mapped[0], mapped[1]);
     }
 

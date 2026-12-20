@@ -788,7 +788,7 @@ internal ref struct HitScan
     {
         var t = (pixel - axis.Offset) / axis.Size;
         t = axis.Descending ? 1 - t : t;
-        var d = axis.Domain.Lower + (t * (axis.Domain.Upper - axis.Domain.Lower));
+        var d = axis.Domain.Moved(axis.Domain.Lower, t);
         if (axis.Transform is not { } transform)
         {
             return (axis.Domain.Origin, d);
@@ -810,7 +810,7 @@ internal ref struct HitScan
             d = one[0] - axis.Domain.Origin;
         }
 
-        var t = (d - axis.Domain.Lower) / (axis.Domain.Upper - axis.Domain.Lower);
+        var t = axis.Domain.Share(d);
         return axis.Offset + ((axis.Descending ? 1 - t : t) * axis.Size);
     }
 

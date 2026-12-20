@@ -185,8 +185,8 @@ internal static class SpatialSelection
         public Test(SpatialSnapshot snapshot, Selection2D selection)
         {
             // A point's difference from the selection's origins is its difference from the snapshot's plus the shifts.
-            var shiftX = (double)(snapshot.XRange.Origin - selection.X.Origin);
-            var shiftY = (double)(snapshot.YRange.Origin - selection.Y.Origin);
+            var shiftX = ScaleSpace.Difference(snapshot.XRange.Origin, selection.X.Origin);
+            var shiftY = ScaleSpace.Difference(snapshot.YRange.Origin, selection.Y.Origin);
             (_snapshot, _selection, _shiftX, _shiftY) = (snapshot, selection, shiftX, shiftY);
             var (x, y) = (snapshot.XRange, snapshot.YRange);
             var xRange = selection.Kind == SelectionKind.XRange;

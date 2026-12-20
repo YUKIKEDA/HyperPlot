@@ -25,7 +25,10 @@ public sealed record LinearScaleSpec : ContinuousScaleSpec
     /// <param name="min">The value at the start of the axis: finite.</param>
     /// <param name="max">The value at the end of the axis: finite and above <paramref name="min"/>.</param>
     /// <returns>The copy.</returns>
-    /// <exception cref="ArgumentException">A value is not finite, or <paramref name="min"/> is not below <paramref name="max"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// A value is not finite, <paramref name="min"/> is not below <paramref name="max"/>, or the width
+    /// <paramref name="max"/> − <paramref name="min"/> is not a finite double.
+    /// </exception>
     public LinearScaleSpec WithDomain(double min, double max)
     {
         CheckRange(min, max);
