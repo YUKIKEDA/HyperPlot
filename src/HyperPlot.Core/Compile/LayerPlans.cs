@@ -1534,7 +1534,7 @@ internal abstract class LayerPlan
         // The index is built over the stored values of both columns, or over the numbers of a categorical x (row R3e1).
         if (point.X.Column is CategoricalColumn categories)
         {
-            CheckIndexedCategories(categories.CategoryCount, index);
+            CheckIndexedCategories(categories.CategoryCount, rows, index);
         }
         else
         {
@@ -1546,11 +1546,19 @@ internal abstract class LayerPlan
 
     /// <summary>
     /// Checks the categories of a point layer's x on the index path (design §5.5.2 "番号の列", Issue #800 Decision 5): their
-    /// numbers go into the index as floats, which hold every number up to 2^24 exactly.
+    /// numbers go into the index as floats, which hold every number up to 2^24 exactly, in one array of a float a row, which
+    /// holds at most <see cref="Array.MaxLength"/> rows.
     /// </summary>
-    /// <exception cref="ArgumentException">More than 2^24 categories.</exception>
-    internal static void CheckIndexedCategories(int categories, int layer)
+    /// <exception cref="ArgumentException">More than 2^24 categories, or more rows than <see cref="Array.MaxLength"/>.</exception>
+    internal static void CheckIndexedCategories(int categories, long rows, int layer)
     {
+        if (rows > Array.MaxLength)
+        {
+            throw new ArgumentException(
+                $"The x of layer {layer} has {rows} rows over categories; a point layer of more than 131,072 rows over categories holds their numbers in one array of at most {Array.MaxLength} rows (design §5.5.2)."
+            );
+        }
+
         if (categories > MaxIndexedCategories)
         {
             throw new ArgumentException(

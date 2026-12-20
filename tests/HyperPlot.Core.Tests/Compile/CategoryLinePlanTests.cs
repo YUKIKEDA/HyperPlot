@@ -709,8 +709,8 @@ public sealed class CategoryLinePlanTests
     }
 
     /// <summary>
-    /// The index path keeps a categorical x to 2^24 categories, the numbers a float holds exactly (design §5.5.2 "番号の列",
-    /// §10 R3e1 row, Issue #800 Decision 5).
+    /// The index path keeps a categorical x to 2^24 categories, the numbers a float holds exactly, and to the rows one array
+    /// holds (design §5.5.2 "番号の列", §10 R3e1 row, Issue #800 Decision 5).
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -718,20 +718,26 @@ public sealed class CategoryLinePlanTests
     ///   a point layer of more than 131,072 rows over categories is called with the counts alone.
     ///
     /// Steps:
-    /// - Check 2^24 categories and 2^24 + 1.
+    /// - Check 2^24 categories and 2^24 + 1 over 1e9 rows.
+    /// - Check 2^24 categories over Array.MaxLength rows and Array.MaxLength + 1.
     ///
     /// Expected:
     /// - 2^24 passes; 2^24 + 1 throws ArgumentException naming the layer and the bound.
+    /// - Array.MaxLength rows pass; one more throws ArgumentException naming the layer and the bound.
     /// </remarks>
     [Fact]
     public void IndexPath_KeepsTheCategoriesToTwoToThe24()
     {
-        LayerPlan.CheckIndexedCategories(1 << 24, 3);
+        LayerPlan.CheckIndexedCategories(1 << 24, 1_000_000_000, 3);
+        LayerPlan.CheckIndexedCategories(1 << 24, Array.MaxLength, 3);
 
-        var error = Assert.Throws<ArgumentException>(() => LayerPlan.CheckIndexedCategories((1 << 24) + 1, 3));
+        var error = Assert.Throws<ArgumentException>(() => LayerPlan.CheckIndexedCategories((1 << 24) + 1, 1_000_000_000, 3));
+        var rows = Assert.Throws<ArgumentException>(() => LayerPlan.CheckIndexedCategories(1 << 24, Array.MaxLength + 1L, 3));
 
         Assert.Contains("layer 3", error.Message, StringComparison.Ordinal);
         Assert.Contains("16777216 (2^24)", error.Message, StringComparison.Ordinal);
+        Assert.Contains("layer 3", rows.Message, StringComparison.Ordinal);
+        Assert.Contains($"at most {Array.MaxLength} rows", rows.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
