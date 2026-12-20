@@ -9,6 +9,12 @@
 //   decision 2), and the coverage is the union of the parts' dashes.
 //   ElementMaskPS, ElementDashMaskPS: caps that are not round, or more than one dash and gap: R4's 32 samples, each held
 //   against every part of the element with its caps and its dashes.
+//   ElementPolar*: a polar panel's rules and error bars (Issue #810's decision 8). An element's ends are (θ, ρ) from the
+//   center; each part is a radial line or an arc, and the distance to an arc is found by formula. An arc is drawn in up to S
+//   sectors, a quad each, and only the owner's sector that holds the pixel's angle (the nearer end's beyond the arc) draws it.
+//   Piece*: a polar panel's segments, each the chord pieces of §4.4 (Issue #810's decisions 3, 10, and 11), a quad a piece;
+//   only the piece of its segment nearest the pixel center draws it, so the pieces join round and only the segment's ends
+//   take the layer's cap.
 // Positions are physical pixels of the target, origin at the top left; SV_Position.xy is the pixel center.
 
 cbuffer ElementLines : register(b0)
@@ -24,6 +30,12 @@ cbuffer ElementLines : register(b0)
     float Reach;          // how far a quad reaches past its part: r, or r √2 for square caps, and 1 pixel
     uint Unused;
     float4 Ends[2];       // the ends of the intervals 0 to 7, summed from the pattern's start; the last one used is the period
+    float2 Center;        // polar: the panel's center
+    float Inner;          // polar: the radii a part is drawn between, r0 and R + 0.25
+    float Outer;
+    uint Sectors;         // polar: S, the most sectors an arc of the call is drawn in
+    uint CapsArcs;        // polar: 1 when an error bar's caps are arcs (theta = x), 0 when radial lines
+    uint2 Unused2;
 };
 
 struct Element
@@ -295,4 +307,531 @@ float4 ElementDashMaskPS(PartVertex input) : SV_Target
     }
 
     return ColorOf(e) * (count / 32.0);
+}
+
+
+// ---- Polar panels (design §5.3 "polar", Issue #810's decisions 3 and 8 to 10) --------------------------------------------
+
+static const float Pi = 3.14159265;
+static const float TwoPi = 6.28318531;
+
+// One part of a polar element: a radial line from s to t on the target, cut to the radii [Inner, Outer], or the arc at rho
+// from the angle start through span radians in the direction dir. An arc whose radius lies outside the radii, or a radial
+// line wholly outside them, is not valid and draws nothing.
+struct PolarPart
+{
+    bool Valid;
+    bool Arc;
+    float2 S;
+    float2 T;
+    float Rho;
+    float Start;
+    float Dir;
+    float Span;
+};
+
+float2 PolarPoint(float theta, float rho)
+{
+    return Center + rho * float2(sin(theta), -cos(theta));
+}
+
+PolarPart Radial(float theta, float r0, float r1)
+{
+    PolarPart q = (PolarPart)0;
+    float low = max(min(r0, r1), Inner);
+    float high = min(max(r0, r1), Outer);
+    q.Valid = low <= high;
+    q.Arc = false;
+    q.S = PolarPoint(theta, r0 <= r1 ? low : high);
+    q.T = PolarPoint(theta, r0 <= r1 ? high : low);
+    return q;
+}
+
+PolarPart Arc(float rho, float t0, float t1)
+{
+    PolarPart q = (PolarPart)0;
+    q.Valid = rho >= Inner && rho <= Outer;
+    q.Arc = true;
+    q.Rho = rho;
+    q.Start = t0;
+    q.Dir = t1 < t0 ? -1 : 1;
+    q.Span = min(abs(t1 - t0), TwoPi);
+    return q;
+}
+
+// Part k of a polar element: the line from A to B, a radial line when their angles are equal and else the arc at A's
+// radius; then the caps at A and at B, arcs of the caps' half angle (theta = x) or radial lines of their half length.
+PolarPart PolarPartOf(Element e, uint k)
+{
+    float2 end = k == 2 ? e.B : e.A;
+    bool radial = k == 0 ? e.A.x == e.B.x : CapsArcs == 0;
+    float theta = k == 0 ? e.A.x : end.x;
+    float r0 = k == 0 ? e.A.y : end.y - e.Cap;
+    float r1 = k == 0 ? e.B.y : end.y + e.Cap;
+    float t0 = k == 0 ? e.A.x : end.x - e.Cap;
+    float t1 = k == 0 ? e.B.x : end.x + e.Cap;
+    PolarPart q = Arc(end.y, t0, t1);
+    if (radial)
+    {
+        q = Radial(theta, r0, r1);
+    }
+
+    return q;
+}
+
+// The sectors an arc is drawn in: §4.4's count with Δr = 0, ⌈√(ρ Δθ² / (8ε))⌉ with ε = 0.25, at most S.
+uint SectorsOf(PolarPart q)
+{
+    return clamp((uint)ceil(sqrt(abs(q.Rho) * q.Span * q.Span / 2)), 1, Sectors);
+}
+
+// The angle of p along an arc from its start, in its direction, in the turn centered on the arc's middle: below 0 before
+// the start, past the span after the end.
+float RelativeAngle(PolarPart q, float2 p)
+{
+    float2 v = p - Center;
+    float rel = q.Dir * (atan2(v.x, -v.y) - q.Start);
+    float low = q.Span * 0.5 - Pi;
+    return rel - TwoPi * floor((rel - low) / TwoPi);
+}
+
+float2 ArcPoint(PolarPart q, float rel)
+{
+    return PolarPoint(q.Start + q.Dir * rel, q.Rho);
+}
+
+// Distance from p, at the relative angle rel, to the piece of an arc between the relative angles from and to: to its
+// radius inside them, to the nearer end outside. to < from means no piece.
+float ArcPieceDistance(PolarPart q, float2 p, float rel, float from, float to)
+{
+    if (to < from)
+    {
+        return 1e9;
+    }
+
+    if (rel >= from && rel <= to)
+    {
+        return abs(distance(p, Center) - q.Rho);
+    }
+
+    return min(distance(p, ArcPoint(q, from)), distance(p, ArcPoint(q, to)));
+}
+
+// Distance from p to the nearest dash of one dash and gap laid along an arc from its start, measured in arc length.
+float ArcDashedDistance(PolarPart q, float2 p, float rel)
+{
+    float length = q.Rho * q.Span;
+    float scale = 1 / max(q.Rho, 1e-6);
+    float on = IntervalEnd(0);
+    float period = IntervalEnd(1);
+    float u = clamp(rel * q.Rho, 0, length) + DashOffset;
+    float first = floor(u / period) * period - DashOffset;
+    float second = first + period;
+    return min(
+        ArcPieceDistance(q, p, rel, max(first, 0) * scale, min(first + on, length) * scale),
+        ArcPieceDistance(q, p, rel, max(second, 0) * scale, min(second + on, length) * scale));
+}
+
+// The distance from p to a polar part, to its nearest dash with one dash and gap; 1e9 when it draws nothing.
+float PolarDistance(PolarPart q, float2 p)
+{
+    if (!q.Valid)
+    {
+        return 1e9;
+    }
+
+    if (q.Arc)
+    {
+        float rel = RelativeAngle(q, p);
+        if (IntervalCount != 2)
+        {
+            return ArcPieceDistance(q, p, rel, 0, q.Span);
+        }
+
+        // An arc of more than half a turn comes near its own start from past its end, and its end from before its start:
+        // the dashes there are measured from the angle a turn away too.
+        float d = ArcDashedDistance(q, p, rel);
+        if (q.Span > Pi)
+        {
+            d = min(d, min(ArcDashedDistance(q, p, rel - TwoPi), ArcDashedDistance(q, p, rel + TwoPi)));
+        }
+
+        return d;
+    }
+
+    return IntervalCount == 2 ? DashedDistance(p, q.S, q.T) : SegmentDistance(p, q.S, q.T);
+}
+
+struct PolarVertex
+{
+    float4 Position : SV_Position;
+    nointerpolation uint Element : ELEMENT;
+    nointerpolation uint Part : PART;
+    nointerpolation uint Sector : SECTOR;
+};
+
+// Instance i is element i / (Parts S), part (i / S) mod Parts, sector i mod S. A radial part draws its quad at sector 0;
+// an arc part one quad a sector, around the ring of its sector widened by the reach, and its end sectors around its ends'
+// disks too; a sector past the part's count, or a part that is not valid, is a quad of no area.
+PolarVertex ElementPolarVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    uint per = Parts * Sectors;
+    uint element = instance / per;
+    uint rest = instance - element * per;
+    uint part = rest / Sectors;
+    uint sector = rest - part * Sectors;
+    PolarPart q = PolarPartOf(Elements[First + element], part);
+    float side = (vertex & 1) != 0 ? 1 : -1;
+    bool far = (vertex & 2) != 0;
+    float2 corner = float2(-1e6, -1e6);
+    if (q.Valid && !q.Arc && sector == 0)
+    {
+        float length;
+        float2 tangent = TangentOf(q.S, q.T, length);
+        float2 normal = float2(-tangent.y, tangent.x);
+        corner = (far ? q.T + tangent * Reach : q.S - tangent * Reach) + normal * side * Reach;
+    }
+    else if (q.Valid && q.Arc && sector < SectorsOf(q))
+    {
+        float step = q.Span / SectorsOf(q);
+        float half = step * 0.5;
+        if (step >= Pi)
+        {
+            corner = Center + float2(side, far ? 1 : -1) * (q.Rho + Reach);
+        }
+        else
+        {
+            float middle = q.Start + q.Dir * (sector + 0.5) * step;
+            float2 out_ = float2(sin(middle), -cos(middle));
+            float2 along = float2(cos(middle), sin(middle));
+            float radial = far ? q.Rho + Reach : q.Rho * cos(half) - Reach;
+            corner = Center + out_ * radial + along * side * ((q.Rho + Reach) * sin(half) + Reach);
+        }
+    }
+
+    PolarVertex output;
+    output.Position = ToClip(corner);
+    output.Element = First + element;
+    output.Part = part;
+    output.Sector = sector;
+    return output;
+}
+
+// The element's part nearest p by the polar distances, the earlier of equal ones, its distance, and the sector of it that
+// holds p: the one of p's angle on an arc (the nearer end's beyond it), 0 on a radial line.
+uint PolarOwner(Element e, float2 p, out float nearest, out uint sector)
+{
+    nearest = 1e9;
+    uint owner = 0;
+    [unroll]
+    for (uint k = 0; k < 3; k++)
+    {
+        float d = k >= Parts ? 1e9 : PolarDistance(PolarPartOf(e, k), p);
+        owner = d < nearest ? k : owner;
+        nearest = min(d, nearest);
+    }
+
+    PolarPart q = PolarPartOf(e, owner);
+    sector = 0;
+    if (q.Arc)
+    {
+        uint n = SectorsOf(q);
+        float rel = clamp(RelativeAngle(q, p), 0, q.Span);
+        sector = min((uint)(rel / (q.Span / n)), n - 1);
+    }
+
+    return owner;
+}
+
+float4 ElementPolarPS(PolarVertex input) : SV_Target
+{
+    Element e = Elements[input.Element];
+    float nearest;
+    uint sector;
+    uint owner = PolarOwner(e, input.Position.xy, nearest, sector);
+    float coverage = saturate(0.5 + HalfWidth - nearest) - saturate(0.5 - HalfWidth - nearest);
+    if (owner != input.Part || sector != input.Sector || coverage <= 0)
+    {
+        discard;
+    }
+
+    return ColorOf(e) * coverage;
+}
+
+// A sample's place along a polar part and across it, and the part's length: on a radial line as on the target, on an arc
+// (ρ (θq − θ0), ρq − ρ) and ρ times the span (design §5.3 "丸でない端と 3 区間以上の破線").
+void PolarSampleOf(PolarPart q, float2 sample, out float a, out float c, out float length)
+{
+    if (q.Arc)
+    {
+        a = q.Rho * RelativeAngle(q, sample);
+        c = distance(sample, Center) - q.Rho;
+        length = q.Rho * q.Span;
+        return;
+    }
+
+    float2 tangent = TangentOf(q.S, q.T, length);
+    float2 v = sample - q.S;
+    a = dot(v, tangent);
+    c = dot(v, float2(-tangent.y, tangent.x));
+}
+
+void OwnedPolarSampled(PolarVertex input, Element e)
+{
+    float nearest;
+    uint sector;
+    uint owner = PolarOwner(e, input.Position.xy, nearest, sector);
+    float far = HalfWidth * (Cap == 2 ? 1.4143 : 1) + 0.7072;
+    if (owner != input.Part || sector != input.Sector || nearest > far)
+    {
+        discard;
+    }
+}
+
+float4 ElementPolarMaskPS(PolarVertex input) : SV_Target
+{
+    Element e = Elements[input.Element];
+    OwnedPolarSampled(input, e);
+    float2 corner = floor(input.Position.xy);
+    uint count = 0;
+    [loop]
+    for (uint i = 0; i < 32; i++)
+    {
+        float2 sample = corner + SampleAt(i);
+        bool inside = false;
+        [unroll]
+        for (uint k = 0; k < 3; k++)
+        {
+            PolarPart q = PolarPartOf(e, k);
+            float a, c, length;
+            PolarSampleOf(q, sample, a, c, length);
+            float turn = q.Arc && q.Span > Pi ? TwoPi * q.Rho : 0;
+            inside = inside || (k < Parts && q.Valid && (InDash(a, c, 0, length) || (turn > 0 && (InDash(a - turn, c, 0, length) || InDash(a + turn, c, 0, length)))));
+        }
+
+        count += inside ? 1 : 0;
+    }
+
+    if (count == 0)
+    {
+        discard;
+    }
+
+    return ColorOf(e) * (count / 32.0);
+}
+
+float4 ElementPolarDashMaskPS(PolarVertex input) : SV_Target
+{
+    Element e = Elements[input.Element];
+    OwnedPolarSampled(input, e);
+    float2 corner = floor(input.Position.xy);
+    uint count = 0;
+    [loop]
+    for (uint i = 0; i < 32; i++)
+    {
+        float2 sample = corner + SampleAt(i);
+        bool inside = false;
+        [loop]
+        for (uint k = 0; k < Parts; k++)
+        {
+            PolarPart q = PolarPartOf(e, k);
+            float a, c, length;
+            PolarSampleOf(q, sample, a, c, length);
+            float turn = q.Arc && q.Span > Pi ? TwoPi * q.Rho : 0;
+            inside = inside || (q.Valid && (InDashes(a, c, length) || (turn > 0 && (InDashes(a - turn, c, length) || InDashes(a + turn, c, length)))));
+        }
+
+        count += inside ? 1 : 0;
+    }
+
+    if (count == 0)
+    {
+        discard;
+    }
+
+    return ColorOf(e) * (count / 32.0);
+}
+
+
+// ---- A polar panel's segments as chord pieces (design §5.3 "らせんの segment", Issue #810's decisions 3, 10, and 11) -------
+
+struct Piece
+{
+    float2 S;             // the piece's start on the target
+    float2 T;             // its end
+    float Along;          // its start's length along the segment's pieces
+    uint Segment;         // its segment's number in Segments
+};
+
+struct PieceSegment
+{
+    uint First;           // the segment's first piece in Pieces
+    uint Count;           // its number of pieces
+    uint Color;           // premultiplied RGBA8, R in the low byte
+    uint Unused;
+};
+
+StructuredBuffer<Piece> Pieces : register(t1);
+StructuredBuffer<PieceSegment> Segments : register(t2);
+
+struct PieceVertex
+{
+    float4 Position : SV_Position;
+    nointerpolation uint Piece : PIECE;
+};
+
+// Instance i is piece First + i: a quad around it widened by the reach, as an element's part.
+PieceVertex PieceLineVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    Piece piece = Pieces[First + instance];
+    float length;
+    float2 tangent = TangentOf(piece.S, piece.T, length);
+    float2 normal = float2(-tangent.y, tangent.x);
+    float side = (vertex & 1) != 0 ? 1 : -1;
+    float2 corner = (vertex & 2) != 0 ? piece.T + tangent * Reach : piece.S - tangent * Reach;
+    PieceVertex output;
+    output.Position = ToClip(corner + normal * side * Reach);
+    output.Piece = First + instance;
+    return output;
+}
+
+// Distance from p to the nearest dash of one dash and gap laid along the segment's pieces from 0, on the piece that starts
+// at along: as DashedDistance, its pattern shifted by along.
+float PieceDashedDistance(float2 p, float2 s, float2 t, float along)
+{
+    float length;
+    float2 tangent = TangentOf(s, t, length);
+    float on = IntervalEnd(0);
+    float period = IntervalEnd(1);
+    float u = clamp(dot(p - s, tangent), 0, length) + along + DashOffset;
+    float first = floor(u / period) * period - DashOffset - along;
+    float second = first + period;
+    return min(
+        PieceDistance(p, s, tangent, max(first, 0), min(first + on, length)),
+        PieceDistance(p, s, tangent, max(second, 0), min(second + on, length)));
+}
+
+// The segment's piece nearest p (with one dash and gap, nearest by its dashes), the earlier of equal ones, and its distance.
+uint PieceOwner(PieceSegment segment, float2 p, out float nearest)
+{
+    nearest = 1e9;
+    uint owner = segment.First;
+    [loop]
+    for (uint j = segment.First; j < segment.First + segment.Count; j++)
+    {
+        Piece piece = Pieces[j];
+        float d = IntervalCount == 2 ? PieceDashedDistance(p, piece.S, piece.T, piece.Along) : SegmentDistance(p, piece.S, piece.T);
+        owner = d < nearest ? j : owner;
+        nearest = min(d, nearest);
+    }
+
+    return owner;
+}
+
+float4 SegmentColorOf(PieceSegment segment)
+{
+    uint c = segment.Color;
+    return float4(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF, c >> 24) / 255;
+}
+
+float4 PieceLinePS(PieceVertex input) : SV_Target
+{
+    PieceSegment segment = Segments[Pieces[input.Piece].Segment];
+    float nearest;
+    uint owner = PieceOwner(segment, input.Position.xy, nearest);
+    float coverage = saturate(0.5 + HalfWidth - nearest) - saturate(0.5 - HalfWidth - nearest);
+    if (owner != input.Piece || coverage <= 0)
+    {
+        discard;
+    }
+
+    return SegmentColorOf(segment) * coverage;
+}
+
+// Whether a point at a along a piece and c across it lies in [from, to] with the given ends: the layer's cap where an end
+// is the segment's end or a dash's own end, a round join where the piece meets the next (SVG 2 §13.5.7, as InDash).
+bool InPieceDash(float a, float c, float from, float to, bool capFrom, bool capTo)
+{
+    bool squareFrom = capFrom && Cap == 2;
+    bool squareTo = capTo && Cap == 2;
+    float low = from - (squareFrom ? HalfWidth : 0);
+    float high = to + (squareTo ? HalfWidth : 0);
+    bool box = abs(c) <= HalfWidth && a >= low && a <= high && (!(capFrom && capTo && Cap == 1) || to > from);
+    float r2 = HalfWidth * HalfWidth;
+    bool roundFrom = !capFrom || Cap == 0;
+    bool roundTo = !capTo || Cap == 0;
+    bool disks = (roundFrom && dot(float2(a - from, c), float2(a - from, c)) <= r2) || (roundTo && dot(float2(a - to, c), float2(a - to, c)) <= r2);
+    return box || disks;
+}
+
+// Whether a point at a along a piece of a length, starting at along on its segment, lies in the segment's ink: solid, or
+// the dashes of the point's period and of the two beside it, each cut to the piece.
+bool InPiece(float a, float c, float length, float along, bool first, bool last)
+{
+    if (IntervalCount == 0)
+    {
+        return InPieceDash(a, c, 0, length, first, last);
+    }
+
+    float period = IntervalEnd(IntervalCount - 1);
+    float k = floor((clamp(a, 0, length) + along + DashOffset) / period);
+    bool inside = false;
+    [loop]
+    for (int dk = -1; dk <= 1; dk++)
+    {
+        float base = (k + dk) * period - DashOffset - along;
+        float start = 0;
+        [loop]
+        for (uint j = 0; j < IntervalCount; j += 2)
+        {
+            float from = base + start;
+            float to = base + IntervalEnd(j);
+            start = IntervalEnd(j + 1);
+
+            // A dash that only touches the piece's start from before it, or its end from past it, is not the piece's.
+            bool off = to < 0 || from > length || (to == 0 && from < 0) || (from == length && to > length);
+            inside = inside || (!off && InPieceDash(a, c, max(from, 0), min(to, length), from >= 0 || first, to <= length || last));
+        }
+    }
+
+    return inside;
+}
+
+float4 PieceLineMaskPS(PieceVertex input) : SV_Target
+{
+    PieceSegment segment = Segments[Pieces[input.Piece].Segment];
+    float nearest;
+    uint owner = PieceOwner(segment, input.Position.xy, nearest);
+    float far = HalfWidth * (Cap == 2 ? 1.4143 : 1) + 0.7072;
+    if (owner != input.Piece || nearest > far)
+    {
+        discard;
+    }
+
+    float2 corner = floor(input.Position.xy);
+    uint count = 0;
+    [loop]
+    for (uint i = 0; i < 32; i++)
+    {
+        float2 sample = corner + SampleAt(i);
+        bool inside = false;
+        [loop]
+        for (uint j = segment.First; j < segment.First + segment.Count && !inside; j++)
+        {
+            Piece piece = Pieces[j];
+            float length;
+            float2 tangent = TangentOf(piece.S, piece.T, length);
+            float2 v = sample - piece.S;
+            inside = InPiece(dot(v, tangent), dot(v, float2(-tangent.y, tangent.x)), length, piece.Along, j == segment.First, j == segment.First + segment.Count - 1);
+        }
+
+        count += inside ? 1 : 0;
+    }
+
+    if (count == 0)
+    {
+        discard;
+    }
+
+    return SegmentColorOf(segment) * (count / 32.0);
 }
