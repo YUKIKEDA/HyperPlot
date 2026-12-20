@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SPIKE (row R3e3, Issue #515): the density of segments and rects, its color, its structure. Not product code. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>HyperPlot.ElementDensity</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ServerGarbageCollector>false</ServerGarbageCollector>
+    <!-- A spike: the analyzers of the product are not its gate. -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+    <AnalysisLevel>none</AnalysisLevel>
+    <NoWarn>$(NoWarn);SA0001;SA1101;SA1200;SA1309;SA1402;SA1403;SA1600;SA1601;SA1602;SA1633;SA1649;SA1503;SA1413;SA1512;SA1515;SA1516;SA1117;SA1116;SA1118;SA1008;SA1009;SA1000;SA1011;SA1025;SA1137;SA1501;SA1107;SA1513;SA1201;SA1202;SA1204;SA1124;SA1508;SA1005;SA1129;SA1131;SA1407;SA1408;SA1028;SA1106;SA1312;SA1306;SA1311;SA1303;SA1121;SA1003;SA1002;SA1012;SA1013;SA1024;SA1111;SA1001;SA1027;SA1500;SA1502;SA1505;SA1507;SA1514;SA1520;SA1119;SA1122;SA1128;SA1134;SA1203;SA1206;SA1208;SA1210;SA1300;SA1302;SA1313;SA1314;SA1400;SA1401;SA1404;SA1405;SA1406;SA1410;SA1411;SA1611;SA1615;SA1618;SA1623;SA1629;SA1642;SA1648;CS8618</NoWarn>
+  </PropertyGroup>
+</Project>
