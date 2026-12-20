@@ -134,6 +134,13 @@ internal sealed partial class TickAxis
                 break;
             default:
                 ExtendedTicks.Choose(this, nice);
+                if (nice && _count == 0)
+                {
+                    // No candidate widens the domain to ticks a finite double apart: the axis takes no nice (design §4.8 "範囲の幅").
+                    FinalDomain = Domain;
+                    ExtendedTicks.Choose(this, nice: false);
+                }
+
                 break;
         }
     }
@@ -168,7 +175,7 @@ internal sealed partial class TickAxis
     internal double Pixel(TickNumber tick, in ScaleRange domain)
     {
         var d = Transform is null ? tick.Difference(domain.Origin) : Forward(tick.Value) - domain.Origin;
-        return (d - domain.Lower) / (domain.Upper - domain.Lower) * Length;
+        return domain.Share(d) * Length;
     }
 
     /// <summary>
@@ -193,7 +200,7 @@ internal sealed partial class TickAxis
     internal double LabelCenter(int index) => Hold(_pixels[index], _extents[index]);
 
     /// <summary>Returns a difference from the domain's origin's pixel along the axis.</summary>
-    internal double PixelOfDifference(double d, in ScaleRange domain) => (d - domain.Lower) / (domain.Upper - domain.Lower) * Length;
+    internal double PixelOfDifference(double d, in ScaleRange domain) => domain.Share(d) * Length;
 
     /// <summary>Makes the axis a band one over a column's categories, or a continuous one when <paramref name="band"/> is null.</summary>
     internal void SetBand(BandScaleSpec? band, CategoricalColumn? categories) => (Band, Categories) = (band, band is null ? null : categories);

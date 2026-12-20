@@ -403,7 +403,7 @@ public sealed class SelectionTool : IPlotTool
     private static ViewRange Span(in ViewRange a, in ViewRange b) => new(a.Origin, Math.Min(a.Lower, b.Lower), Math.Max(a.Upper, b.Upper));
 
     private static double Share(double value, in ViewRange range) =>
-        range.Upper > range.Lower ? (value - range.Lower) / (range.Upper - range.Lower) : 0;
+        range.Upper > range.Lower ? ScaleRange.ShareOf(value, range.Lower, range.Upper - range.Lower) : 0;
 
     private static Vector2 Clamp(Vector2 point, int left, int top, int width, int height) =>
         new(Math.Clamp(point.X, left, left + width), Math.Clamp(point.Y, top, top + height));
