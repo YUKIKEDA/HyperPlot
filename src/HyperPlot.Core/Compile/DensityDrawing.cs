@@ -1107,12 +1107,6 @@ internal static class PredictedTime
         return (PerPoints * (points / PointsUnit)) + overlap + (Corner * (corner / PointsUnit)) + (Edge * (edge / PointsUnit) * area);
     }
 
-    /// <summary>Returns the terms past the fixed one of a layer that no axis clamps: every point it draws is in the view.</summary>
-    /// <param name="points">The upper count of the view, summed over the layer's parts.</param>
-    /// <param name="diameter">The markers' diameter in physical pixels, whatever their shape.</param>
-    /// <param name="largestBin">The largest bin, in points a physical pixel.</param>
-    public static double Terms(long points, double diameter, double largestBin) => Terms(points, points, 0, 0, diameter, largestBin);
-
     /// <summary>
     /// Returns whether a predicted time, a layer's or the tick's sum, draws raw points as a density (design §5.5.2 "境目"):
     /// it is <see cref="Threshold"/> or more. Every comparison of a time with the threshold that makes a density goes

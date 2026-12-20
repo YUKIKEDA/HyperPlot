@@ -474,7 +474,7 @@ public sealed class ClockRatioTests : IDisposable
         Assert.True(choice.LastCounts.Corner > 0 && choice.LastCounts.Edge > 0);
         Assert.Equal((false, 6), (Layer(engine).DrewDensity, Math.Round(choice.LastTime, 4)));
         Assert.Equal(9 / (PredictedTime.Fixed + choice.Terms), backend.Tick.LastFed);
-        Assert.True(PredictedTime.Terms(choice.LastCounts.InView, size, choice.LastLargestBin) < choice.Terms);
+        Assert.True(PredictedTime.Terms(choice.LastCounts.InView, choice.LastCounts.InView, 0, 0, size, choice.LastLargestBin) < choice.Terms);
     }
 
     /// <summary>

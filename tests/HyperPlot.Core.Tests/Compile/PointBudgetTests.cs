@@ -838,7 +838,7 @@ public sealed class PointBudgetTests : IDisposable
 
     /// <summary>Returns a layer's predicted time alone, as the switch reads it at the reference machine's speed: the fixed term and the others.</summary>
     private static double Of(long points, double diameter, double largestBin) =>
-        PredictedTime.Fixed + PredictedTime.Terms(points, diameter, largestBin);
+        PredictedTime.Fixed + PredictedTime.Terms(points, points, 0, 0, diameter, largestBin);
 
     /// <summary>
     /// A kept plot whose layer draws nothing yet (a density with no tile sent) still enters the frame's budget with its last

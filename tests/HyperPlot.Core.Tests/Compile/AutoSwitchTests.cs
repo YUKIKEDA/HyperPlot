@@ -2061,7 +2061,7 @@ public sealed class AutoSwitchTests
 
     /// <summary>Returns a layer's predicted time alone, as the switch reads it at the reference machine's speed: the fixed term and the others.</summary>
     private static double Of(long points, double diameter, double largestBin) =>
-        PredictedTime.Fixed + PredictedTime.Terms(points, diameter, largestBin);
+        PredictedTime.Fixed + PredictedTime.Terms(points, points, 0, 0, diameter, largestBin);
 
     /// <summary>The tuning that makes density tiles from 2,048 points, so that a few hundred thousand points have deep tiles.</summary>
     private static SpatialIndexTuning SmallTiles => SpatialIndexTuning.Default with { DensitySplit = 2_048, TotalShare = 10 };

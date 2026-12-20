@@ -166,8 +166,7 @@ public sealed class ClampPileTests
         Assert.Equal(expected, PredictedTime.Terms(4_000_000, 1_000_000, 2_000_000, 1_000_000, 6, 30), 1e-12);
         Assert.NotEqual(expected + (3 * overlap), PredictedTime.Terms(4_000_000, 1_000_000, 2_000_000, 1_000_000, 6, 30), 1e-6);
         Assert.Equal(expected + (overlap * (Math.Pow(4, 0.37) - 1)), PredictedTime.Terms(4_000_000, 1_000_000, 2_000_000, 1_000_000, 6, 120), 1e-12);
-        Assert.Equal((6.11 * 0.4) + (0.0690 * 0.4 * area * Math.Pow(30, 0.37)), PredictedTime.Terms(4_000_000, 6, 30), 1e-12);
-        Assert.Equal(PredictedTime.Terms(4_000_000, 6, 30), PredictedTime.Terms(4_000_000, 4_000_000, 0, 0, 6, 30));
+        Assert.Equal((6.11 * 0.4) + (0.0690 * 0.4 * area * Math.Pow(30, 0.37)), PredictedTime.Terms(4_000_000, 4_000_000, 0, 0, 6, 30), 1e-12);
     }
 
     /// <summary>
@@ -213,13 +212,13 @@ public sealed class ClampPileTests
         var terms = PredictedTime.Terms(count, inView, corner, edge, raw, bin);
         Assert.Equal(10, PredictedTime.Fixed + terms, 1e-5);
         Assert.Equal(PredictedTime.Fixed + terms, scene.Engine.Plan!.Budget.LastTickTime, 1e-9);
-        Assert.True(PredictedTime.Terms(inView, raw, bin) < terms);
+        Assert.True(PredictedTime.Terms(inView, inView, 0, 0, raw, bin) < terms);
 
         part = scene.Draw(dense, true, true);
         choice = part.Switch;
         Assert.Equal(15, choice.LastTime, 1e-4);
         Assert.Equal(PredictedTime.Fixed + PredictedTime.Terms(count, inView, corner, edge, dense, bin), choice.LastTime, 1e-9);
-        Assert.True(PredictedTime.Fixed + PredictedTime.Terms(inView, dense, bin) < PredictedTime.Threshold);
+        Assert.True(PredictedTime.Fixed + PredictedTime.Terms(inView, inView, 0, 0, dense, bin) < PredictedTime.Threshold);
         Assert.True(part.DrewDensity);
     }
 
