@@ -154,6 +154,51 @@ public sealed class CategoryPartsTests
     }
 
     /// <summary>
+    /// The vertical rule's count is in parts up to the categories whose parts of every worker fit in 32 MiB, and in the shared
+    /// counts from one more, and both equal the count of the names given (Issue #798 Decisions 15 and 16).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A pool of 15 workers, so that the parts of 279,620 categories take 15 × 279,620 × 8 = 33,554,400 B, under
+    ///   33,554,432 B, and those of 279,621 take 33,554,520 B, over.
+    /// - 3 × 2^20 + 5 seeded rows (4 chunks) over each number of named categories, a null name every 17th row.
+    ///
+    /// Steps:
+    /// - Count with the design's choice over the whole column, for 279,620 and 279,621 categories; count the names the
+    ///   column was made from, by name.
+    ///
+    /// Expected:
+    /// - 279,620 categories count in parts and 279,621 in the shared counts; each count equals the names' count.
+    /// </remarks>
+    [Fact]
+    public async Task Counts_SwitchToTheSharedCountsAboveTheirBytesAndEqualTheNames()
+    {
+        using var pool = new PlotWorkerPool(15);
+        foreach (var (categories, shared) in new[] { (279_620, false), (279_621, true) })
+        {
+            Assert.Equal(shared, CategoryCountsWork.SharesCounts(15, categories));
+            var random = new Random(categories);
+            string[] names = [.. Enumerable.Range(0, categories).Select(c => $"k{c:D7}")];
+            var given = Enumerable.Range(0, Rows).Select(i => i % 17 == 0 ? null : names[random.Next(categories)]).ToArray();
+            var x = Column.Categorical(given, names);
+            var expected = new long[categories];
+            var index = names.Select((name, c) => (name, c)).ToDictionary(p => p.name, p => p.c);
+            foreach (var name in given)
+            {
+                if (name is not null)
+                {
+                    expected[index[name]]++;
+                }
+            }
+
+            var counts = pool.StartCategoryCounts(x, new RowRange(0, Rows));
+            await counts.Completion;
+            Assert.Equal(shared, counts.Shared);
+            Assert.Equal(expected, counts.Counts);
+        }
+    }
+
+    /// <summary>
     /// Joining parts keeps the earlier row of equal extremes, the earliest first row and the latest last row, in either order
     /// of the parts: a pass's result does not depend on which part took which chunk.
     /// </summary>

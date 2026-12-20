@@ -282,8 +282,9 @@ public sealed class PlotWorkerPool : IDisposable
 
     /// <summary>
     /// Starts the pass that counts each category's rows in a layer's run (design §5.5.3, the vertical rule over categories,
-    /// Issue #798 Decision 12): the chunks of the column taken one at a time by a job a part, as row G7b's extremes. A column
-    /// of no chunk ends at once.
+    /// Issue #798 Decisions 12, 15 and 16): the chunks of the column taken one at a time by jobs that count into a part each, as
+    /// row G7b's extremes, when the parts of every worker fit in <see cref="CategoryCountsWork.PartsBytes"/>, and otherwise
+    /// add into the shared counts. A column of no chunk ends at once.
     /// </summary>
     /// <param name="x">The categories.</param>
     /// <param name="rows">The layer's run of rows.</param>
