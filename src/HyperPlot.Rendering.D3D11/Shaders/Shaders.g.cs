@@ -6,7 +6,7 @@ namespace HyperPlot.Rendering.D3D11;
 internal static class Shaders
 {
     /// <summary>The SHA-256 of the HLSL these were compiled from (see <c>HlslHash</c> in the Core tests).</summary>
-    internal const string HlslSha256 = "9F8B96B9484332D6DDBA85B418176ECE73B820DE0AC2035952A042AF0F5CAFCF";
+    internal const string HlslSha256 = "051E2874D78E3FE445B9C332CDD4AC7C3354A676B10C1364AA561FD8173640AF";
 
     /// <summary>ColumnsPS of Columns.hlsl (ps_5_0).</summary>
     internal static ReadOnlySpan<byte> ColumnsPS =>

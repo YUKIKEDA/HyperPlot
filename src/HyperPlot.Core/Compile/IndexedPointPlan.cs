@@ -1018,7 +1018,7 @@ internal sealed class IndexedPointPlan : LayerPlan
 
         if (_turns.Length < cells.Length)
         {
-            _turns = new ResidentCellTurn[_visible.Length];
+            _turns = new ResidentCellTurn[Math.Max(cells.Length, _turns.Length * 2)];
         }
 
         var reach = (diameter / 2) + 0.5;

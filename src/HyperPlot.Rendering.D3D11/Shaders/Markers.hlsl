@@ -284,8 +284,9 @@ float AngleUnitsFrom(uint position, uint base, uint2 turn)
 // ResidentMarkerVS places it, in the stretched space (along the data's x and y axes, held where an axis clamps), then mapped
 // as PolarTransform.Map maps it: a the angle pixel and c the radius pixel, r = r0 + c, the center + r · (sin θ, −cos θ). The
 // angle's units from the base lose their whole turns first (AngleUnitsFrom), which move no point. A point with c below 0
-// past the width of the inner edge, or past R − r0 + OuterTolerance, is not drawn: its four vertices lie outside the clip
-// space, and its center is NaN, which a test reads through a stream output. A polar panel takes no selection, so the share
+// past the width of the inner edge, or past R − r0 + OuterTolerance, is not drawn: its four vertices share one position
+// outside the clip space, so its triangles have no area and are culled, and its center is NaN, which only marks it for a
+// test that reads the centers through a stream output. A polar panel takes no selection, so the share
 // is 1.
 ResidentVertex PolarMarkerVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
 {
