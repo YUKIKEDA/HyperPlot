@@ -483,6 +483,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         // and the timer made again has no frame open (design §5.2).
         if (_depth == 0)
         {
+            // The estimate the frame's plans posted pairs with its number, for the ratio that follows the GPU's clock
+            // (design §5.5.2 "環", Issue #759 decision 12).
+            Tick.Pair(_frames - 1);
             _timer.End();
         }
     }
