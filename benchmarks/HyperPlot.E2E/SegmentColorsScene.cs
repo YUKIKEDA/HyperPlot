@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using HyperPlot.Benchmarks.Shared;
 using HyperPlot.Interaction;
+using HyperPlot.Rendering;
 using HyperPlot.Rendering.D3D11;
 
 namespace HyperPlot.E2E;
@@ -21,8 +22,9 @@ internal static class SegmentColorsScene
     /// <summary>Runs the scene and prints its figures; returns the exit code.</summary>
     /// <param name="args">
     /// The scene: rule, errorbar, segment, polar-circle (horizontal rules around the angle), polar-radial (vertical rules),
-    /// polar-errorbar, polar-mixed (one full circle and short arcs in one layer), or polar-segment; number or one; the
-    /// elements (131,072 by default); the frames measured (1,200 by default).
+    /// polar-errorbar, polar-mixed (one full circle and short arcs in one layer), polar-segment, or polar-spiral and
+    /// polar-spiral-dash (spirals of 150 turns, each at the 8,192 chords of PolarMap.MaxPieces, solid or dashed (4, 2)); number
+    /// or one; the elements (131,072 by default); the frames measured (1,200 by default).
     /// </param>
     public static int Run(ReadOnlySpan<string> args)
     {
@@ -39,7 +41,7 @@ internal static class SegmentColorsScene
         if (args.Length < 2 || args[1] is not ("number" or "one"))
         {
             Console.Error.WriteLine(
-                "segment-colors <rule|errorbar|segment|polar-circle|polar-radial|polar-errorbar|polar-mixed|polar-segment> <number|one> [count] [frames]"
+                "segment-colors <rule|errorbar|segment|polar-circle|polar-radial|polar-errorbar|polar-mixed|polar-segment|polar-spiral|polar-spiral-dash> <number|one> [count] [frames]"
             );
             return 2;
         }
@@ -345,6 +347,17 @@ internal static class SegmentColorsScene
             lows[i] = scene is "segment" or "polar-segment" ? ys[i] + (64 * Math.Sin(angle) * 100 / Height) : lows[i];
         }
 
+        if (scene is "polar-spiral" or "polar-spiral-dash")
+        {
+            // 150 turns from radius 50 to 100 or back: √(r Δθ² / (8ε)) passes 8,192 for r ≥ 270 pixels of 540, so that each
+            // segment is cut at PolarMap.MaxPieces chords, each about 0.15 radians.
+            for (var i = 0; i < count; i++)
+            {
+                ends[i] = xs[i] + 15_000;
+                (ys[i], lows[i]) = i % 2 == 0 ? (50, 100) : (100, 50);
+            }
+        }
+
         if (scene == "polar-mixed")
         {
             // Short arcs, an error bar around the angle (theta = y) a row, and last one full circle at the outer radius.
@@ -396,13 +409,14 @@ internal static class SegmentColorsScene
                 CapWidth = 0,
                 ColorBy = color,
             },
-            "segment" or "polar-segment" => new SegmentLayerSpec
+            "segment" or "polar-segment" or "polar-spiral" or "polar-spiral-dash" => new SegmentLayerSpec
             {
                 X = x,
                 Y = y,
                 XEnd = xe,
                 YEnd = lo,
                 ColorBy = color,
+                Style = new StrokeSpec(null, 1, scene == "polar-spiral-dash" ? new LineDash(4, 2) : null),
             },
             _ => null,
         };
