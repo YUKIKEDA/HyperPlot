@@ -14,6 +14,59 @@ internal readonly record struct ScaleRange(long Origin, double Lower, double Upp
     /// <summary>Gets the range that no domain equals: its ends are NaN.</summary>
     public static ScaleRange None => new(0, double.NaN, double.NaN);
 
+    /// <summary>
+    /// Gets a value indicating whether the width <see cref="Upper"/> − <see cref="Lower"/> is a finite double, as every domain
+    /// and view range keeps (design §4.8 "範囲の幅").
+    /// </summary>
+    public bool HasFiniteWidth => IsFiniteWidth(Lower, Upper);
+
+    /// <summary>
+    /// Returns a difference moved by a share of the width, <paramref name="end"/> + <paramref name="share"/> · (Upper −
+    /// Lower), finite whenever the value it stands for is (design §4.8 "範囲の幅"). A share past 1, as of a pixel outside the
+    /// panel or a pan of more than the view, can overflow the product of a width near <see cref="double.MaxValue"/> though
+    /// the sum fits; then the sum is taken in halves, which give the same double. Infinite only for a value past double.
+    /// </summary>
+    /// <param name="end">The difference moved: an end, or any difference from the origin.</param>
+    /// <param name="share">The share of the width it moves by.</param>
+    /// <returns>The difference moved.</returns>
+    public double Moved(double end, double share)
+    {
+        var moved = end + (share * (Upper - Lower));
+        return double.IsFinite(moved) ? moved : 2 * ((end / 2) + (share * ((Upper / 2) - (Lower / 2))));
+    }
+
+    /// <summary>
+    /// Returns a difference's share of the range, (d − Lower) / (Upper − Lower): 0 at the low end, 1 at the high end, finite
+    /// whenever it is a double (design §4.8 "範囲の幅"). A point outside the range by more than double.MaxValue overflows
+    /// d − Lower; then both are halved, the half difference divided by the width, and the share doubled. Doubling the half
+    /// difference before the division would overflow again. Without overflow the share is the same double as the plain form.
+    /// </summary>
+    /// <param name="difference">The difference from the origin.</param>
+    /// <returns>The share.</returns>
+    public double Share(double difference) => ShareOf(difference, Lower, Upper - Lower);
+
+    /// <summary>Returns (d − lower) / width, or with halves when d − lower overflows, as <see cref="Share"/> does.</summary>
+    /// <param name="difference">The difference from the origin.</param>
+    /// <param name="lower">The range's lower difference.</param>
+    /// <param name="width">The range's width, a finite double.</param>
+    /// <returns>The share.</returns>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static double ShareOf(double difference, double lower, double width)
+    {
+        var apart = difference - lower;
+        return double.IsFinite(apart) ? apart / width : ((difference / 2) - (lower / 2)) / width * 2;
+    }
+
+    /// <summary>
+    /// Returns whether the width from one end to another is a finite double (design §4.8 "範囲の幅"): the one check of a range's
+    /// width, which every entry of a domain or a view range calls. Ends that are finite can still be too far apart, as
+    /// <see cref="double.MinValue"/> and <see cref="double.MaxValue"/> are.
+    /// </summary>
+    /// <param name="lower">The lower end.</param>
+    /// <param name="upper">The upper end.</param>
+    /// <returns>Whether <paramref name="upper"/> − <paramref name="lower"/> is finite; false when an end is NaN or infinite.</returns>
+    public static bool IsFiniteWidth(double lower, double upper) => double.IsFinite(upper - lower);
+
     /// <summary>Returns the range of two values given as doubles, anchored (design §3.6).</summary>
     /// <param name="min">The lower end.</param>
     /// <param name="max">The upper end.</param>
@@ -33,7 +86,8 @@ internal readonly record struct ScaleRange(long Origin, double Lower, double Upp
     /// <returns>The range with its origin moved.</returns>
     public ScaleRange Anchor()
     {
-        // The ends are finite: a learned domain with an infinite end throws, and WithDomain checks its ends (design §4.2).
+        // The ends are finite: a learned domain with an infinite end throws, and WithDomain checks its ends (design §4.2). An
+        // origin clamped to long leaves the lower difference outside [0, 1), and a second anchoring keeps it (design §3.6).
         var shift = Math.Floor(Lower);
 
         // A shift of 2^64 or more moves any origin past the range of long; a smaller one is exact in Int128.

@@ -3,7 +3,10 @@ namespace HyperPlot.Interaction;
 /// <summary>
 /// A range of a scale's space (design §3.6, §6.2, row I1a): an integer origin and the differences of the low and the high
 /// end from it. The origin keeps values past 2^53 exact, as the nanoseconds of a time axis: read <see cref="Origin"/>,
-/// <see cref="Lower"/>, and <see cref="Upper"/> and pass them back to keep a view as it is.
+/// <see cref="Lower"/>, and <see cref="Upper"/> and pass them back to keep a view as it is. Making a range checks neither its
+/// ends nor its width: as a range with an end not finite, one whose width is not a finite double is refused where it is
+/// used, with <see cref="ArgumentException"/> from <see cref="ViewOperations.SetView"/>, <see cref="ViewProposal.Set2D"/>, and
+/// <see cref="PlotEngine.Select"/> (design §4.8 "範囲の幅", §6.2).
 /// </summary>
 /// <param name="Origin">The origin, an integer of the scale's space.</param>
 /// <param name="Lower">The low end, as a difference from <see cref="Origin"/>.</param>
@@ -176,7 +179,9 @@ public sealed class ViewProposal
     /// <summary>Changes the two ranges of a two-dimensional view.</summary>
     /// <param name="x">The x scale's range.</param>
     /// <param name="y">The y scale's range.</param>
-    /// <exception cref="ArgumentException">An end is not finite, or a range's low end is not below its high end.</exception>
+    /// <exception cref="ArgumentException">
+    /// An end is not finite, a range's low end is not below its high end, or its width is not a finite double.
+    /// </exception>
     public void Set2D(ViewRange x, ViewRange y)
     {
         ViewOperations.CheckRange(x, nameof(x));

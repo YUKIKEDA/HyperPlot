@@ -24,7 +24,8 @@ public sealed class PlotPlanScaleTests
     /// - Render, each against a plan of its own and its hand-built list: log y; symlog y over "cross"; sqrt y and pow 2 y
     ///   over "cross"; log2 x; log y over "mixed" with a domain given; reverse x and y; clamp x and y with domains narrower
     ///   than the data; log x of (100, 40,000), whose origin in the scale space is 2; clamped log y over "mixed", whose 0 maps
-    ///   to −∞ and is still dropped, not clamped.
+    ///   to −∞ and is still dropped, not clamped. The hand-built boundaries follow design §4.8 "描く", the lower difference
+    ///   plus (width / W) · k and the last the upper difference, not the plan's code.
     ///
     /// Expected:
     /// - Each recorded list equals the hand-built one, segment for segment; in the "mixed" one, -5 and 0 are dropped after M4
@@ -594,15 +595,14 @@ public sealed class PlotPlanScaleTests
     /// <summary>
     /// Puts M4 and the list together as design §4.2 says the plan does: the boundaries in the scale space mapped back with
     /// the inverse, the origin 0 for a transformed axis, and each point mapped, dropped when not finite, clamped, and
-    /// reversed.
+    /// reversed. The boundaries follow design §4.8 "描く": the lower difference plus (width / W) · k, the last the upper
+    /// difference itself.
     /// </summary>
     private static RenderList ByHand(PlotWorkerPool pool, UniformColumn x, Column<float> y, Axis xAxis, Axis yAxis)
     {
         using var pyramid = MinMaxPyramidTests.Build(pool, y);
-        var scaleBoundaries = Enumerable
-            .Range(0, Width + 1)
-            .Select(k => xAxis.Domain.Lower + ((xAxis.Domain.Upper - xAxis.Domain.Lower) * k / Width))
-            .ToArray();
+        var step = (xAxis.Domain.Upper - xAxis.Domain.Lower) / Width;
+        var scaleBoundaries = Enumerable.Range(0, Width + 1).Select(k => k == Width ? xAxis.Domain.Upper : xAxis.Domain.Lower + (step * k)).ToArray();
         var boundaries = new double[Width + 1];
         if (xAxis.Transform is null)
         {

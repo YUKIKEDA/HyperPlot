@@ -101,6 +101,12 @@ internal static class ExtendedTicks
                                 continue;
                             }
 
+                            // Nice widens the domain to these ticks: a width past double is not widened to (design §4.8 "範囲の幅").
+                            if (nice && !ScaleRange.IsFiniteWidth(lowTick, highTick))
+                            {
+                                continue;
+                            }
+
                             var zero = a <= 0 && (-a) % j == 0 && (-a) / j <= k - 1;
                             var simplicity = 1 - ((double)i / (Q10.Length - 1)) - j + (zero ? 1 : 0);
 
@@ -140,7 +146,15 @@ internal static class ExtendedTicks
         _ = Legibility(axis, best.A, bestUnit, best.Exponent, best.Skip, best.Count, origin, bestLow, bestHigh, nice);
         if (nice)
         {
-            axis.SetFinalDomain(Widened(axis, origin, best, bestUnit));
+            var widened = Widened(axis, origin, best, bestUnit);
+            if (!double.IsFinite(widened.Lower) || !double.IsFinite(widened.Upper) || !widened.HasFiniteWidth)
+            {
+                // A transform can map ticks a finite width apart past double: no candidate, so the axis takes no nice (design §4.8).
+                axis.ClearCandidate();
+                return;
+            }
+
+            axis.SetFinalDomain(widened);
         }
     }
 

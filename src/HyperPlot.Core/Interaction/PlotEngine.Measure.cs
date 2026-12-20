@@ -46,7 +46,10 @@ public sealed partial class PlotEngine
     /// <param name="measurement">A <see cref="Measurement2D"/> of a drawn panel that is not polar.</param>
     /// <exception cref="ArgumentNullException"><paramref name="measurement"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The measurement's panel is not drawn.</exception>
-    /// <exception cref="ArgumentException">The measurement is not a <see cref="Measurement2D"/>, its panel is polar, or its points or range are not finite or reversed.</exception>
+    /// <exception cref="ArgumentException">
+    /// The measurement is not a <see cref="Measurement2D"/>, its panel is polar, its points or range are not finite or
+    /// reversed, or its range, or the distance between its points along an axis, is not a finite double (design §4.8).
+    /// </exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame, or the call comes from another thread.</exception>
     public void Measure(Measurement measurement)
     {
@@ -65,19 +68,10 @@ public sealed partial class PlotEngine
             );
         }
 
-        var good = flat.Kind switch
-        {
-            MeasureKind.Points => Measurement2D.Finite(flat.From.X)
-                && Measurement2D.Finite(flat.From.Y)
-                && Measurement2D.Finite(flat.To.X)
-                && Measurement2D.Finite(flat.To.Y),
-            MeasureKind.Range => Measurement2D.Finite(flat.X),
-            _ => false,
-        };
-        if (!good)
+        if (!Measurement2D.Measurable(flat))
         {
             throw new ArgumentException(
-                $"The {flat.Kind} measurement's points or range are not finite, or the range is reversed (design §6.5).",
+                $"The {flat.Kind} measurement's points or range are not finite, the range is reversed, or a width is not a finite double (design §4.8, §6.5).",
                 nameof(measurement)
             );
         }
@@ -103,14 +97,14 @@ public sealed partial class PlotEngine
     /// <param name="results">Where the statistics go: as many as fit.</param>
     /// <returns>The number of series found: more than <paramref name="results"/> holds when it was too short.</returns>
     /// <exception cref="ArgumentOutOfRangeException">The panel is not drawn.</exception>
-    /// <exception cref="ArgumentException">The range is not finite, or reversed.</exception>
+    /// <exception cref="ArgumentException">The range is not finite, reversed, or not a finite double wide (design §4.8).</exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame, or the call comes from another thread.</exception>
     public int Statistics(PanelId panel, ViewRange x, Span<SeriesStatistics> results)
     {
         CheckPanel(panel);
         if (!Measurement2D.Finite(x))
         {
-            throw new ArgumentException("The x range is finite and not reversed.", nameof(x));
+            throw new ArgumentException("The x range is finite, not reversed, and a finite double wide.", nameof(x));
         }
 
         return PlanOf(panel.Plot).Statistics(panel.Plot, panel.Panel, x.ToScale(), results);
@@ -121,6 +115,14 @@ public sealed partial class PlotEngine
     {
         var (a, b) = (PixelToView(panel, from), PixelToView(panel, to));
         var measurement = tool.Kind == MeasureKind.Points ? Measurement2D.OfPoints(panel, a, b) : Measurement2D.OfRange(panel, Span(a.X, b.X));
+
+        // A pointer far outside a panel a width near double.MaxValue wide has a value past double: the measurement stays, as
+        // the zoom limits keep a view (design §4.8 "範囲の幅").
+        if (!Measurement2D.Measurable(measurement))
+        {
+            return;
+        }
+
         Take(Computed(measurement), tool);
 
         static ViewRange Span(in ViewRange one, in ViewRange other)
