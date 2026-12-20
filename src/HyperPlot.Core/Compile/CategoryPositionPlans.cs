@@ -769,9 +769,8 @@ internal sealed class CategoryRulePlan : LayerPlan
     private Column<double>? _countColumn;
     private MinMaxPyramid<double>? _pyramid;
 
-    // The workers' count of each category's rows, and its tallies, until it ends (row W1b1).
-    private Task? _pass;
-    private long[] _tallies = [];
+    // The workers' count of each category's rows, until it ends (row W1b1, Issue #798 Decision 12).
+    private CategoryCounts? _pass;
 
     public CategoryRulePlan(RuleLayerSpec spec, RowRange rows)
         : base(spec, rows) => SetColumns(spec.X.Column);
@@ -783,20 +782,17 @@ internal sealed class CategoryRulePlan : LayerPlan
         // A categorical column's codes do not change: its rows are counted once.
         if (_counts is null)
         {
-            if (_pass is null)
-            {
-                (_pass, _tallies) = Count(indexes.Pool);
-            }
-
-            if (!indexes.Done(_pass))
+            _pass ??= indexes.Pool.StartCategoryCounts(Categories, Rows);
+            if (!indexes.Done(_pass.Completion))
             {
                 return LayerReadiness.Pending;
             }
 
-            var held = new double[_tallies.Length];
-            for (var c = 0; c < _tallies.Length; c++)
+            var tallies = _pass.Counts;
+            var held = new double[tallies.Length];
+            for (var c = 0; c < tallies.Length; c++)
             {
-                held[c] = _tallies[c];
+                held[c] = tallies[c];
             }
 
             if (held.Length > 0)
@@ -809,28 +805,6 @@ internal sealed class CategoryRulePlan : LayerPlan
         }
 
         return _pyramid is null || indexes.Complete(_pyramid) ? LayerReadiness.Ready : LayerReadiness.Pending;
-    }
-
-    /// <summary>Starts the workers' count of each category's rows in the layer's run.</summary>
-    private (Task Pass, long[] Counts) Count(PlotWorkerPool pool)
-    {
-        var categories = Categories;
-        var counts = new long[categories.CategoryCount];
-        var (start, end) = (Rows.Start, Rows.EndIn(categories.Length));
-        var pass = pool.RunChunks(categories.ChunkCount, chunk =>
-        {
-            var codes = categories.GetCodes(chunk);
-            var first = (long)chunk << Column.ChunkShift;
-            var (from, to) = ((int)Math.Clamp(start - first, 0, codes.Length), (int)Math.Clamp(end - first, 0, codes.Length));
-            for (var i = from; i < to; i++)
-            {
-                if (codes[i] >= 0)
-                {
-                    _ = Interlocked.Increment(ref counts[codes[i]]);
-                }
-            }
-        });
-        return (pass, counts);
     }
 
     // x is the band's, and a vertical rule adds nothing to y.
@@ -891,6 +865,6 @@ internal sealed class CategoryRulePlan : LayerPlan
     {
         _pyramid?.Dispose();
         _countColumn?.Dispose();
-        (_pyramid, _countColumn, _counts, _pass, _tallies) = (null, null, null, null, []);
+        (_pyramid, _countColumn, _counts, _pass) = (null, null, null, null);
     }
 }

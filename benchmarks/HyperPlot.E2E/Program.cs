@@ -16,6 +16,8 @@ using HyperPlot.Samples;
 //   <dir>/HyperPlot.E2E.exe points <count> <diameter DIPs> <opacity> <uniform|cluster> [frames] [categories] [whole|zoom]
 //     [color|shape|both|size|shapesize] [shape] [blocks|pages] [draw|record] [csv] [none|rectangle|lasso]: the scene of the raw points of rows R3a, R3f,
 //     and R3b2 instead, with no data file (PointsScene).
+//   <dir>/HyperPlot.E2E.exe categorical <cells|numbers|index|frame|hit> <rows> ...: the scenes of row R3e1 (Issue #800)
+//     instead, with no data file (CategoricalScene).
 //   <dir>/HyperPlot.E2E.exe annotations <shapes> [frames]: the scene of 1,024 marker annotations of row R3f instead, with
 //     no data file (AnnotationsScene).
 //   <dir>/HyperPlot.E2E.exe density <folder for the data files> <count: 1e8 or 1e9> <uniform|cluster>
@@ -60,6 +62,13 @@ if (args.Length > 0 && args[0] == "points")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.PointsScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "categorical")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.CategoricalScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "annotations")

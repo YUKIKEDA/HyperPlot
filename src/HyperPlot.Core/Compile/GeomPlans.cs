@@ -1116,6 +1116,10 @@ internal sealed class PointPlan : LayerPlan
 
     internal override Color HitColor(int series) => (((PointLayerSpec)Spec).Color ?? SeriesColor) with { A = 255 };
 
+    /// <summary>Returns where a hover marks a hit: over categories, the middle of the hit's category's band (row R3e1).</summary>
+    internal override double HitAlong(in GeomFrame.Axis x, in Interaction.SeriesHit hit) =>
+        Columns[0] is CategoricalColumn ? BandAlong(x, (int)hit.X) : base.HitAlong(x, hit);
+
     /// <summary>Gets the points as a selection reads them (design §6.4 "散布の選択", row R3c): a bit a row the workers set.</summary>
     internal override SelectionShape? Shape => new(ShapeKind.Point, Columns[0], null, Columns[1], Rows, Sorted: false);
 
@@ -1129,7 +1133,12 @@ internal sealed class PointPlan : LayerPlan
     {
         var point = (PointLayerSpec)Spec;
         var channel = ofX ? point.X : point.Y;
-        AddColumn(sink, channel.Column, data.GetName(channel.Index));
+
+        // Categories of x are the band's: its domain comes from them (design §4.2, row R3e1).
+        if (channel.Column is not CategoricalColumn)
+        {
+            AddColumn(sink, channel.Column, data.GetName(channel.Index));
+        }
     }
 
     public override void Record(RecordContext context)
@@ -1140,7 +1149,11 @@ internal sealed class PointPlan : LayerPlan
         // buffers' index 0 is the run's first row.
         var start = (int)Rows.Start;
         var end = Math.Max(start, (int)Rows.EndIn(point.X.Column.Length));
-        var xs = context.ElementPixelsInto(point.X.Column, ofX: true, ref _x, start, end - start);
+
+        // Over categories, a point stands at the middle of its category's band (row R3e1, Issue #504 Decision 10).
+        var xs = point.X.Column is CategoricalColumn categories
+            ? context.BandMiddlesInto(categories, ref _x, start, end - start)
+            : context.ElementPixelsInto(point.X.Column, ofX: true, ref _x, start, end - start);
         var ys = context.ElementPixelsInto(point.Y.Column, ofX: false, ref _y, start, end - start);
         _mapped = end - start;
         _radius = point.Size * context.Scale / 2;

@@ -154,7 +154,7 @@ public sealed class CategoricalTests
 
     /// <summary>
     /// The compile refuses what row G7b does not draw: two layers of other categories, a band over numbers, categories on a
-    /// continuous x, on a line, or on y, a bar width over categories, and a band on y. A horizontal rule and a user's geom
+    /// continuous x, on an area (lines, steps, and points take them from row R3e1), or on y, a bar width over categories, and a band on y. A horizontal rule and a user's geom
     /// may be on a band's plot (design §4.2).
     /// </summary>
     /// <remarks>
@@ -187,7 +187,7 @@ public sealed class CategoricalTests
                 ScaleX = band,
             },
             Spec(t, new BarLayerSpec { X = cat, Y = y }),
-            Spec(t, new LineLayerSpec { X = cat, Y = y }) with
+            Spec(t, new AreaLayerSpec { X = cat, Y = y }) with
             {
                 ScaleX = band,
             },
