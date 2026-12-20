@@ -310,6 +310,46 @@ public static class BuildRun
         w[3] = -(b - fb);
     }
 
+    /// <summary>The corner deposits of a rect's area into a (w + 2) x (h + 2) grid (see <see cref="Weights"/>).</summary>
+    public static void CornersWH(double ax, double ay, double bx, double by, int w, int h, double[] dep, double[] depv, double v)
+    {
+        Span<int> xi = stackalloc int[4];
+        Span<double> xw = stackalloc double[4];
+        Span<int> yi = stackalloc int[4];
+        Span<double> yw = stackalloc double[4];
+        Weights(Math.Clamp(ax, 0, w), Math.Clamp(bx, 0, w), xi, xw);
+        Weights(Math.Clamp(ay, 0, h), Math.Clamp(by, 0, h), yi, yw);
+        for (var b = 0; b < 4; b++)
+        {
+            for (var a = 0; a < 4; a++)
+            {
+                var m = xw[a] * yw[b];
+                var k = ((long)yi[b] * (w + 2)) + xi[a];
+                AtomicAdd.Add(dep, k, m);
+                AtomicAdd.Add(depv, k, m * v);
+            }
+        }
+    }
+
+    public static void PrefixWH(double[] d, int sw, int sh)
+    {
+        Parallel.For(0, sh, Opt.Workers, j =>
+        {
+            var row = (long)j * sw;
+            for (var i = 1; i < sw; i++)
+            {
+                d[row + i] += d[row + i - 1];
+            }
+        });
+        Parallel.For(0, sw, Opt.Workers, i =>
+        {
+            for (var j = 1; j < sh; j++)
+            {
+                d[((long)j * sw) + i] += d[((long)(j - 1) * sw) + i];
+            }
+        });
+    }
+
     static void Prefix(double[] d, int s)
     {
         Parallel.For(0, s, Opt.Workers, j =>

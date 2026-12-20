@@ -94,8 +94,9 @@ public static class CountRun
                         var v = round % 2 == 0 ? t : variants.Length - 1 - t;
                         for (var mode = 0; mode < 2; mode++)
                         {
-                            var samples = new double[15];
-                            for (var rep = 0; rep < 15; rep++)
+                            var reps = mode == 1 && n >= 50_000_000 ? 3 : 15;
+                            var samples = new double[reps];
+                            for (var rep = 0; rep < reps; rep++)
                             {
                                 var t0 = Stopwatch.GetTimestamp();
                                 res[v, mode] = idx[v].Count(view.X0, view.Y0, view.X1, view.Y1, px, py, mode == 1);
@@ -103,11 +104,12 @@ public static class CountRun
                             }
 
                             Array.Sort(samples);
-                            times[v, mode].Add(samples[7]);
+                            times[v, mode].Add(samples[reps / 2]);
                         }
                     }
                 }
 
+                Console.WriteLine($"count {name} {view.Name} {DateTime.Now:HH:mm:ss}");
                 for (var v = 0; v < variants.Length; v++)
                 {
                     var u = res[v, 0];
@@ -144,6 +146,8 @@ public static class CountRun
         const int W = 1920, H = 1080;
         var w = new double[W * H];
         var wv = new double[W * H];
+        var dep = new double[(W + 2) * (H + 2)];
+        var depv = new double[(W + 2) * (H + 2)];
         for (var k = 0; k <= 8; k++)
         {
             var hw = Math.ScaleB(0.5, -k);
@@ -154,6 +158,8 @@ public static class CountRun
             {
                 Array.Clear(w);
                 Array.Clear(wv);
+                Array.Clear(dep);
+                Array.Clear(depv);
                 var t0 = Stopwatch.GetTimestamp();
                 var ranges = new List<(int From, int To)>();
                 upper = idx.Count(x0, y0, x1, y1, (x1 - x0) / W, (y1 - y0) / H, false, ranges).Upper;
@@ -174,7 +180,11 @@ public static class CountRun
                         var ay = (idx.SY0[kk] - y0) / (y1 - y0) * H;
                         var bx = (idx.SX1[kk] - x0) / (x1 - x0) * W;
                         var by = (idx.SY1[kk] - y0) / (y1 - y0) * H;
-                        if (e.Kind == Kind.Rect)
+                        if (e.Kind == Kind.Rect && (Math.Ceiling(bx) - Math.Floor(ax)) * (Math.Ceiling(by) - Math.Floor(ay)) > 16)
+                        {
+                            BuildRun.CornersWH(ax, ay, bx, by, W, H, dep, depv, idx.SV[kk]);
+                        }
+                        else if (e.Kind == Kind.Rect)
                         {
                             RectWH(ax, ay, bx, by, W, H, ref add);
                         }
@@ -184,11 +194,22 @@ public static class CountRun
                         }
                     }
                 });
+                BuildRun.PrefixWH(dep, W + 2, H + 2);
+                BuildRun.PrefixWH(depv, W + 2, H + 2);
+                Parallel.For(0, H, Opt.Workers, j =>
+                {
+                    for (var i = 0; i < W; i++)
+                    {
+                        w[(j * W) + i] += dep[(j * (W + 2)) + i];
+                        wv[(j * W) + i] += depv[(j * (W + 2)) + i];
+                    }
+                });
                 times[rep] = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
             }
 
             Array.Sort(times);
             o.AppendLine(string.Create(Inv, $"| 2^{k} | {upper:N0} | {times[1]:F1} |"));
+            Console.WriteLine($"viewdensity {e.Name} 2^{k} {times[1]:F1} ms {DateTime.Now:HH:mm:ss}");
             if (upper <= 131_072)
             {
                 break;
