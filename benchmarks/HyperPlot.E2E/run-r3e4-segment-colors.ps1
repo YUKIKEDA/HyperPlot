@@ -1,9 +1,9 @@
 # Row R3e4 (docs/benchmarks/r3e4-segment-colors.md): the scenes `segment-colors ...` (SegmentColorsScene) of the lines
 # colored one by one, for each side in turn: a side is "label=executable", a NativeAOT build of the row's branch (or of a
-# variant of it). Each scene is a semicolon-separated list of the scene's arguments, e.g. "rule number" or "record rule".
+# variant of it). Each scene is a space-separated list of the scene's arguments, e.g. "rule number" or "record rule".
 # Rounds alternate the order: odd rounds the sides and the scenes as given, even rounds both reversed.
-# Usage, from PowerShell 7, through tools/queue-run.ps1:
-#   pwsh -NoProfile -File benchmarks/HyperPlot.E2E/run-r3e4-segment-colors.ps1 -Out <file> -Sides <side>,<side>
+# Usage, from PowerShell 7, through tools/queue-run.ps1 (called with &: pwsh -File binds only the first item of a list):
+#   & benchmarks/HyperPlot.E2E/run-r3e4-segment-colors.ps1 -Out <file> -Sides <side>,<side>
 #     -Scenes "rule number","rule one" [-Rounds 3] [-TimeoutSeconds 600]
 # The machine log goes next to the output file (<output>.machine.log). A run whose sleeps woke too late
 # (benchmarks/Shared/TickTimer.cs, Issue #702) does not count: it is counted and run again, two times at most. Every
