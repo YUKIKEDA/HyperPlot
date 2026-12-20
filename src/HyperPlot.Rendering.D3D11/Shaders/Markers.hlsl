@@ -127,6 +127,17 @@ cbuffer ResidentMarkers : register(b1)
     float4 ResidentColor;         // premultiplied, 0..1
     float2 ResidentClampLow;      // the least and the greatest pixel of a center on each of the data's axes
     float2 ResidentClampHigh;
+
+    // A polar run's circle (design §5.5.2 "索引の道の polar", row R3e2): PolarMarkerVS reads these, ResidentMarkerVS does not.
+    float2 PolarCenter;           // the circle's center, physical pixels of the target
+    float PolarInner;             // r0, physical pixels
+    float PolarOuter;             // R − r0 + OuterTolerance: the greatest radius pixel drawn
+    float PolarSigma;             // 1 clockwise, −1 otherwise
+    float PolarTurn;              // 2π / L: the radians of an angle pixel
+    float PolarInverseLength;     // 1 / L
+    uint PolarLength;             // L
+    uint PolarThetaIsY;           // not 0 when y is the angle
+    uint PolarTurns;              // where the part's cells' turns begin in Turns
 };
 
 struct ResidentPoint
@@ -220,6 +231,118 @@ ResidentVertex ResidentMarkerVS(uint vertex : SV_VertexID, uint instance : SV_In
     float share = Holds(ResidentHighlight, center) ? 1 : Faded;
     ResidentVertex output;
     output.Position = float4(corner.x * ResidentInverseSize.x * 2 - 1, 1 - corner.y * ResidentInverseSize.y * 2, share, 1);
+    output.Center = center;
+    return output;
+}
+
+// (sin θ_k, cos θ_k) of θ_k = σ · (Start + 2πk / L), k = 0 .. L − 1, computed by the CPU in double and rounded to float
+// (design §5.5.2 "角度の写し方" "表", Issue #806 Decision 1).
+StructuredBuffer<float2> PolarTable : register(t5);
+
+// The direction (sin θ, cos θ) of an angle pixel a, given as its whole pixels ⌊a⌋ and its fraction a − ⌊a⌋: the table's
+// entry at ⌊a⌋ wrapped into [0, L), turned by the fraction's angle δ = σ · (a − ⌊a⌋) · 2π / L with sin δ ≈ δ − δ³/6 and cos δ ≈ 1 − δ²/2 (design §5.5.2 "引き方"). |δ| is under 2π / L,
+// so the error of the series is far under the float's. The shader's sincos is not used: WARP's was 2.4 to 7 times as far
+// off as the hardware's (spike #514).
+float2 PolarDirection(float whole, float fraction)
+{
+    int length = (int)PolarLength;
+
+    // The turns by a float division (an integer modulus is slow), then the one step its rounding can miss.
+    int k = (int)whole - (int)floor(whole * PolarInverseLength) * length;
+    k = k < 0 ? k + length : k >= length ? k - length : k;
+    float2 entry = PolarTable[k];
+    float delta = PolarSigma * fraction * PolarTurn;
+    float square = delta * delta;
+    float sine = delta - delta * square * (1.0 / 6.0);
+    float cosine = 1 - square * 0.5;
+    return float2(entry.x * cosine + entry.y * sine, entry.y * cosine - entry.x * sine);
+}
+
+// Each cell's units of a turn on a polar panel's angle axis, U = L ÷ |scale|, as its whole part and its fraction (asuint);
+// a whole part of 0 for a cell no point of which lies a turn from its base, or an axis that clamps (design §5.5.2 "基準の
+// 画素", Issue #806 Decision 9).
+StructuredBuffer<uint2> Turns : register(t6);
+
+// The units from a cell's base to a point on a polar panel's angle axis, less the whole turns among them: d − m U with
+// m = ⌊d ÷ U_whole⌋, taken in integers and the fraction before the float conversion, so that the float holds less than
+// a turn of units and a point many turns from its base keeps the precision of one inside a turn. Signed as UnitsFrom.
+float AngleUnitsFrom(uint position, uint base, uint2 turn)
+{
+    bool up = position >= base;
+    uint units = up ? position - base : base - position;
+    float rest = (float)units;
+    if (turn.x != 0 && units >= turn.x)
+    {
+        uint whole = units / turn.x;
+        rest = (float)(units - whole * turn.x) - (float)whole * asfloat(turn.y);
+    }
+
+    return up ? rest : -rest;
+}
+
+// A resident marker of a polar panel (design §5.5.2 "索引の道の polar" "写し方", row R3e2): placed in its cell as
+// ResidentMarkerVS places it, in the stretched space (along the data's x and y axes, held where an axis clamps), then mapped
+// as PolarTransform.Map maps it: a the angle pixel and c the radius pixel, r = r0 + c, the center + r · (sin θ, −cos θ). The
+// angle's units from the base lose their whole turns first (AngleUnitsFrom), which move no point. A point with c below 0
+// past the width of the inner edge, or past R − r0 + OuterTolerance, is not drawn: its four vertices share one position
+// outside the clip space, so its triangles have no area and are culled, and its center is NaN, which only marks it for a
+// test that reads the centers through a stream output. A polar panel takes no selection, so the share
+// is 1.
+ResidentVertex PolarMarkerVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    ResidentPoint p = Points[ResidentFirst + instance];
+    ResidentCell cell = Cells[ResidentCells + p.Cell];
+    uint2 turn = Turns[PolarTurns + p.Cell];
+    float2 units = PolarThetaIsY != 0
+        ? float2(UnitsFrom(p.X, cell.Base.x), AngleUnitsFrom(p.Y, cell.Base.y, turn))
+        : float2(AngleUnitsFrom(p.X, cell.Base.x, turn), UnitsFrom(p.Y, cell.Base.y));
+    float2 along = cell.Pixel + units * cell.Scale;
+    along = clamp(along, ResidentClampLow, ResidentClampHigh);
+    float2 ac = PolarThetaIsY != 0 ? along.yx : along;
+    ResidentVertex output;
+    // The inner edge c = 0 with the width the GPU cannot tell from it: a point's units are floored, so a value at the edge
+    // comes up to a unit under it, and the float sum of c rounds by up to 2^-23 of its two parts. A point that far under 0
+    // is drawn, as the CPU path draws a point at 0 (design §5.5.2 "範囲の端").
+    float radiusBase = PolarThetaIsY != 0 ? cell.Pixel.x : cell.Pixel.y;
+    float radiusScale = PolarThetaIsY != 0 ? cell.Scale.x : cell.Scale.y;
+    float radiusStep = (PolarThetaIsY != 0 ? units.x : units.y) * radiusScale;
+    float under = abs(radiusScale) + (abs(radiusBase) + abs(radiusStep)) * (1.0 / 8388608.0);
+    if (!(ac.y >= -under && ac.y <= PolarOuter))
+    {
+        output.Position = float4(-2, -2, 1, 1);
+        output.Center = asfloat(0x7FC00000).xx;
+        return output;
+    }
+
+    // The angle pixel as its whole pixels and its fraction, each of the base and of the step summed apart: their float sum
+    // reaches 2L, where a float keeps half the bits it keeps under L. A clamped angle, inside [0, L], is split as it is.
+    float base = PolarThetaIsY != 0 ? cell.Pixel.y : cell.Pixel.x;
+    float step = PolarThetaIsY != 0 ? units.y * cell.Scale.y : units.x * cell.Scale.x;
+    float baseWhole = floor(base);
+    float stepWhole = floor(step);
+    float whole = baseWhole + stepWhole;
+    float fraction = (base - baseWhole) + (step - stepWhole);
+    if (fraction >= 1)
+    {
+        whole += 1;
+        fraction -= 1;
+    }
+
+    float least = PolarThetaIsY != 0 ? ResidentClampLow.y : ResidentClampLow.x;
+    float most = PolarThetaIsY != 0 ? ResidentClampHigh.y : ResidentClampHigh.x;
+    if (!(base + step >= least && base + step <= most))
+    {
+        whole = floor(ac.x);
+        fraction = ac.x - whole;
+    }
+
+    float2 direction = PolarDirection(whole, fraction);
+    float2 center = PolarCenter + (PolarInner + ac.y) * float2(direction.x, -direction.y);
+    float reach = ResidentSize * 0.5 + 0.5;
+    float2 low = floor(center - reach);
+    float2 high = ceil(center + reach);
+    float2 corner = float2((vertex & 2) != 0 ? high.x : low.x, (vertex & 1) != 0 ? high.y : low.y);
+    output.Position = float4(corner.x * ResidentInverseSize.x * 2 - 1, 1 - corner.y * ResidentInverseSize.y * 2, 1, 1);
     output.Center = center;
     return output;
 }
