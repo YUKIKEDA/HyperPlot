@@ -340,11 +340,12 @@ public sealed class ElementLineTests
     /// A pixel of a polar segment of its own color looks only at the chords near it, and draws what all of its chords would
     /// (design §5.3 "らせんの segment", Issue #810 Decision 20): the chords' ranges in angle and radius hold every chord within
     /// the reach, for a radial segment (one angle), turns closer than the line's reach, an angle step past a turn (wrapped),
-    /// angles that fall, and chords of nearly half a turn that pass near the center.
+    /// angles that fall, chords of nearly half a turn that pass near the center, and a step of nearly a turn whose chords
+    /// fall; a segment of a few chords, looked at whole.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - One segment of its own color, half-transparent, on a center at (48, 48), of one of those five shapes; round dashes
+    /// - One segment of its own color, half-transparent, on a center at (48, 48), of one of those seven shapes; round dashes
     ///   (4, 2) (R2's distance), square caps (R4's samples), and dashes (3, 2, 1, 2) with butt caps.
     ///
     /// Steps:
@@ -381,18 +382,20 @@ public sealed class ElementLineTests
     }
 
     /// <summary>
-    /// A radial segment of 8 chords; 6 turns from ρ 20 to 26 (a pixel apart, inside a width of 2); a step of a turn and 0.05
+    /// A radial segment of 10 chords; 6 turns from ρ 20 to 26 (a pixel apart, inside a width of 2); a step of a turn and 0.05
     /// radians (the chords of a 2-radian arc); falling angles; chords of π − 0.2 radians, near the center; a step of a turn
-    /// less 0.3 radians (chords that fall 0.3 radians each, though the step rises).
+    /// less 0.3 radians (chords that fall 0.3 radians each, though the step rises); 6 chords, looked at whole. All but the
+    /// last pass the 8 chords that the shader looks at whole.
     /// </summary>
     private static readonly (Vector2 Start, Vector2 End, int Chords)[] NearbyShapes =
     [
-        (new Vector2(0.7f, 8), new Vector2(0.7f, 44), 8),
+        (new Vector2(0.7f, 8), new Vector2(0.7f, 44), 10),
         (new Vector2(0, 20), new Vector2(12 * MathF.PI, 26), 600),
         (new Vector2(0.3f, 30), new Vector2(0.3f + (40 * 2 * MathF.PI) + 2, 30), 40),
         (new Vector2(4, 40), new Vector2(0.5f, 15), 40),
-        (new Vector2(0.4f, 30), new Vector2(0.4f + (4 * (MathF.PI - 0.2f)), 36), 4),
+        (new Vector2(0.4f, 30), new Vector2(0.4f + (12 * (MathF.PI - 0.2f)), 36), 12),
         (new Vector2(0.3f, 30), new Vector2(0.3f + (40 * ((2 * MathF.PI) - 0.3f)), 36), 40),
+        (new Vector2(1, 10), new Vector2(4, 40), 6),
     ];
 
     /// <summary>Three spirals that cross: the (θ, ρ) of their ends from a center at (48, 48), and their chords.</summary>

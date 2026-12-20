@@ -820,9 +820,26 @@ struct ChordRanges
     int LastTurn;
 };
 
+// A segment of at most this many chords is looked at whole: its loop costs less than the ranges (Issue #810 Decision 20).
+static const uint FewChords = 8;
+
 ChordRanges RangesOf(Element e, uint n, float2 p, float reach)
 {
     ChordRanges r;
+    if (n <= FewChords)
+    {
+        // Step 0 makes TurnRange keep Low to High: every chord, once.
+        r.Low = 0;
+        r.High = (int)n - 1;
+        r.Start = 0;
+        r.Step = 0;
+        r.Angle = 0;
+        r.Spread = Pi;
+        r.FirstTurn = 0;
+        r.LastTurn = 0;
+        return r;
+    }
+
     float2 v = p - Center;
     float rp = length(v);
     float delta = (e.B.x - e.A.x) / n;
