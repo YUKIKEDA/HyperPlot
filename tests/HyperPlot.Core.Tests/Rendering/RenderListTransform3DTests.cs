@@ -22,14 +22,17 @@ public sealed class RenderListTransform3DTests
     /// - Points (0, 0, 0), (1, 1, 0), (1, 1, 1), then one with a NaN z, then (−1, 0, 0) and (−1, 0, 0.6).
     ///
     /// Steps:
-    /// - Record the polyline with TestWrite under a clip.
+    /// - Record the polyline with TestWrite under a clip, dashed and solid.
     ///
     /// Expected:
-    /// - Pixels: the center (200, 90) at depth 0; (300, 50) at 0; (250, 70) at 1/2; then (100, 90) at 0 and (137.5, 90) at 0.375. The lengths are 0,
-    ///   √(100² + 40²), and 0 again after the break. One command, with the box of the pixels, the clip, and the mode.
+    /// - Pixels: the center (200, 90) at depth 0; (300, 50) at 0; (250, 70) at 1/2; then (100, 90) at 0 and (137.5, 90) at 0.375. The lengths of
+    ///   the dashed line are 0, √(100² + 40²), and 0 again after the break; a solid line's are 0, since no shader reads them. One command, with the box of the pixels, the clip, and the mode.
     /// </remarks>
-    [Fact]
-    public void DrawPolyline3D_ProjectsToPixelsAndDepth()
+    /// <param name="dashed">Whether the line has a dash.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DrawPolyline3D_ProjectsToPixelsAndDepth(bool dashed)
     {
         var list = new RenderList();
         list.SetClip(1, 2, 3, 4);
@@ -37,14 +40,14 @@ public sealed class RenderListTransform3DTests
 
         list.DrawPolyline3D(
             [new(0, 0, 0), new(1, 1, 0), new(1, 1, 1), new(0, 0, float.NaN), new(-1, 0, 0), new(-1, 0, 0.6f)],
-            Solid,
+            dashed ? new LineStyle(Black, 1, new LineDash(5, 3)) : Solid,
             DepthMode.TestWrite
         );
 
         Assert.Equal(
             [
                 new Segment3DRecord(new(200, 90, 0), 0, new(300, 50, 0)),
-                new Segment3DRecord(new(300, 50, 0), Vector2.Distance(new(200, 90), new(300, 50)), new(250, 70, 0.5f)),
+                new Segment3DRecord(new(300, 50, 0), dashed ? Vector2.Distance(new(200, 90), new(300, 50)) : 0, new(250, 70, 0.5f)),
                 new Segment3DRecord(new(100, 90, 0), 0, new(137.5f, 90, 0.375f)),
             ],
             list.Segments3D.ToArray()

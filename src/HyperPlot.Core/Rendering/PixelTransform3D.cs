@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace HyperPlot.Rendering;
 
@@ -121,6 +122,7 @@ internal readonly struct PixelTransform3D
                 (a.One * scaleA) + (b.One * scaleB)
             );
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public double At(Vector3 p) => (X * p.X) + (Y * p.Y) + (Z * p.Z) + One;
 
         /// <summary>The sum of the sizes of the terms of <see cref="At"/>.</summary>
@@ -158,6 +160,7 @@ internal readonly record struct ClipPoint3D(double X, double Y, double Z, double
     public static bool IsDrawable(Vector3 pixel) => float.IsFinite(pixel.X + pixel.Y);
 
     /// <summary>The pixel and the depth of a projected position; NaN for one at or behind the camera.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector3 Divide(double x, double y, double z, double w) =>
         w > 0 ? new Vector3((float)(x / w), (float)(y / w), Math.Clamp((float)(z / w), 0, PixelTransform3D.MaxDepth)) : new Vector3(float.NaN);
 

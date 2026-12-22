@@ -209,6 +209,7 @@ public sealed partial class RenderList
     {
         var transform = _transform;
         var pieces = UsesPieces(style);
+        var dashed = style.Dash is not null;
         var stroke = pieces ? new Stroke(style) : default;
         var min = new Vector2(float.PositiveInfinity);
         var max = new Vector2(float.NegativeInfinity);
@@ -231,9 +232,20 @@ public sealed partial class RenderList
             {
                 var (from, to) = (new Vector2(start.X, start.Y), new Vector2(end.X, end.Y));
                 _segments3D[_segment3DCount++] = new Segment3DRecord(start, along, end);
-                along += pieces ? AddPieces3D(ref run, start, end, along, stroke) : Vector2.Distance(from, to);
-                min = Vector2.Min(min, Vector2.Min(from, to));
-                max = Vector2.Max(max, Vector2.Max(from, to));
+
+                // Only a dash reads the length along the line.
+                if (pieces)
+                {
+                    along += AddPieces3D(ref run, start, end, along, stroke);
+                }
+                else if (dashed)
+                {
+                    along += Vector2.Distance(from, to);
+                }
+
+                // The ends are finite, so the forms that do not look for a NaN do.
+                min = Vector2.MinNative(min, Vector2.MinNative(from, to));
+                max = Vector2.MaxNative(max, Vector2.MaxNative(from, to));
                 last = end;
                 open = true;
             }
@@ -306,7 +318,8 @@ internal readonly record struct Polyline3DRecord(PolylineRecord Line, DepthMode 
 
 /// <summary>
 /// One projected segment as the GPU reads it: its ends, pixels in x and y and the depth in z, and the length along the drawn
-/// line from the start of its dash pattern to its first end. 32 bytes with 4 unused, laid out as the HLSL structure of Lines3D.hlsl.
+/// line from the start of its dash pattern to its first end, 0 for a solid line without
+/// pieces. 32 bytes with 4 unused, laid out as the HLSL structure of Lines3D.hlsl.
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Size = 32)]
 internal readonly record struct Segment3DRecord(Vector3 Start, float Along, Vector3 End);
