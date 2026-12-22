@@ -902,7 +902,7 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
 
             if (part.Plan is IndexedPointPlan indexed)
             {
-                indexed.Composited = DensityPanel.TopWay != 3;
+                indexed.Composited = true;
             }
 
             part.Plan.Record(context);

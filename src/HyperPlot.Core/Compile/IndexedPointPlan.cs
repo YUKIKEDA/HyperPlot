@@ -1462,14 +1462,8 @@ internal sealed class IndexedPointPlan : LayerPlan
 
         var point = (PointLayerSpec)Spec;
         var table = point.DensityMap is { } map ? TableOf(context, map) : -1;
-        var top = DensityPanel.TopWay switch
-        {
-            1 => _panel.Sum,
-            2 => _panel.Top,
-            _ => 0,
-        };
         var opacity = table < 0 ? point.Opacity * _panel.Alpha / 255 : point.Opacity;
-        context.List.ResolveDensity(new DensityResolve(point.DensityNorm, (float)top, (float)opacity, table, context.Highlight));
+        context.List.ResolveDensity(new DensityResolve(point.DensityNorm, (float)opacity, table, context.Highlight));
         _panel.Resolved();
     }
 

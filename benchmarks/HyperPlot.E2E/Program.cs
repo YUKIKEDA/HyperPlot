@@ -23,7 +23,7 @@ using HyperPlot.Samples;
 //   <dir>/HyperPlot.E2E.exe density <folder for the data files> <count: 1e8 or 1e9> <uniform|cluster>
 //     <zoom|switch|first|categories> [frames] [auto|points|density]: the scene of the density of row R3b1 instead, over
 //     x and y files of HyperPlot.DataPath's generate-points (DensityScene).
-//   <dir>/HyperPlot.E2E.exe category-density <count> <categories> <uniform|uneven> <time|opacity>: the scene of the
+//   <dir>/HyperPlot.E2E.exe category-density <count> <categories>: the scene of the
 //     composited densities of a split layer of row R3d1 instead, with no data file (CategoryDensityScene).
 //   <dir>/HyperPlot.E2E.exe wheel-after-hover <labels> <hover frames> [cycles]: the wheel frame after hover frames of PR
 //     #511 instead, with no data file (WheelAfterHoverScene).

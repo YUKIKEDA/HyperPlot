@@ -152,7 +152,6 @@ internal sealed unsafe class D3D11DensityPipeline
             Highlight = (uint)resolve.Highlight,
             Table = resolve.Table,
             Opacity = resolve.Opacity,
-            ScaleTop = resolve.Top,
         };
         D3D11_MAPPED_SUBRESOURCE mapped;
         _backend.Check(context->Map((ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
@@ -161,22 +160,19 @@ internal sealed unsafe class D3D11DensityPipeline
 
         ID3D11ShaderResourceView* noView = null;
         var sums = target.SumsResourceView;
-        if (!(resolve.Top > 0))
-        {
-            var zeros = stackalloc uint[4];
-            context->ClearUnorderedAccessViewUint(_largestAccess, zeros);
-            context->CSSetShader(_largestShader, null, 0);
-            var constants = _constants;
-            context->CSSetConstantBuffers(1, 1, &constants);
-            context->CSSetShaderResources(6, 1, &sums);
-            var access = _largestAccess;
-            context->CSSetUnorderedAccessViews(0, 1, &access, null);
-            context->Dispatch((values.Width + GroupSide - 1) / GroupSide, (values.Height + GroupSide - 1) / GroupSide, 1);
-            ID3D11UnorderedAccessView* noAccess = null;
-            context->CSSetUnorderedAccessViews(0, 1, &noAccess, null);
-            context->CSSetShaderResources(6, 1, &noView);
-            context->CSSetShader(null, null, 0);
-        }
+        var zeros = stackalloc uint[4];
+        context->ClearUnorderedAccessViewUint(_largestAccess, zeros);
+        context->CSSetShader(_largestShader, null, 0);
+        var constants = _constants;
+        context->CSSetConstantBuffers(1, 1, &constants);
+        context->CSSetShaderResources(6, 1, &sums);
+        var access = _largestAccess;
+        context->CSSetUnorderedAccessViews(0, 1, &access, null);
+        context->Dispatch((values.Width + GroupSide - 1) / GroupSide, (values.Height + GroupSide - 1) / GroupSide, 1);
+        ID3D11UnorderedAccessView* noAccess = null;
+        context->CSSetUnorderedAccessViews(0, 1, &noAccess, null);
+        context->CSSetShaderResources(6, 1, &noView);
+        context->CSSetShader(null, null, 0);
 
         _images.SetOverBlend();
         var view = target.View;
@@ -237,7 +233,7 @@ internal sealed unsafe class D3D11DensityPipeline
         return state;
     }
 
-    /// <summary>The <c>Resolve</c> constant buffer of Image.hlsl, 48 bytes.</summary>
+    /// <summary>The <c>Resolve</c> constant buffer of Image.hlsl, 32 bytes.</summary>
     [StructLayout(LayoutKind.Sequential)]
     private struct ResolveConstants
     {
@@ -249,9 +245,5 @@ internal sealed unsafe class D3D11DensityPipeline
         public uint Highlight;
         public int Table;
         public float Opacity;
-        public float ScaleTop;
-        public float Unused0;
-        public float Unused1;
-        public float Unused2;
     }
 }

@@ -360,7 +360,7 @@ public sealed class DensityDrawingTests
         var first = Record(data, new Palette(red, green, blue));
         var second = Record(reversed, new Palette(blue, green, red));
 
-        Assert.Equal(new DensityResolve(DensityNorm.Cbrt, 0, 0.75f, -1, 0, new ClipRect(0, 0, Width, Height)), first.Resolve);
+        Assert.Equal(new DensityResolve(DensityNorm.Cbrt, 0.75f, -1, 0, new ClipRect(0, 0, Width, Height)), first.Resolve);
         Assert.Equal(first.Resolve, second.Resolve);
         Assert.NotEqual(first.Adds, second.Adds);
         Assert.Equal(Sorted(first.Adds), Sorted(second.Adds));

@@ -211,8 +211,6 @@ cbuffer Resolve : register(b1)
     uint ResolveHighlight;  // as Image.Highlight
     int ResolveTable;       // the row of the color table the place is read in, or -1 for the mean color
     float ResolveOpacity;
-    float ResolveTop;       // the top of the scale, or 0 for the largest sum in the panel
-    float3 ResolvePadding;
 };
 
 Texture2D<float4> Sums : register(t6);
@@ -262,8 +260,7 @@ float4 DensityResolvePS(float4 position : SV_Position) : SV_Target
         return 0;
     }
 
-    float top = ResolveTop > 0 ? ResolveTop : asfloat(LargestSum[0]);
-    float t = saturate(Normed(sum.a) / Normed(top));
+    float t = saturate(Normed(sum.a) / Normed(asfloat(LargestSum[0])));
     float4 color;
     if (ResolveTable < 0)
     {

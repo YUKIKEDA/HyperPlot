@@ -1588,15 +1588,15 @@ internal enum RenderCommandKind : byte
 
 /// <summary>
 /// How the density sums of a layer's parts in a panel become colors (design §5.5.2 "行 R3d1 のカテゴリの密度の合成", row
-/// R3d1): the color is the mean of the parts' colors by their counts, and the opacity the place of the sum under the top.
+/// R3d1): the color is the mean of the parts' colors by their counts, and the opacity the place of the sum
+/// under the largest sum in the clip.
 /// </summary>
 /// <param name="Norm">How a sum maps to its place from 0 to 1.</param>
-/// <param name="Top">The top of the scale, in points a square physical pixel; 0 for the largest sum in the clip.</param>
 /// <param name="Opacity">What the place is multiplied by.</param>
 /// <param name="Table">The row of the color table the place is read in, in place of the mean color; −1 for the mean.</param>
 /// <param name="Highlight">The number of the region whose outside fades; 0 for none.</param>
 /// <param name="Clip">The pixels resolved: the clip of the list.</param>
-internal readonly record struct DensityResolve(DensityNorm Norm, float Top, float Opacity, int Table, int Highlight, ClipRect Clip = default);
+internal readonly record struct DensityResolve(DensityNorm Norm, float Opacity, int Table, int Highlight, ClipRect Clip = default);
 
 /// <summary>
 /// One tile of an image as the GPU reads it (design §5.1, §5.3, row G9): the target point of the tile's texel corner (0, 0)

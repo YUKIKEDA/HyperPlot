@@ -1145,7 +1145,11 @@ internal sealed class DensityPanel
     private readonly List<IndexedPointPlan> _parts = [];
     private long _frame = -1;
 
-    /// <summary>Gets the top of the density's scale this frame, in points a square physical pixel; 0 when nothing is drawn.</summary>
+    /// <summary>
+    /// Gets the greatest of the parts' largest bins this frame, in points a square physical pixel; 0 when nothing is drawn. It
+    /// is the top of the density's scale of a layer without a split; a split layer's is the largest sum of its parts, which
+    /// the resolve finds on the GPU (design §5.5.2 "合計の上端 m").
+    /// </summary>
     public double Top { get; private set; }
 
     /// <summary>Gets the greatest alpha of the colors of the parts that added to the density sums since the last resolve; −1 when none did.</summary>
@@ -1156,11 +1160,6 @@ internal sealed class DensityPanel
 
     /// <summary>Forgets the additions: their resolve was recorded.</summary>
     public void Resolved() => Alpha = -1;
-
-    // PROTOTYPE (Issue #517): 0 the GPU's reduction, 1 the sum of the parts' tops, 2 their largest.
-    internal static int TopWay;
-
-    internal double Sum { get; private set; }
 
     /// <summary>
     /// Gets the rows of the layer's parts in the panel, those of a part of no finite point too (design §5.5.2 "部分の行"):
@@ -1190,16 +1189,12 @@ internal sealed class DensityPanel
 
         _frame = frame;
         var top = 0.0;
-        var sum = 0.0;
         foreach (var part in CollectionsMarshal.AsSpan(_parts))
         {
-            var own = part.PlanDensity(density);
-            top = Math.Max(top, own);
-            sum += own;
+            top = Math.Max(top, part.PlanDensity(density));
         }
 
         Top = top;
-        Sum = sum;
     }
 }
 
