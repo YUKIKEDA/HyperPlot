@@ -25,7 +25,6 @@ try {
 
     $clocks = Start-Job { nvidia-smi '--query-gpu=timestamp,clocks.gr,pstate,utilization.gpu' '--format=csv' -lms 500 | Out-File -FilePath "$using:Out.clocks.csv" -Encoding utf8 }
     $runs = foreach ($count in $Counts) { foreach ($k in $Categories) { "$count $k" } }
-    $runs = $Counts -contains '1e7' ? $runs : @($runs | Where-Object { $_ -like '*time' })
     foreach ($run in $runs) {
         $load = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
         "=== $run started $(Get-Date -Format 'HH:mm:ss'), CPU load before $load %" | Out-File -FilePath $Out -Append -Encoding utf8
