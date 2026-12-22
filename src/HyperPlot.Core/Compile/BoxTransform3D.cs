@@ -51,6 +51,12 @@ internal static class BoxTransform3D
                 _ => z,
             };
 
+            // A width that overflows to infinity would give a scale of 0, which is finite and passes the matrix's own check.
+            if (!axis.Range.HasFiniteWidth)
+            {
+                throw new ArgumentException($"The width of the {"xyz"[column]} axis's range is not finite.");
+            }
+
             // From a difference d in [0, width] to the box: −h + d · 2h/width, or h − d · 2h/width when descending.
             var half = box.Half[column];
             var low = axis.Descending ? half : -half;
