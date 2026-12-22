@@ -190,6 +190,7 @@ internal abstract class WorkerIndex<TSnapshot, TBuild, TJob> : IDisposable
         Pool.Unregister(Work);
         Withdraw();
         Volatile.Read(ref _current).Release();
+        OnDisposed();
         var disposed = new ObjectDisposedException(Name);
         _completion.TrySetException(disposed);
         EndWait(disposed);
@@ -203,6 +204,15 @@ internal abstract class WorkerIndex<TSnapshot, TBuild, TJob> : IDisposable
 
     /// <summary>Gets what a worker calls after each job that did not throw, with the job and its time.</summary>
     private protected abstract Action<TJob, long>? JobEnded { get; }
+
+    /// <summary>
+    /// Gets a number that grows when something other than a column's values changes what the index holds. A build records it
+    /// after the versions of the columns, and the index is built again when it has moved.
+    /// </summary>
+    private protected virtual long SettingsVersion => 0;
+
+    /// <summary>Frees what the index itself owns. <see cref="Dispose"/> calls it once, when no job of the index runs any more.</summary>
+    private protected virtual void OnDisposed() { }
 
     /// <summary>Sets the snapshot that holds nothing. The constructor of a type of index calls it last.</summary>
     /// <param name="empty">The snapshot.</param>
@@ -315,18 +325,19 @@ internal abstract class WorkerIndex<TSnapshot, TBuild, TJob> : IDisposable
 
     private long[] VersionsNow()
     {
-        var versions = new long[_columns.Length];
-        for (var i = 0; i < versions.Length; i++)
+        var versions = new long[_columns.Length + 1];
+        for (var i = 0; i < _columns.Length; i++)
         {
             versions[i] = _columns[i].Version;
         }
 
+        versions[^1] = SettingsVersion;
         return versions;
     }
 
     private bool Moved(long[] versions)
     {
-        for (var i = 0; i < versions.Length; i++)
+        for (var i = 0; i < _columns.Length; i++)
         {
             if (_columns[i].Version != versions[i])
             {
@@ -334,7 +345,7 @@ internal abstract class WorkerIndex<TSnapshot, TBuild, TJob> : IDisposable
             }
         }
 
-        return false;
+        return SettingsVersion != versions[^1];
     }
 
     private int TryTake(bool requestedOnly)

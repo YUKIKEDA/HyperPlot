@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace HyperPlot;
@@ -363,6 +364,45 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
         for (var i = 0; i < values.Length; i++)
         {
             destination[i] = double.CreateTruncating(values[i]) - origin;
+        }
+    }
+
+    /// <inheritdoc />
+    internal override void ReadRows(ReadOnlySpan<long> rows, Span<double> destination)
+    {
+        destination = destination[..rows.Length];
+        ref readonly var first = ref _storage.Contiguous();
+        if (!Unsafe.IsNullRef(in first))
+        {
+            var length = (ulong)Length;
+            for (var i = 0; i < destination.Length; i++)
+            {
+                var row = rows[i];
+                if ((ulong)row >= length)
+                {
+                    ThrowHelper.ThrowIndexOutOfRange(row, Length);
+                }
+
+                // The row is in the column, whose Length elements follow the first one.
+                destination[i] = ScaleSpace.Difference(Unsafe.Add(ref Unsafe.AsRef(in first), (nint)row), 0);
+            }
+
+            return;
+        }
+
+        var values = ReadOnlySpan<T>.Empty;
+        var chunk = -1;
+        for (var i = 0; i < destination.Length; i++)
+        {
+            var row = rows[i];
+            var of = (int)(row >> ChunkShift);
+            if (of != chunk)
+            {
+                values = GetChunk(of);
+                chunk = of;
+            }
+
+            destination[i] = ScaleSpace.Difference(values[(int)(row & (ChunkLength - 1))], 0);
         }
     }
 
