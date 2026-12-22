@@ -15,7 +15,8 @@ public abstract record LayerSpec : SpecNode
     /// <summary>
     /// Gets the column whose values color the layer (design §4.1, row G7c): the stroke of a line geom, the fill and the outline
     /// of a fill geom. A <see cref="CategoricalColumn"/> (through <see cref="CategoryRef.ToColumnRef"/>) splits the layer into
-    /// a series a category; a numeric column colors each element of a bar or a rect. Null colors nothing.
+    /// a series a category; a numeric column colors each element of a point, bar, rect, rule, segment, or error bar layer.
+    /// Null colors nothing.
     /// </summary>
     /// <remarks>
     /// <para>
