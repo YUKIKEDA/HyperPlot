@@ -646,12 +646,14 @@ public sealed class OverlapSumTests
     /// <remarks>
     /// Preconditions:
     /// - Two Auto layers of 300,000 points each, faceted by 2 names row by row: panels 0 and 1, each with a part of both
-    ///   layers. A pool of 4 whose fourth index build (layer 1's part in panel 1) stops after its first job until the test
-    ///   lets it go, so that the part has no snapshot and is not scanned; an engine of 960 × 480 that does not wait.
+    ///   layers. A pool of 4 whose index builds each stop after their first job until the test lets them go; an engine of
+    ///   960 × 480 that does not wait.
     ///
     /// Steps:
-    /// - Draw until the other three parts scan their full snapshots and their indexes are complete. Draw both layers at
-    ///   16 ms. Draw layer 0 at 3 ms and layer 1 at 2 ms.
+    /// - Three times: draw until the next part's build starts, let it go, and wait for its end. Draw until the last build
+    ///   (layer 1's part in panel 1) starts; it stays stopped, so that the part has no snapshot and is not scanned.
+    /// - Draw until the other three parts scan their full snapshots. Draw both layers at 16 ms. Draw layer 0 at 3 ms and
+    ///   layer 1 at 2 ms.
     ///
     /// Expected:
     /// - Panel 0 sums both layers, panel 1 layer 0 alone (two panels read). At 16 ms both draw densities. Then both may go
@@ -661,15 +663,14 @@ public sealed class OverlapSumTests
     public void Back_PanelsOfDifferentLayers_LetOneLayerBackAFrame()
     {
         using var data = new Layers(300_000, 300_000);
-        using var released = new ManualResetEventSlim();
-        var allocations = 0;
+        using var gate = new SemaphoreSlim(0);
         var tuning = SpatialIndexTuning.Default with
         {
             JobEnded = (job, elapsed) =>
             {
-                if (job == SpatialJob.Allocate && Interlocked.Increment(ref allocations) == 4)
+                if (job == SpatialJob.Allocate)
                 {
-                    _ = released.Wait(TimeSpan.FromSeconds(60));
+                    _ = gate.Wait(TimeSpan.FromSeconds(60));
                 }
             },
         };
@@ -687,25 +688,39 @@ public sealed class OverlapSumTests
 
         try
         {
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            bool Settled() =>
-                Volatile.Read(ref allocations) == 4
-                && engine.Plan is { Panels.Count: 2 }
-                && Part(0, 0).ScannedFull(backend.Images.Stage)
-                && Part(0, 1).ScannedFull(backend.Images.Stage)
-                && Part(1, 0).ScannedFull(backend.Images.Stage)
-                && Part(0, 0).SpatialIndex!.IsComplete
-                && Part(0, 1).SpatialIndex!.IsComplete
-                && Part(1, 0).SpatialIndex!.IsComplete;
-            Draw(1, 1);
-            while (!Settled())
+            void DrawUntil(Func<bool> condition, string what)
             {
-                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), "The three parts did not settle in 60 s.");
+                var clock = System.Diagnostics.Stopwatch.StartNew();
                 Draw(1, 1);
+                while (!condition())
+                {
+                    Assert.True(clock.Elapsed < TimeSpan.FromSeconds(60), $"{what} in 60 s.");
+                    Draw(1, 1);
+                }
             }
 
+            bool Started(int panel, int layer) => engine.Plan is { Panels.Count: 2 } && Part(panel, layer).SpatialIndex is not null;
+
+            // A part starts its build when it is polled after the build before has ended. Each build ends between two frames
+            // here: one that ended within a frame could let the last part start before a part polled before it.
+            foreach (var (panel, layer) in new[] { (0, 0), (0, 1), (1, 0) })
+            {
+                DrawUntil(() => Started(panel, layer), $"The build of layer {layer} in panel {panel} did not start");
+                Assert.False(Started(1, 1));
+                _ = gate.Release();
+                Eventually.Completes(Part(panel, layer).SpatialIndex!.WhenComplete());
+            }
+
+            DrawUntil(() => Started(1, 1), "The last build did not start");
+            DrawUntil(
+                () =>
+                    Part(0, 0).ScannedFull(backend.Images.Stage)
+                    && Part(0, 1).ScannedFull(backend.Images.Stage)
+                    && Part(1, 0).ScannedFull(backend.Images.Stage),
+                "The three parts did not scan their full snapshots"
+            );
+
             Draw(1, 1);
-            Assert.Equal(4, Volatile.Read(ref allocations));
             Assert.False(Part(1, 1).ScannedFull(backend.Images.Stage));
             Assert.Equal(2, engine.Plan!.Budget.LastPanels);
             var (first, second) = (Part(0, 0).Switch, Part(0, 1).Switch);
@@ -721,7 +736,7 @@ public sealed class OverlapSumTests
         }
         finally
         {
-            released.Set();
+            _ = gate.Release(4);
         }
     }
 
