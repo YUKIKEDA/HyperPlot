@@ -282,9 +282,9 @@ internal static class Depth3DScene
                 {
                     wrongAt[step]++;
                 }
-                else if (next[at] >= 0 && IsBlend(at, next[at], expected))
+                else if (IsBlend(at, expected))
                 {
-                    // The next marker covers the pixel in part and was taken as the nearer one: its edge is blended over the nearest.
+                    // A marker as near within 3 steps covers the pixel in part and was taken as the nearer one: its edge is blended over.
                     mixed++;
                 }
                 else
@@ -318,24 +318,37 @@ internal static class Depth3DScene
         bool IsMarkerAt(int marker, int at) =>
             marker >= 0 && marker < count && Vector2.Distance(centers[marker], new Vector2((at % width) + 0.5f, (at / width) + 0.5f)) <= size;
 
-        // Whether the pixel is the color of the marker over, by the share of the pixel it covers, on the color of the marker under.
-        bool IsBlend(int at, int over, int under)
+        // Whether the pixel is the color of one marker, or the black background, with the edges of up to four others over it, each by
+        // the share of the pixel it covers, all of them within 3 steps of the nearest.
+        bool IsBlend(int at, int expected)
+        {
+            var close = Enumerable.Range(0, count).Where(i => Steps(exact[expected], exact[i]) is >= 0 and < 4 && Share(i, at) > 0).ToArray();
+            var edges = close.Where(i => Share(i, at) < 1).ToArray();
+            var actual = new Vector3(pixels[at * 4], pixels[(at * 4) + 1], pixels[(at * 4) + 2]);
+            return Reaches(Vector3.Zero, 1) || close.Where(i => Share(i, at) == 1).Any(under => Reaches(Bytes(under), 1));
+
+            bool Reaches(Vector3 color, int blends) =>
+                blends < 5
+                && edges.Any(i =>
+                {
+                    var next = Vector3.Lerp(color, Bytes(i), Share(i, at));
+                    return IsNear(actual, next, blends) || Reaches(next, blends + 1);
+                });
+        }
+
+        float Share(int marker, int at)
         {
             var pixel = new Vector2(at % width, at / width);
-            var overlap =
-                Vector2.Min(pixel + Vector2.One, centers[over] + new Vector2(size / 2f)) - Vector2.Max(pixel, centers[over] - new Vector2(size / 2f));
-            var share = Math.Clamp(overlap.X, 0, 1) * Math.Clamp(overlap.Y, 0, 1);
-            for (var channel = 0; channel < 3; channel++)
-            {
-                var (a, b) = ((byte)((over + 1) >> (8 * channel)), (byte)((under + 1) >> (8 * channel)));
-                if (Math.Abs(pixels[(at * 4) + channel] - (b + ((a - b) * share))) > 1)
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            var half = new Vector2(size / 2f);
+            var overlap = Vector2.Min(pixel + Vector2.One, centers[marker] + half) - Vector2.Max(pixel, centers[marker] - half);
+            return Math.Clamp(overlap.X, 0, 1) * Math.Clamp(overlap.Y, 0, 1);
         }
+
+        static Vector3 Bytes(int marker) => new((byte)(marker + 1), (byte)((marker + 1) >> 8), (byte)((marker + 1) >> 16));
+
+        // Each blend rounds a channel to a byte.
+        static bool IsNear(Vector3 a, Vector3 b, int blends) =>
+            Vector3.Abs(a - b) is var off && MathF.Max(off.X, MathF.Max(off.Y, off.Z)) <= 0.51f * blends;
 
         static int Steps(double near, double far) => BitConverter.SingleToInt32Bits((float)far) - BitConverter.SingleToInt32Bits((float)near);
     }
