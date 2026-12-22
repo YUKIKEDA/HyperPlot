@@ -66,12 +66,89 @@ public sealed class GroupTests
     }
 
     /// <summary>
+    /// A series whose rows lie together over the end of a chunk is one run, read in place (design §5.5.3).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 3 groups in runs of 360,000 rows; the third lies over row 2^20, the first chunk's end.
+    ///
+    /// Steps:
+    /// - Render the grouped line, and one layer a group over arrays of its rows alone.
+    ///
+    /// Expected:
+    /// - The same records; nothing was gathered.
+    /// </remarks>
+    [Fact]
+    public void Runs_OverAChunksEnd_AreReadInPlace()
+    {
+        using var pool = new PlotWorkerPool(2);
+        var random = new Random(5);
+        int[] starts = [0, 360_000, 720_000, 1_080_000];
+        var (parts, codes) = (new List<(double[] X, double[] Y)>(), new List<string?>());
+        for (var g = 0; g < 3; g++)
+        {
+            var count = starts[g + 1] - starts[g];
+            parts.Add(
+                ([.. Enumerable.Range(0, count).Select(i => 100.0 * i / count)], [.. Enumerable.Range(0, count).Select(_ => random.NextDouble())])
+            );
+            codes.AddRange(Enumerable.Repeat<string?>($"g{g}", count));
+        }
+
+        using var x = Column.Wrap(parts.SelectMany(p => p.X).ToArray());
+        using var y = Column.Wrap(parts.SelectMany(p => p.Y).ToArray());
+        var table = DataTable.Create().Add("x", x).Add("y", y).Add("g", Column.Categorical([.. codes])).Build();
+        var spec = new PlotSpec
+        {
+            Theme = TestPlans.Bare,
+            Data = table,
+            Layers = [new LineLayerSpec { X = table.Col<double>("x"), Y = table.Col<double>("y") }.Grouped(table.Cat("g").ToColumnRef())],
+            ScaleX = Scale.Linear(),
+            ScaleY = Scale.Linear(),
+        };
+        using var plan = TestPlans.Create(pool, Size, Size);
+        var actual = plan.Render(spec);
+
+        var alone = DataTable.Create();
+        var own = new List<Column<double>>();
+        for (var g = 0; g < 3; g++)
+        {
+            var (ownX, ownY) = (Column.Wrap(parts[g].X), Column.Wrap(parts[g].Y));
+            own.AddRange([ownX, ownY]);
+            _ = alone.Add($"x{g}", ownX).Add($"y{g}", ownY);
+        }
+
+        var built = alone.Build();
+        var first = new StrokeSpec(Palettes.Tab10[0]);
+        using var reference = TestPlans.Create(pool, Size, Size);
+        var expected = reference.Render(
+            spec with
+            {
+                Data = built,
+                Layers =
+                [
+                    .. Enumerable
+                        .Range(0, 3)
+                        .Select(g => new LineLayerSpec
+                        {
+                            X = built.Col<double>($"x{g}"),
+                            Y = built.Col<double>($"y{g}"),
+                            Style = first,
+                        }),
+                ],
+            }
+        );
+        AssertSameList(expected, actual);
+        Assert.False(Assert.IsType<GroupPlan>(plan.Layers[0]).Gathered);
+        own.ForEach(c => c.Dispose());
+    }
+
+    /// <summary>
     /// With ColorBy too, each pair of a color category and a group that has rows is a series in its color, drawn in the order
     /// of the colors and then of the groups (design §4.1).
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - 40 groups of 36 rows in runs or mixed. The color of a row is one of 3 by its group, or by its row, so that a group has
+    /// - 40 groups of 36 rows in runs, mixed, or mixed with rows of no group. The color of a row is one of 3 by its group, or by its row, so that a group has
     ///   rows of every color; or missing for every 4th row of a group.
     ///
     /// Steps:
@@ -87,6 +164,7 @@ public sealed class GroupTests
     [InlineData("runs", "row")]
     [InlineData("mixed", "row")]
     [InlineData("mixed", "missing")]
+    [InlineData("missing", "row")]
     public void ColorByWithGroup_IsASeriesAPair(string order, string color)
     {
         using var pool = new PlotWorkerPool(2);
@@ -486,7 +564,7 @@ public sealed class GroupTests
             X = new double[n];
             for (var i = 0; i < n; i++)
             {
-                place[i] = _group[i] < 0 ? 0 : met[_group[i]]++;
+                place[i] = _group[i] < 0 ? i % rows : met[_group[i]]++;
                 X[i] =
                     _group[i] < 0 ? -500
                     : together ? (place[i] + 0.5) * 100 / rows
