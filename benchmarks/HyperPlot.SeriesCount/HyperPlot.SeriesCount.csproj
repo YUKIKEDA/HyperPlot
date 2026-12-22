@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SPIKE (row R3g, Issue #841): the number of series through each pixel, on the CPU. Not product code. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>HyperPlot.SeriesCount</RootNamespace>
+    <!-- HyperPlot.Core opens its internals (M4 over a run of rows) to this name; the spike borrows it instead of changing the product's project. -->
+    <AssemblyName>HyperPlot.DataPath</AssemblyName>
+    <PublishAot>true</PublishAot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+    <RunAnalyzers>false</RunAnalyzers>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\HyperPlot.Core\HyperPlot.Core.csproj" />
+  </ItemGroup>
+</Project>
