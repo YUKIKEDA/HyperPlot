@@ -419,6 +419,41 @@ public sealed class AppendableTableTests
         });
     }
 
+    /// <summary>
+    /// A table of a fixed length does not take a column of a table that grows: its length would stay while the column's went on.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An appendable table of an evenly spaced x and a float column, with 3 rows.
+    ///
+    /// Steps:
+    /// - Add each of its columns to a <see cref="DataTableBuilder"/> that has a fixed column of 3 elements; build that table.
+    ///
+    /// Expected:
+    /// - An <see cref="ArgumentException"/> for each of the two, and the built table has the fixed column alone.
+    /// </remarks>
+    [Fact]
+    public void Add_AColumnOfATableThatGrows_ThrowsAndLeavesTheBuilder()
+    {
+        using var growing = AppendableTable.Create().AddUniform("x", 0, 1).Add<float>("y").Build();
+        float[] three = [1, 2, 3];
+        var batch = growing.BeginAppend(3);
+        batch.Write(growing.Table.Col<float>("y"), three);
+        batch.Commit();
+
+        var builder = DataTable.Create().Add("fixed", Column.Wrap(three));
+        for (var i = 0; i < 2; i++)
+        {
+            var column = growing.Table.GetColumn(i);
+            var thrown = Assert.Throws<ArgumentException>(() => builder.Add("grows", column));
+            Assert.Equal("column", thrown.ParamName);
+        }
+
+        var table = builder.Build();
+        Assert.Equal(1, table.ColumnCount);
+        Assert.Equal(3, table.Length);
+    }
+
     /// <summary>An append inside a chunk allocates nothing.</summary>
     /// <remarks>
     /// Preconditions:

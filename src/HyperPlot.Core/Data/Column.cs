@@ -232,6 +232,9 @@ public abstract class Column
     /// </summary>
     internal virtual Column Pin(RowCounter rows) => throw new InvalidOperationException($"A {KindName} does not grow.");
 
+    /// <summary>Gets a value indicating whether the column's length is that of a table that grows, or of a pin of it.</summary>
+    internal bool Grows => _rows is not null;
+
     /// <summary>Returns whether two columns always have the same length, being of one table that grows (design §3.5).</summary>
     internal static bool GrowTogether(Column a, Column b) => a._rows is not null && ReferenceEquals(a._rows, b._rows);
 
