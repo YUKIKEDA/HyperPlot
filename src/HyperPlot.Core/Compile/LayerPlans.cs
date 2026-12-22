@@ -752,9 +752,10 @@ internal abstract class LayerPlan
     }
 
     /// <summary>
-    /// Throws unless a layer's color channels are ones row G7c draws (design §4.1): a column of the table as long as the
-    /// layer's elements; categories on any geom but a user's, at most 256 of them; numbers on bars and rects only; and no
-    /// constant color beside the channel that colors the same thing.
+    /// Throws unless a layer's color channels are ones rows G7c and R3e4 draw (design §4.1): a column of the table as long as
+    /// the layer's elements; categories on any geom but a user's, at most 256 of them; numbers on bars, rects, points, rules,
+    /// segments, and error bars, over categories on at most 131,072 rows; and no constant color beside the channel that colors
+    /// the same thing.
     /// </summary>
     private static void ValidateColor(DataTable data, LayerSpec layer, int index, Span<ColumnRef> buffer)
     {
@@ -812,17 +813,18 @@ internal abstract class LayerPlan
                     );
                 }
             }
-            else if (layer is BarLayerSpec { X.Column: CategoricalColumn } && column.Length > MaxElements)
+            else if (layer is BarLayerSpec or RuleLayerSpec or ErrorBarLayerSpec && CategoricalX(layer) is not null && column.Length > MaxElements)
             {
-                // Bars over categories colored by numbers are a bar a row (design §4.1): their rows are counted here.
+                // Bars, rules, and error bars over categories colored by numbers are an element a row (design §4.1, Issue #810
+                // Decision 4): their rows are counted here.
                 throw new InvalidOperationException(
-                    $"Layer {index} has {column.Length} rows of bars over categories colored one by one by a number; at most {MaxElements} are drawn so (design §4.1). Row R3e3 draws more as a density."
+                    $"Layer {index} has {column.Length} rows of {(layer is BarLayerSpec ? "bars" : layer is RuleLayerSpec ? "rules" : "error bars")} over categories colored one by one by a number; at most {MaxElements} are drawn so (design §4.1). Row R3e3 draws more as a density."
                 );
             }
-            else if (layer is not (BarLayerSpec or RectLayerSpec or PointLayerSpec))
+            else if (layer is not (BarLayerSpec or RectLayerSpec or PointLayerSpec or RuleLayerSpec or SegmentLayerSpec or ErrorBarLayerSpec))
             {
                 throw new ArgumentException(
-                    $"The {name} column \"{data.GetName(reference.Index)}\" of layer {index} is a {column.KindName}; a {layer.GetType().Name} is colored by categories only (design §4.1). Numbers color the elements of bars, rects, and points."
+                    $"The {name} column \"{data.GetName(reference.Index)}\" of layer {index} is a {column.KindName}; a {layer.GetType().Name} is colored by categories only (design §4.1). Numbers color the elements of bars, rects, points, rules, segments, and error bars."
                 );
             }
         }
@@ -1845,6 +1847,7 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     private MarkerShape[] _markerShapes = [];
     private ColumnTrapezoid[] _trapezoids = new ColumnTrapezoid[64];
     private Vector2[] _polarPoints = new Vector2[256];
+    private PolarSegment[] _polarSegments = new PolarSegment[64];
     private SectorTrapezoid[] _sectors = new SectorTrapezoid[64];
     private int _pendingSectors;
     private Color _pendingFill;
@@ -2053,6 +2056,158 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
         }
 
         list.DrawPolyline(points, guides.Scaled(style));
+    }
+
+    /// <summary>
+    /// Returns room for the elements of one layer of its own colors (design §5.3 "線分ごとの色", row R3e4), for the caller to
+    /// write along × across in place and record with <see cref="DrawElementLines"/>.
+    /// </summary>
+    public Span<ElementLineRecord> ElementLineSpace(int count) => list.ElementLineSpace(count);
+
+    /// <summary>
+    /// Records the elements written into the room of <see cref="ElementLineSpace"/> as one call, swapped in place when
+    /// flipped, with the style's DIPs scaled: an error bar's caps run along the target's x, or its y when flipped (Issue #799
+    /// Decision 6).
+    /// </summary>
+    public void DrawElementLines(Span<ElementLineRecord> written, int parts, in LineStyle style)
+    {
+        if (Polar)
+        {
+            DrawPolarElementLines(written, parts, style);
+            return;
+        }
+
+        if (Flipped)
+        {
+            foreach (ref var element in written)
+            {
+                element = new ElementLineRecord(
+                    new Vector2(element.A.Y, element.A.X),
+                    new Vector2(element.B.Y, element.B.X),
+                    element.Cap,
+                    element.Color
+                );
+            }
+        }
+
+        list.DrawElementLines(written.Length, parts, guides.Scaled(style), capsAlongY: Flipped);
+    }
+
+    /// <summary>
+    /// Records segments of their own colors written into the room of <see cref="ElementLineSpace"/> along × across (design §5.3
+    /// "線分ごとの色", row R3e4): as <see cref="DrawElementLines"/> with one part, or on a polar panel each segment moved in
+    /// place to the (θ, ρ) of its part between the edges and the number of its first chord, for the shader to cut into the
+    /// chords of §4.4 (design §5.3 "らせんの segment", Issue #810 Decisions 11 and 15). A segment outside the edges is left out.
+    /// </summary>
+    public void DrawElementSegments(Span<ElementLineRecord> written, in LineStyle style)
+    {
+        if (!Polar)
+        {
+            DrawElementLines(written, 1, style);
+            return;
+        }
+
+        var map = PolarMap;
+        var (kept, chords) = (0, 0);
+        foreach (ref readonly var element in written)
+        {
+            if (map.Chords(element.A, element.B, out var start, out var end, out var n))
+            {
+                written[kept++] = new ElementLineRecord(start, end, RenderList.ChordBits(chords), element.Color);
+                chords += n;
+            }
+        }
+
+        list.DrawPolarSegmentLines(kept, guides.Scaled(style), Center, chords);
+    }
+
+    /// <summary>
+    /// Records segments of one color, a polyline of (a, b, NaN) triples along × across (design §5.5.3 "線のまとめ方"): as
+    /// <see cref="DrawPolyline"/>, or on a polar panel each segment's part between the edges as the (θ, ρ) of its ends, for the
+    /// shader to cut into the chords of §4.4, one shape as the polyline is (design §5.3 "らせんの segment", Issue #810
+    /// Decision 15).
+    /// </summary>
+    public void DrawSegments(Span<Vector2> triples, in LineStyle style)
+    {
+        if (!Polar)
+        {
+            DrawPolyline(triples, style);
+            return;
+        }
+
+        var map = PolarMap;
+        var count = 0;
+        for (var i = 0; i + 1 < triples.Length; i += 3)
+        {
+            if (map.Chords(triples[i], triples[i + 1], out var start, out var end, out var n))
+            {
+                if (count == _polarSegments.Length)
+                {
+                    Array.Resize(ref _polarSegments, _polarSegments.Length * 2);
+                }
+
+                _polarSegments[count++] = new PolarSegment(start, end, n);
+            }
+        }
+
+        list.DrawPolarSegments(_polarSegments.AsSpan(0, count), Center, guides.Scaled(style));
+    }
+
+    /// <summary>
+    /// Records rules and error bars written along × across in the stretched space as a polar panel's radial lines and arcs
+    /// (design §5.3 "polar", Issue #810 Decision 8): each end moved in place to (θ, ρ), the caps' half length to an angle when
+    /// they lie along the angle (theta = x), and S counted as the most sectors of an arc that is drawn, ⌈√(ρ Δθ² / (8ε))⌉.
+    /// </summary>
+    private void DrawPolarElementLines(Span<ElementLineRecord> written, int parts, in LineStyle style)
+    {
+        var map = PolarMap;
+        var (inner, outer) = (map.RadiusOf(0), map.RadiusOf(map.Radius - map.Inner + PolarTransform.OuterTolerance));
+        var turn = 2 * Math.PI / map.Circumference;
+        var capsArcs = map.ThetaIsX;
+        var sectors = 1;
+        foreach (ref var element in written)
+        {
+            var (a0, c0) = map.ThetaIsX ? (element.A.X, element.A.Y) : (element.A.Y, element.A.X);
+            var (a1, c1) = map.ThetaIsX ? (element.B.X, element.B.Y) : (element.B.Y, element.B.X);
+            var (theta0, rho0) = ((float)map.Theta(a0), (float)map.RadiusOf(c0));
+            var (theta1, rho1) = ((float)map.Theta(a1), (float)map.RadiusOf(c1));
+
+            // Equal angle pixels give equal angles: a radial line keeps θ1 == θ0, an arc ρ1 == ρ0 (design §5.3 "記録").
+            if (a1 == a0)
+            {
+                theta1 = theta0;
+            }
+
+            if (c1 == c0)
+            {
+                rho1 = rho0;
+            }
+
+            var cap = capsArcs ? (float)(element.Cap * turn) : element.Cap;
+            element = new ElementLineRecord(new Vector2(theta0, rho0), new Vector2(theta1, rho1), cap, element.Color);
+            if (theta1 != theta0 && rho0 >= inner && rho0 <= outer)
+            {
+                sectors = Math.Max(sectors, ElementLinePolar.SectorsOf(rho0, Math.Abs(theta1 - theta0)));
+            }
+
+            if (parts == 3 && capsArcs)
+            {
+                foreach (var rho in (ReadOnlySpan<float>)[rho0, rho1])
+                {
+                    if (rho >= inner && rho <= outer)
+                    {
+                        sectors = Math.Max(sectors, ElementLinePolar.SectorsOf(rho, 2 * cap));
+                    }
+                }
+            }
+        }
+
+        list.DrawPolarElementLines(
+            written.Length,
+            parts,
+            guides.Scaled(style),
+            new ElementLinePolar(true, Center, (float)inner, (float)outer, sectors, capsArcs)
+        );
     }
 
     /// <summary>

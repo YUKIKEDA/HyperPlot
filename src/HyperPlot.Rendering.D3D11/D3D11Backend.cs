@@ -32,6 +32,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     private readonly D3D11MarkerPipeline _markers;
     private readonly D3D11ResidentMarkerPipeline _residentMarkers;
     private readonly D3D11SectorPipeline _sectors;
+    private readonly D3D11ElementLinePipeline _elementLines;
     private readonly D3D11ImagePipeline _images;
     private readonly D3D11Highlights _highlights;
     private readonly DWriteTextBackend? _directWrite;
@@ -64,6 +65,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         _markers = new D3D11MarkerPipeline(this);
         _residentMarkers = new D3D11ResidentMarkerPipeline(this);
         _sectors = new D3D11SectorPipeline(this);
+        _elementLines = new D3D11ElementLinePipeline(this);
         _images = new D3D11ImagePipeline(this);
         _highlights = new D3D11Highlights(this);
         _timer = new D3D11FrameTimer(this);
@@ -145,6 +147,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     internal D3D11RectPipeline Rects => _rects;
 
     internal D3D11ColumnPipeline Columns => _columns;
+
+    /// <summary>Gets the pipeline of the element lines (row R3e4), for the tests of its buffer.</summary>
+    internal D3D11ElementLinePipeline ElementLines => _elementLines;
 
     /// <summary>Gets the pipeline of the markers, for the tests of its buffer.</summary>
     internal D3D11MarkerPipeline Markers => _markers;
@@ -306,7 +311,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         _highlights.Upload(list.Highlights, list.HighlightMasks);
         var residentRuns = list.ResidentRuns;
         _sectors.Upload(list.Sectors);
+        _elementLines.Upload(list.ElementLines);
         var polylines = list.Polylines;
+        var elementLineCalls = list.ElementLineCalls;
         var sectorCalls = list.SectorCalls;
         DrawStepKind? bound = null;
         foreach (ref readonly var step in steps)
@@ -338,6 +345,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
                     case DrawStepKind.ResidentMarkers:
                         _residentMarkers.Bind(own);
                         break;
+                    case DrawStepKind.ElementLines:
+                        _elementLines.Bind(own);
+                        break;
                     default:
                         _columns.Bind(own);
                         break;
@@ -368,6 +378,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
                     break;
                 case DrawStepKind.ResidentMarkers:
                     _residentMarkers.Draw(own, residentRuns[step.Index]);
+                    break;
+                case DrawStepKind.ElementLines:
+                    _elementLines.Draw(own, elementLineCalls[step.Index]);
                     break;
                 default:
                     _columns.Draw(own, step);
@@ -427,6 +440,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
                 break;
             case DrawStepKind.ResidentMarkers:
                 _residentMarkers.Unbind();
+                break;
+            case DrawStepKind.ElementLines:
+                _elementLines.Unbind();
                 break;
             default:
                 break;
@@ -603,6 +619,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
             _markers.Make();
             _residentMarkers.Make();
             _sectors.Make();
+            _elementLines.Make();
             _images.Make();
             _timer.Make();
         }
@@ -714,6 +731,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     {
         _timer.Release();
         _images.Release();
+        _elementLines.Release();
         _sectors.Release();
         _columns.Release();
         _markers.Release();

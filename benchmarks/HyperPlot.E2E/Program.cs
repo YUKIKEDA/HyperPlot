@@ -56,6 +56,9 @@ using HyperPlot.Samples;
 //   <dir>/HyperPlot.E2E.exe polar drift <count> <turns> <540|4000> <warp|hardware>, or polar frames <count> <diameter>
 //     <uniform|cluster> <auto|points> [frames] [turns] [whole|zoom]: the scenes of the polar point layers on the index path
 //     of row R3e2 instead, with no data file (PolarScene).
+//   <dir>/HyperPlot.E2E.exe segment-colors <rule|errorbar|segment|polar-circle|polar-radial|polar-errorbar|polar-mixed|
+//     polar-segment> <number|one> [count] [frames]: the lines colored one by one of row R3e4 instead, with no data file
+//     (SegmentColorsScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
 {
@@ -174,6 +177,13 @@ if (args.Length > 0 && args[0] == "hittest-lines")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.HitTestScene.RunLines(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "segment-colors")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.SegmentColorsScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "selection")

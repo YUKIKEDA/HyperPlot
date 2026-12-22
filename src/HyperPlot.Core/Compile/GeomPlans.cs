@@ -321,6 +321,9 @@ internal sealed class BarPlan : LayerPlan
     private readonly M4Point[] _output;
     private readonly ColumnEnvelope _envelope = new();
 
+    // The rectangles of the bars colored one by one at the last recording, which their hit test reads (Issue #811).
+    private readonly BarPixels _drawn = new();
+
     public BarPlan(BarLayerSpec spec, PlanBuild build, RowRange rows)
         : base(spec, rows)
     {
@@ -359,6 +362,13 @@ internal sealed class BarPlan : LayerPlan
     /// <summary>Answers as its bars are drawn (row I2c, Issue #355 Decisions 1, 2, 5): a dodged part in its place.</summary>
     internal override void Hit(ref HitScan scan)
     {
+        if (ElementColors is not null)
+        {
+            // Colored one by one: the bars drawn, from their pixels, so that one not drawn answers nothing (Issue #811).
+            scan.RecordedBars(_drawn, Columns[0], Columns[1]);
+            return;
+        }
+
         var bar = (BarLayerSpec)Spec;
         var (shift, half) = Slot(bar);
         scan.Bars(0, Columns[0], null, Columns[1], Rows, bar.Baseline, shift, half, derived: false);
@@ -412,17 +422,24 @@ internal sealed class BarPlan : LayerPlan
             // A color per bar cannot join a pixel column (design §4.1, row G7c): each bar, up to the cap.
             if (end - first > MaxElements)
             {
+                _drawn.Clear();
                 throw new InvalidOperationException(
                     $"{end - first} bars are in view, colored one by one by a number; at most {MaxElements} are drawn so (design §4.1). Row R3e3 draws more as a density."
                 );
             }
 
+            _drawn.Start(first, (int)(end - first));
             for (var i = first; i < end; i++)
             {
                 if (ElementColor(colors, i) is { } color)
                 {
                     var d = x.DifferenceAt(i, context.XOrigin);
-                    context.DrawRect(context.PixelX(d - half), context.PixelX(d + half), context.ElementY(y, i), baseline, color);
+                    var (left, right, top) = (context.PixelX(d - half), context.PixelX(d + half), context.ElementY(y, i));
+                    context.DrawRect(left, right, top, baseline, color);
+                    if (double.IsFinite(left) && double.IsFinite(right) && double.IsFinite(top))
+                    {
+                        _drawn.Set((int)(i - first), left, right, top, baseline);
+                    }
                 }
             }
 
@@ -474,6 +491,9 @@ internal sealed class BarPlan : LayerPlan
 /// </summary>
 internal sealed class CategoryBarPlan : LayerPlan
 {
+    // The rectangles of the bars colored one by one at the last recording, a row each, which their hit test reads (Issue #811).
+    private readonly BarPixels _drawn = new();
+
     // The envelope drawn, and the one of a newer version of the Y column that the workers make meanwhile (row W1b1).
     private CategoryEnvelope? _done;
     private CategoryEnvelope? _making;
@@ -493,6 +513,13 @@ internal sealed class CategoryBarPlan : LayerPlan
     /// </summary>
     internal override void Hit(ref HitScan scan)
     {
+        if (ElementColors is not null)
+        {
+            // Colored one by one: the bars drawn, a row each, so that one not drawn answers nothing (Issue #811).
+            scan.RecordedBars(_drawn, Columns[0], Columns[1]);
+            return;
+        }
+
         if (_done is not { } envelope || scan.X.Band is not { Count: > 0 } band)
         {
             return;
@@ -607,6 +634,7 @@ internal sealed class CategoryBarPlan : LayerPlan
             // Colored by a number, a bar a row in the rows' order (design §4.1, row G7c): the compile holds them to the cap.
             var x = Categories;
             var y = Columns[1];
+            _drawn.Start(Rows.Start, (int)(Rows.EndIn(x.Length) - Rows.Start));
             for (var i = Rows.Start; i < Rows.EndIn(x.Length); i++)
             {
                 var code = x.GetCode(i);
@@ -619,7 +647,9 @@ internal sealed class CategoryBarPlan : LayerPlan
                 var top = context.ElementY(y, i);
                 if (!double.IsNaN(top))
                 {
-                    context.DrawRect((a * j) + b, (a * (j + band.Width)) + b, top, baseline, color);
+                    var (left, right) = ((a * j) + b, (a * (j + band.Width)) + b);
+                    context.DrawRect(left, right, top, baseline, color);
+                    _drawn.Set((int)(i - Rows.Start), left, right, top, baseline);
                 }
             }
 
@@ -704,13 +734,16 @@ internal sealed class ErrorBarPlan : LayerPlan
     private readonly ColumnEnvelope _low = new();
     private readonly ColumnEnvelope _high = new();
 
+    // The pixels of the bars colored one by one at the last recording, which their hit test reads (Issue #810 Decision 1).
+    private readonly ErrorBarPixels _drawn = new();
+
     // The caps' half width in pixels at the last recording: the hit test measures the caps as drawn.
     private double _cap;
 
     public ErrorBarPlan(ErrorBarLayerSpec spec, PlanBuild build, RowRange rows)
         : base(spec, rows)
     {
-        SetColumns(spec.X.Column, spec.YMin.Column, spec.YMax.Column);
+        SetColumns(AndColors(spec.X.Column, spec.YMin.Column, spec.YMax.Column));
         (_lowSeries, _lowOutput) = build.AddSeries(spec.X.Column, spec.YMin.Column, rows);
         (_highSeries, _highOutput) = build.AddSeries(spec.X.Column, spec.YMax.Column, rows);
     }
@@ -720,7 +753,17 @@ internal sealed class ErrorBarPlan : LayerPlan
     internal override int HitWidth => 2;
 
     /// <summary>Answers with each row's low end (series 0) and high end (series 1), as drawn (row I2c, Issue #355 Decisions 6 and 11).</summary>
-    internal override void Hit(ref HitScan scan) => scan.ErrorBars(Columns[0], Columns[1], Columns[2], Rows, _cap);
+    internal override void Hit(ref HitScan scan)
+    {
+        if (ElementColors is not null)
+        {
+            // Colored one by one: the elements drawn, from their pixels, so that one not drawn answers nothing (Issue #810 Decision 1).
+            scan.RecordedErrorBars(_drawn, Columns[0], Columns[1], Columns[2]);
+            return;
+        }
+
+        scan.ErrorBars(Columns[0], Columns[1], Columns[2], Rows, _cap);
+    }
 
     internal override Color HitColor(int series) => Stroke(((ErrorBarLayerSpec)Spec).Style).Color;
 
@@ -746,6 +789,12 @@ internal sealed class ErrorBarPlan : LayerPlan
         var first = x.LowerBound(context.Boundaries[0], context.XOrigin, Rows);
         var end = x.LowerBound(context.Boundaries[^1], context.XOrigin, Rows);
         _cap = 0;
+        if (ElementColors is { } colors)
+        {
+            RecordColored(context, colors, first, end);
+            return;
+        }
+
         if (end - first <= 4L * context.X.Size)
         {
             var half = bars.CapWidth * context.Scale / 2;
@@ -790,6 +839,58 @@ internal sealed class ErrorBarPlan : LayerPlan
         context.DrawPolyline(lines[..n], Stroke(bars.Style));
     }
 
+    /// <summary>
+    /// Records error bars colored one by one by a number (design §4.1 "線分ごとの色", row R3e4): every bar in view and its
+    /// caps, in its own color, beyond 4W too, up to 131,072; a bar whose color or end is NaN is not drawn.
+    /// </summary>
+    private void RecordColored(RecordContext context, Column colors, long first, long end)
+    {
+        if (end - first > MaxElements)
+        {
+            _drawn.Clear();
+            ThrowTooManyColored(end - first, "error bars");
+        }
+
+        var bars = (ErrorBarLayerSpec)Spec;
+        var x = bars.X.Column;
+        var half = bars.CapWidth * context.Scale / 2;
+        _cap = half;
+        var space = context.ElementLineSpace((int)(end - first));
+        _drawn.Start(first, (int)(end - first), half, sorted: true);
+        var count = 0;
+        for (var i = first; i < end; i++)
+        {
+            var px = context.ElementX(x, i);
+            _drawn.SetX((int)(i - first), px);
+            if (ElementColor(colors, i) is not { } color)
+            {
+                continue;
+            }
+
+            var low = context.ElementY(bars.YMin.Column, i);
+            var high = context.ElementY(bars.YMax.Column, i);
+            if (double.IsFinite(px) && double.IsFinite(low) && double.IsFinite(high))
+            {
+                _drawn.Set((int)(i - first), px, low, high);
+                space[count++] = new ElementLineRecord(
+                    new Vector2((float)px, (float)low),
+                    new Vector2((float)px, (float)high),
+                    half,
+                    RenderList.PackPremultiplied(color)
+                );
+            }
+        }
+
+        context.DrawElementLines(space[..count], half > 0 ? 3 : 1, Stroke(bars.Style));
+    }
+
+    /// <summary>Throws for more elements in view than a layer colored one by one draws (design §4.1, row R3e4).</summary>
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
+    internal static void ThrowTooManyColored(long count, string what) =>
+        throw new InvalidOperationException(
+            $"{count} {what} are in view, colored one by one by a number; at most {MaxElements} are drawn so (design §4.1). Row R3e3 draws more as a density."
+        );
+
     /// <summary>Adds a segment and a break after it to a polyline that holds many (design §5.5.3).</summary>
     internal static int Segment(Span<Vector2> buffer, int count, float x0, float y0, float x1, float y1)
     {
@@ -816,7 +917,7 @@ internal sealed class RulePlan : LayerPlan
     private long _checked = -1;
 
     public RulePlan(RuleLayerSpec spec, RowRange rows)
-        : base(spec, rows) => SetColumns(Channel(spec).Column);
+        : base(spec, rows) => SetColumns(AndColors(Channel(spec).Column));
 
     private static ColumnRef Channel(RuleLayerSpec rule) => rule.X.IsDefault ? rule.Y : rule.X;
 
@@ -875,6 +976,31 @@ internal sealed class RulePlan : LayerPlan
         var first = column.LowerBound(boundaries[0], origin, Rows);
         var end = column.LowerBound(boundaries[^1], origin, Rows);
         var (from, to) = ((float)across.Offset, (float)(across.Offset + across.Size));
+        if (ElementColors is { } colors)
+        {
+            // A color a rule cannot join a pixel column (design §4.1 "線分ごとの色", row R3e4): each rule in view, up to the cap.
+            if (end - first > MaxElements)
+            {
+                ErrorBarPlan.ThrowTooManyColored(end - first, "rules");
+            }
+
+            var space = context.ElementLineSpace((int)(end - first));
+            var n = 0;
+            for (var i = first; i < end; i++)
+            {
+                var at = (float)(vertical ? context.ElementX(column, i) : context.ElementY(column, i));
+                if (float.IsFinite(at) && ElementColor(colors, i) is { } color)
+                {
+                    space[n++] = vertical
+                        ? new ElementLineRecord(new Vector2(at, from), new Vector2(at, to), 0, RenderList.PackPremultiplied(color))
+                        : new ElementLineRecord(new Vector2(from, at), new Vector2(to, at), 0, RenderList.PackPremultiplied(color));
+                }
+            }
+
+            context.DrawElementLines(space[..n], 1, Stroke(rule.Style));
+            return;
+        }
+
         var many = end - first > 4L * axis.Size;
         var buffer = context.Points(3 * (int)(many ? axis.Size : end - first));
         var count = 0;
@@ -994,7 +1120,7 @@ internal sealed class RectPlan : LayerPlan
 internal sealed class SegmentPlan : LayerPlan
 {
     public SegmentPlan(SegmentLayerSpec spec, RowRange rows)
-        : base(spec, rows) => SetColumns(spec.X.Column, spec.Y.Column, spec.XEnd.Column, spec.YEnd.Column);
+        : base(spec, rows) => SetColumns(AndColors(spec.X.Column, spec.Y.Column, spec.XEnd.Column, spec.YEnd.Column));
 
     /// <summary>Gets the number of rows the last recording mapped: the part's own (Issue #459). Tests only.</summary>
     internal long MappedRows { get; private set; }
@@ -1019,6 +1145,31 @@ internal sealed class SegmentPlan : LayerPlan
         var ys0 = context.ElementPixels(segment.Y.Column, ofX: false, 1, start, length);
         var xs1 = context.ElementPixels(segment.XEnd.Column, ofX: true, 2, start, length);
         var ys1 = context.ElementPixels(segment.YEnd.Column, ofX: false, 3, start, length);
+        if (ElementColors is { } colors)
+        {
+            // Each segment in its own color, in the rows' order (design §4.1 "線分ごとの色", row R3e4): the compile holds
+            // the layer to 131,072 elements.
+            var space = context.ElementLineSpace(length);
+            var n = 0;
+            for (var i = 0; i < length; i++)
+            {
+                var (a, b) = (new Vector2((float)xs0[i], (float)ys0[i]), new Vector2((float)xs1[i], (float)ys1[i]));
+                if (
+                    float.IsFinite(a.X)
+                    && float.IsFinite(a.Y)
+                    && float.IsFinite(b.X)
+                    && float.IsFinite(b.Y)
+                    && ElementColor(colors, start + i) is { } color
+                )
+                {
+                    space[n++] = new ElementLineRecord(a, b, 0, RenderList.PackPremultiplied(color));
+                }
+            }
+
+            context.DrawElementSegments(space[..n], Stroke(segment.Style));
+            return;
+        }
+
         var buffer = context.Points(3 * length);
         var count = 0;
         for (var i = 0; i < length; i++)
@@ -1027,7 +1178,7 @@ internal sealed class SegmentPlan : LayerPlan
             count = ErrorBarPlan.Segment(buffer, count, (float)xs0[i], (float)ys0[i], (float)xs1[i], (float)ys1[i]);
         }
 
-        context.DrawPolyline(buffer[..count], Stroke(segment.Style));
+        context.DrawSegments(buffer[..count], Stroke(segment.Style));
     }
 }
 
