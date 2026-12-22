@@ -20,20 +20,21 @@ public sealed class FollowTests
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - A line with default axes, a line on secondary x and y scales, 1,000 rows drawn; every axis given a view.
+    /// - A line, a line on secondary x and y scales, all four with nice, 1,000 rows drawn; every axis given a view.
     ///
     /// Steps:
-    /// - 10 times: append 700 rows and draw a frame; draw a frame with no new row. Then resize the target and draw.
+    /// - 10 times: append 700 rows and draw a frame; draw a frame with no new row. Then draw at another size, and
+    ///   set the spec with a wider padding once the rows are ones whose range nice widens otherwise in the smaller panel.
     ///
     /// Expected:
     /// - Before the views, one notice. After each append, one notice, and the four ranges are the ones a new engine with no view
     ///   draws over a table built whole of the rows; no ViewChanged, and the views stay. No notice without rows. After the
-    ///   resize, the ranges of a new engine of that size.
+    ///   resize and the new padding, the ranges of a new engine of that size and padding.
     /// </remarks>
     [Fact]
     public void FullRange_OfAxesWithViews_IsThatOfAllTheRows()
     {
-        using var f = new Fixture(s => Secondary(s));
+        using var f = new Fixture(s => Nice(s, Theme.Light));
         Assert.Equal(1, f.FullChanges);
         f.Engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(10, 20), ViewRange.FromValues(-1, 1)));
         f.Frame();
@@ -45,7 +46,7 @@ public sealed class FollowTests
             f.Append(700);
             f.Frame();
             Assert.Equal(told + 1, f.FullChanges);
-            AssertFull(f, 640, 360);
+            AssertFull(f, 640, 360, Theme.Light);
             f.Frame();
             Assert.Equal(told + 1, f.FullChanges);
         }
@@ -53,18 +54,40 @@ public sealed class FollowTests
         Assert.Equal((views, notices), (f.View(), f.ViewChanges));
         f.Engine.Resize(200, 150, 1);
         f.Frame();
-        AssertFull(f, 200, 150);
+        AssertFull(f, 200, 150, Theme.Light);
 
-        static void AssertFull(Fixture f, int width, int height)
+        f.Engine.Resize(640, 360, 1);
+        f.Frame();
+        var wide = Theme.Light with { Padding = 150 };
+        while (Whole(f, 640, 360, wide).SequenceEqual(Whole(f, 640, 360, Theme.Light)))
+        {
+            f.Append(100);
+            f.Frame();
+        }
+
+        f.Engine.SetPlot(Nice(f.Table, wide));
+        f.Frame();
+        Assert.Equal(views, f.View());
+        AssertFull(f, 640, 360, wide);
+
+        static PlotSpec Nice(DataTable table, Theme theme)
+        {
+            var nice = Scale.Linear() with { Nice = true };
+            return Secondary(table) with { ScaleX = nice, ScaleY = nice, ScaleX2 = nice, ScaleY2 = nice, Theme = theme };
+        }
+
+        static ViewRange[] Ranges(PlotEngine engine) =>
+            [.. ((ViewAxes[])[ViewAxes.X, ViewAxes.Y, ViewAxes.X2, ViewAxes.Y2]).Select(axis => engine.FullRange(Panel, axis))];
+
+        static ViewRange[] Whole(Fixture f, int width, int height, Theme theme)
         {
             using var whole = new PlotEngine(new NullBackend(), width, height, 1, f.Pool) { WaitsForIndexes = true };
-            whole.SetPlot(Secondary(f.Source.Whole(0, f.Rows)));
+            whole.SetPlot(Nice(f.Source.Whole(0, f.Rows), theme));
             whole.RenderFrame();
-            foreach (var axis in (ViewAxes[])[ViewAxes.X, ViewAxes.Y, ViewAxes.X2, ViewAxes.Y2])
-            {
-                Assert.Equal(whole.FullRange(Panel, axis), f.Engine.FullRange(Panel, axis));
-            }
+            return Ranges(whole);
         }
+
+        static void AssertFull(Fixture f, int width, int height, Theme theme) => Assert.Equal(Whole(f, width, height, theme), Ranges(f.Engine));
     }
 
     /// <summary>
@@ -205,14 +228,14 @@ public sealed class FollowTests
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - A line over stored doubles, an evenly spaced x, a long x past 2^53, doubles on a log scale, and doubles on a reversed
+    /// - x scales with nice. A line over stored doubles, an evenly spaced x, a long x past 2^53, doubles on a log scale, and doubles on a reversed
     ///   scale; the latest width set before the first frame.
     ///
     /// Steps:
     /// - Draw 50 rows, whose x are narrower than the width; append 900 rows 5 times, a frame each.
     ///
     /// Expected:
-    /// - The x shown is [last − width, last], the integers exact; on a log scale, the logarithms of these, or the data's low end
+    /// - The x shown is [last − width, last] though the scale has nice, the integers exact; on a log scale, the logarithms of these, or the data's low end
     ///   while last − width is not above 0. The y is the full one.
     /// </remarks>
     [Theory]
@@ -224,7 +247,17 @@ public sealed class FollowTests
     public void LatestWidth_EndsAtTheLastRow(string kind)
     {
         const double Width = 80;
-        using var f = new Fixture(s => OfKind(s, kind), rows: 50, follow: XFollow.LatestWidth(Width));
+        using var f = new Fixture(
+            s =>
+                OfKind(s, kind) is { ScaleX: ContinuousScaleSpec x } spec
+                    ? spec with
+                    {
+                        ScaleX = x with { Nice = true },
+                    }
+                    : throw new InvalidOperationException(),
+            rows: 50,
+            follow: XFollow.LatestWidth(Width)
+        );
         for (var i = 0; i < 6; i++)
         {
             var (last, first) = (f.Rows - 1, 0);
@@ -322,9 +355,9 @@ public sealed class FollowTests
     {
         var y = scale switch
         {
-            "zero" => Scale.Linear() with { Zero = true },
+            "zero" => Scale.Linear() with { Zero = true, Nice = true },
             "given" => Scale.Linear().WithDomain(-3, 3),
-            _ => Scale.Linear(),
+            _ => Scale.Linear() with { Nice = true },
         };
         PlotSpec Make(DataTable table) => Line(table) with { ScaleY = y };
         using var f = new Fixture(Make, follow: XFollow.LatestWidth(100), fits: true);

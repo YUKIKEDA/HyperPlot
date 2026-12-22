@@ -250,8 +250,8 @@ internal sealed partial class PlotPlan
                     : renew ? _guides.WithNice(axis, all, spec.Theme)
                     : full;
                 var other =
-                    unviewed == all ? one
-                    : (home.Viewed & bit) != 0 ? unviewed
+                    (home.Viewed & bit) != 0 ? unviewed
+                    : unviewed == all ? one
                     : nice ? axis.FinalDomain
                     : renew ? _guides.WithNice(axis, unviewed, spec.Theme)
                     : homeRange;
