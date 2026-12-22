@@ -104,7 +104,9 @@ internal static class ElementsScene
             for (var repeat = 0; repeat < Repeats; repeat++)
             {
                 Settle(engine, View(12, 0.0001));
-                settles[repeat] = Settle(engine, View(zoom, 0));
+
+                // A place of its own for each repeat, so that no picture made before is the view's.
+                settles[repeat] = Settle(engine, View(zoom, 0.001 * (repeat + 1) * Math.Pow(2, -zoom)));
                 var layer = (IndexedElementPlan)engine.Plan!.Layers[0];
                 elements = layer.Panel.ShowsElements;
                 if (elements || layer.Panel.Pictures.Shown is not { } picture)
