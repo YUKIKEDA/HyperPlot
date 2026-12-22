@@ -199,7 +199,7 @@ internal sealed unsafe partial class SpatialCopy : IDisposable
 
     /// <summary>Returns the bytes of one element of a region.</summary>
     /// <param name="region">The region.</param>
-    /// <returns>1, 4, or 8.</returns>
+    /// <returns>1, 4, or 8, or 12 for the positions of an octree.</returns>
     public int Width(int region) => _widths[region];
 
     /// <summary>Returns one region as elements of its width.</summary>
@@ -245,6 +245,9 @@ internal sealed unsafe partial class SpatialCopy : IDisposable
                     break;
                 case sizeof(uint):
                     Fill(GetRegion<uint>(region), source, first, count);
+                    break;
+                case OctreePosition.Size:
+                    Fill(GetRegion<OctreePosition>(region), source, first, count);
                     break;
                 default:
                     Fill(GetRegion<ulong>(region), source, first, count);

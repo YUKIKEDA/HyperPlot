@@ -79,6 +79,23 @@ internal static class ThrowHelper
 
     [DoesNotReturn]
     [StackTraceHidden]
+    internal static void ThrowOctreeColumnsDiffer(long expected, long length) =>
+        throw new ArgumentException($"A column has {length} rows and the x column {expected}: the columns of an octree are of one length.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowOctreeRowsTooMany(long rows) =>
+        throw new ArgumentException($"An octree holds at most {OctreeInput.MostRows} rows, and the input has {rows}.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowOctreeTuningInvalid(OctreeTuning tuning) =>
+        throw new ArgumentException(
+            $"A leaf of {tuning.LeafCapacity} points, a grid of 2^{tuning.ThinningBits} cells a side, or a bucket of {tuning.BucketTarget} points is out of its range."
+        );
+
+    [DoesNotReturn]
+    [StackTraceHidden]
     internal static void ThrowSpatialColumnsDiffer(long x, long y) =>
         throw new ArgumentException($"The x column has {x} rows and the y column has {y}: the columns of a spatial tile index are of one length.");
 
