@@ -25,8 +25,10 @@ using HyperPlot.Samples;
 //     x and y files of HyperPlot.DataPath's generate-points (DensityScene).
 //   <dir>/HyperPlot.E2E.exe category-density <count> <categories>: the scene of the
 //     composited densities of a split layer of row R3d1 instead, with no data file (CategoryDensityScene).
-//   <dir>/HyperPlot.E2E.exe depth-3d <time|order> ...: the scene of the lines and markers in three dimensions of row K1b
+//   <dir>/HyperPlot.E2E.exe depth-3d <time|passes|order> ...: the scene of the lines and markers in three dimensions of row K1b
 //     instead, with no data file (Depth3DScene).
+//   <dir>/HyperPlot.E2E.exe space-3d <line|point> <walk|face|half> ...: the engine's frames of a spec in three dimensions of row
+//     K1c instead, with no data file (Space3DScene).
 //   <dir>/HyperPlot.E2E.exe wheel-after-hover <labels> <hover frames> [cycles]: the wheel frame after hover frames of PR
 //     #511 instead, with no data file (WheelAfterHoverScene).
 //   <dir>/HyperPlot.E2E.exe hittest <folder for the data files> <count> <uniform|cluster> [reference seconds a line]
@@ -202,6 +204,13 @@ if (args.Length > 0 && args[0] == "depth-3d")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.Depth3DScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "space-3d")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.Space3DScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "selection")
