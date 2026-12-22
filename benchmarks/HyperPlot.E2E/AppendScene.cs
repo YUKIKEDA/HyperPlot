@@ -119,7 +119,9 @@ internal static class AppendScene
                     else
                     {
                         watch.Signal(number);
-                        frames.Add(new Frame(number, RowsDrawn(engine.Plan!), presented, Stopwatch.GetElapsedTime(start, presented).TotalMilliseconds));
+                        frames.Add(
+                            new Frame(number, RowsDrawn(engine.Plan!), presented, Stopwatch.GetElapsedTime(start, presented).TotalMilliseconds)
+                        );
                         unsteady += engine.IsProvisional && f >= Warmup ? 1 : 0;
                         var now = Labels(engine);
                         if (f >= Warmup)
