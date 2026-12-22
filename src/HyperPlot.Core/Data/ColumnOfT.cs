@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace HyperPlot;
 
@@ -222,6 +223,20 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
 
     /// <inheritdoc />
     internal override string KindName => $"Column<{typeof(T).Name}>";
+
+    /// <inheritdoc />
+    internal override bool IsMapped => StorageKind == ColumnStorageKind.MemoryMapped;
+
+    /// <inheritdoc />
+    internal override StoredKind StoredKind =>
+        typeof(T) == typeof(float) ? StoredKind.Single
+        : typeof(T) == typeof(double) ? StoredKind.Double
+        : typeof(T) == typeof(int) ? StoredKind.Int32
+        : typeof(T) == typeof(long) ? StoredKind.Int64
+        : StoredKind.Byte;
+
+    /// <inheritdoc />
+    internal override ReadOnlySpan<byte> GetChunkBytes(int chunk) => MemoryMarshal.AsBytes(GetChunk(chunk));
 
     /// <inheritdoc />
     internal override bool TryGetRange(out ScaleEnd min, out ScaleEnd max)

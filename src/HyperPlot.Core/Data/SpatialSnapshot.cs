@@ -8,12 +8,7 @@ namespace HyperPlot;
 /// 0 to 8, or the counts, the table, and the copy. A snapshot is not written after the index publishes it, so a query
 /// reads it without a lock, without allocating, and in a time that does not grow with the number of points.
 /// </summary>
-/// <remarks>
-/// <see cref="SpatialIndex.Acquire"/> and <see cref="Release"/> are called in pairs, and a snapshot is not touched after
-/// its <see cref="Release"/>: the table and the copy are freed when the last borrower has released it. A borrowed
-/// snapshot stays readable when the index replaces it and when the index is disposed.
-/// </remarks>
-internal abstract unsafe class SpatialSnapshot
+internal abstract unsafe class SpatialSnapshot : IndexSnapshot
 {
     /// <summary>The deepest level whose counts a coarse snapshot holds.</summary>
     internal const int CoarseLevel = 8;
@@ -68,8 +63,6 @@ internal abstract unsafe class SpatialSnapshot
     // The table, which this snapshot owns from the end of its constructor to Free. Every read goes through Rows.
     private SpatialRow* _rows;
     private int _rowCount;
-    private int _references = 1;
-    private int _freed;
     private DensityTiles? _tiles;
     private ResidentCell[] _cells = [];
 
@@ -77,6 +70,7 @@ internal abstract unsafe class SpatialSnapshot
     /// <param name="owner">The index.</param>
     /// <param name="rowsRead">The number of rows the index reads, which <see cref="Count"/> answers as touching.</param>
     private protected SpatialSnapshot(SpatialIndex owner, long rowsRead)
+        : base(owner.Pool)
     {
         _owner = owner;
         _rowsRead = rowsRead;
@@ -91,6 +85,7 @@ internal abstract unsafe class SpatialSnapshot
     /// <param name="owner">The index.</param>
     /// <param name="contents">What the build counted.</param>
     private protected SpatialSnapshot(SpatialIndex owner, in Contents contents)
+        : base(owner.Pool)
     {
         _owner = owner;
         _coarse = contents.Coarse;
@@ -194,14 +189,14 @@ internal abstract unsafe class SpatialSnapshot
     /// <summary>Gets a value indicating whether the index found the range of y itself: no point of the copy lies outside it.</summary>
     internal bool FoundYRange => _clipsY;
 
-    /// <summary>Gets a value indicating whether the versions the build recorded are the columns' versions now.</summary>
-    internal bool MatchesColumns => _xVersion == _owner.X.Version && _yVersion == _owner.Y.Version;
+    /// <inheritdoc />
+    internal override bool IsFull => Stage == SpatialStage.Full;
 
-    /// <summary>Gets a value indicating whether the table and the copy were freed. The tests count the frees with it.</summary>
-    internal bool IsFreed => Volatile.Read(ref _freed) != 0;
+    /// <inheritdoc />
+    internal override bool MatchesColumns => _xVersion == _owner.X.Version && _yVersion == _owner.Y.Version;
 
-    /// <summary>Gets or sets the snapshot that was queued for freeing before this one. Only the pool's queue uses it.</summary>
-    internal SpatialSnapshot? NextFree { get; set; }
+    /// <inheritdoc />
+    private protected override bool OwnsMemory => _rows != null || _copy != null;
 
     /// <summary>Gets the first row the index reads: the row of the point whose original position is 0.</summary>
     private protected long FirstRow => _owner.Input.Rows.Start;
@@ -624,54 +619,6 @@ internal abstract unsafe class SpatialSnapshot
         search.Consider(ref screen, cell, xs[0], ys[0], position);
     }
 
-    /// <summary>
-    /// Gives back what <see cref="SpatialIndex.Acquire"/> lent. The snapshot is not touched after this call. When the
-    /// last borrower releases a snapshot that the index has replaced, a worker frees its table and its copy; when the
-    /// pool is disposed, this call frees them.
-    /// </summary>
-    public void Release()
-    {
-        if (Interlocked.Decrement(ref _references) == 0 && (_rows != null || _copy != null))
-        {
-            _owner.Pool.QueueFree(this);
-        }
-    }
-
-    /// <summary>Adds a borrower when the snapshot still has one (design §3.4 "参照の数").</summary>
-    /// <returns><see langword="false"/> when the last reference was given back, so that the caller reads the index's snapshot again.</returns>
-    internal bool TryAddReference()
-    {
-        var seen = Volatile.Read(ref _references);
-        while (seen > 0)
-        {
-            var was = Interlocked.CompareExchange(ref _references, seen + 1, seen);
-            if (was == seen)
-            {
-                return true;
-            }
-
-            seen = was;
-        }
-
-        return false;
-    }
-
-    /// <summary>Frees the table, the copy, and the density tiles. Only the first call does it.</summary>
-    internal void Free()
-    {
-        if (Interlocked.Exchange(ref _freed, 1) != 0)
-        {
-            return;
-        }
-
-        // Nothing reads the snapshot any more: its references are 0, or it was never published.
-        _rowCount = 0;
-        NativeMemory.AlignedFree(_rows);
-        _rows = null;
-        _copy?.Dispose();
-        _tiles?.Dispose();
-    }
-
     /// <summary>Gives the snapshot its density tiles, which it owns from here on. The build calls it once, while it borrows the snapshot.</summary>
     /// <param name="tiles">The tiles.</param>
     internal void AttachTiles(DensityTiles tiles) => Volatile.Write(ref _tiles, tiles);
@@ -710,6 +657,16 @@ internal abstract unsafe class SpatialSnapshot
     /// <param name="level">The level, from 0 to <see cref="CoarseLevel"/>.</param>
     /// <returns>The index of the level's first cell.</returns>
     internal static int LevelOffset(int level) => ((1 << (2 * level)) - 1) / 3;
+
+    /// <summary>Frees the table, the copy, and the density tiles.</summary>
+    private protected override void FreeCore()
+    {
+        _rowCount = 0;
+        NativeMemory.AlignedFree(_rows);
+        _rows = null;
+        _copy?.Dispose();
+        _tiles?.Dispose();
+    }
 
     /// <summary>Reads points of the copy as the stored types.</summary>
     /// <param name="copy">The copy.</param>
