@@ -5,7 +5,11 @@ namespace HyperPlot;
 /// several workers, and a completion when the last one returns. The compile starts it and waits; it is not on the frame
 /// path.
 /// </summary>
-internal sealed class ChunkWork(PlotWorkerPool pool, int chunks, Action<int> build) : PoolWork
+/// <param name="pool">The pool.</param>
+/// <param name="chunks">The number of calls.</param>
+/// <param name="build">The delegate.</param>
+/// <param name="first">Whether the workers take the calls before those of a build that runs, as they take what a frame asked for.</param>
+internal sealed class ChunkWork(PlotWorkerPool pool, int chunks, Action<int> build, bool first = false) : PoolWork
 {
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly int _chunks = chunks;
@@ -19,7 +23,7 @@ internal sealed class ChunkWork(PlotWorkerPool pool, int chunks, Action<int> bui
 
     private protected override int TryTake(bool requestedOnly)
     {
-        if (requestedOnly)
+        if (requestedOnly && !first)
         {
             return -1;
         }
