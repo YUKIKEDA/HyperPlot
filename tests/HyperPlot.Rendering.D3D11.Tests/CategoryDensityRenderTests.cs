@@ -271,6 +271,70 @@ public sealed class CategoryDensityRenderTests
     }
 
     /// <summary>
+    /// A selection fades the composited density once: outside its region the opacity is a fifth, inside it is as without a
+    /// selection, and the mean color and the top of the scale do not change (design §5.5.2 "行 R3d1 のカテゴリの密度の合成",
+    /// §6.4 "密度の強調").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The two categories of the random grids, whole view; Linear; Opacity 0.8. A transparent foreground, so that the
+    ///   selection's own fill adds nothing.
+    ///
+    /// Steps:
+    /// - Draw, select the case's rectangle or triangle, whose edges pass no pixel's center within a hundredth of a pixel but
+    ///   for the triangle's slope, draw again, and compare every pixel of the panel with the count.
+    ///
+    /// Expected:
+    /// - Each channel is within 1 of 255 of the expected value, over black and over white, with a fifth of the opacity where the
+    ///   pixel's center is outside. Pixels within a pixel of the slope are left out, where the mask decides.
+    /// </remarks>
+    /// <param name="lasso">Whether the region is the triangle, whose mask the resolve reads, or the rectangle.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Selection_FadesTheResolveOutsideTheRegionOnce(bool lasso)
+    {
+        using var pool = new PlotWorkerPool(4);
+        int[][] grids = [Pattern(1), Pattern(2)];
+        using var data = new GridData(grids);
+        var view = new View(-3.1, 259.7, -2.3, 258.9);
+        var spec = data.Spec(p => p with { ColorBy = data.Kind, DensityNorm = DensityNorm.Linear, Opacity = 0.8 }, view, [Orange, Blue]);
+        spec = spec with { Theme = spec.Theme with { Foreground = default } };
+
+        // The region's box in pixels, and its ranges of data.
+        var (left, right, top, bottom) = (90.25, 300.25, 60.25, 240.25);
+        var x = ViewRange.FromValues(view.X0 + (left / view.PerUnitX), view.X0 + (right / view.PerUnitX));
+        var y = ViewRange.FromValues(view.Y1 - (bottom / view.PerUnitY), view.Y1 - (top / view.PerUnitY));
+        var panel = new PanelId(0, 0);
+        var selection = lasso ? Selection2D.Lasso(panel, x, y, [new(0, 0), new(1, 0), new(0, 1)]) : Selection2D.Rectangle(panel, x, y);
+
+        var drawn = Draw(spec, pool, plan => Assert.Equal(1, Assert.Single(plan.List.DensityResolves.ToArray()).Highlight), selection);
+
+        var sums = Sums(grids, [Orange, Blue], view);
+        var largest = sums.Max(s => s.Sum);
+        var (inside, outside) = (0, 0);
+        for (var i = 0; lasso && i < sums.Length; i++)
+        {
+            sums[i] = Math.Abs(Slope(i)) * 180 < 2 ? default(Pixel) with { Sum = double.NaN } : sums[i];
+        }
+
+        AssertPixels(drawn, sums, DensityNorm.Linear, largest, opacity: 0.8, Outside);
+        Assert.True(inside > 1000 && outside > 1000);
+
+        // 0 on the triangle's slope, from its lower left corner's side negative; the shares of the box's sides at the center.
+        double Slope(int i) => ShareX(i) + ShareY(i) - 1;
+        double ShareX(int i) => ((i % Width) + 0.5 - left) / (right - left);
+        double ShareY(int i) => (bottom - ((i / Width) + 0.5)) / (bottom - top);
+
+        bool Outside(int i)
+        {
+            var holds = ShareX(i) is >= 0 and <= 1 && ShareY(i) is >= 0 and <= 1 && (!lasso || Slope(i) < 0);
+            _ = holds ? inside++ : outside++;
+            return !holds;
+        }
+    }
+
+    /// <summary>
     /// The float32 sums are made only by a category density, and a device made again after a loss makes them again and draws
     /// the same pixels (design §5.5.2 "積み方", invariant 10).
     /// </summary>
@@ -428,7 +492,7 @@ public sealed class CategoryDensityRenderTests
         static bool OnEdge(double value) => Math.Abs(Math.Round(value) - value) < 1e-3;
     }
 
-    private static void AssertPixels(Drawn drawn, Pixel[] sums, DensityNorm norm, double top, double opacity)
+    private static void AssertPixels(Drawn drawn, Pixel[] sums, DensityNorm norm, double top, double opacity, Func<int, bool>? faded = null)
     {
         var compared = 0;
         for (var i = 0; i < sums.Length; i++)
@@ -446,7 +510,7 @@ public sealed class CategoryDensityRenderTests
                 DensityNorm.Cbrt => Math.Cbrt(sum.Sum / top),
                 _ => Math.Log(1 + sum.Sum) / Math.Log(1 + top),
             };
-            var alpha = t * opacity;
+            var alpha = t * opacity * (faded?.Invoke(i) == true ? 0.2 : 1);
             var at = i * 4;
             foreach (var (pixels, back) in new[] { (drawn.Black, 0), (drawn.White, 255) })
             {
@@ -484,9 +548,9 @@ public sealed class CategoryDensityRenderTests
     /// <summary>
     /// Draws a spec over black and over white, each on a device of its own, and returns the panel's pixels: the target is
     /// wider than the panel by the legend, so that every spec's panel is <see cref="Width"/> × <see cref="Height"/>.
-    /// A check reads the plan before it is disposed.
+    /// A check reads the plan before it is disposed. With a selection, an engine draws the spec and then the selection.
     /// </summary>
-    private static Drawn Draw(PlotSpec spec, PlotWorkerPool pool, Action<PlotPlan>? check = null)
+    private static Drawn Draw(PlotSpec spec, PlotWorkerPool pool, Action<PlotPlan>? check = null, Selection2D? selection = null)
     {
         return new Drawn(Over(new Color(0, 0, 0, 255)), Over(new Color(255, 255, 255, 255)));
 
@@ -497,14 +561,31 @@ public sealed class CategoryDensityRenderTests
             using var probe = new HeadlessRenderer(backend, Width, Height, pool);
             probe.Render(over);
             var wide = Width + Width - probe.Plan!.Guides.PanelAt(0).Width;
-            using var renderer = new HeadlessRenderer(backend, wide, Height, pool);
-            renderer.Render(over);
-            Assert.False(renderer.IsProvisional);
-            check?.Invoke(renderer.Plan!);
-            var guide = renderer.Plan!.Guides.PanelAt(0);
-            Assert.Equal((0, 0, Width, Height), (guide.Left, guide.Top, guide.Width, guide.Height));
             var target = new byte[wide * Height * 4];
-            renderer.Target.ReadPixels(target);
+            if (selection is null)
+            {
+                using var renderer = new HeadlessRenderer(backend, wide, Height, pool);
+                renderer.Render(over);
+                Assert.False(renderer.IsProvisional);
+                Check(renderer.Plan!);
+                renderer.Target.ReadPixels(target);
+            }
+            else
+            {
+                using var engine = new PlotEngine(backend, wide, Height, 1, pool) { WaitsForIndexes = true };
+                engine.SetPlot(over);
+                engine.RenderFrame();
+                engine.Select(selection);
+                for (var i = 0; i < 200 && (i == 0 || engine.IsProvisional); i++)
+                {
+                    engine.RenderFrame();
+                }
+
+                Assert.False(engine.IsProvisional);
+                Check(engine.Plan!);
+                engine.ReadPixels(target);
+            }
+
             var pixels = new byte[Width * Height * 4];
             for (var y = 0; y < Height; y++)
             {
@@ -512,6 +593,13 @@ public sealed class CategoryDensityRenderTests
             }
 
             return pixels;
+        }
+
+        void Check(PlotPlan plan)
+        {
+            check?.Invoke(plan);
+            var guide = plan.Guides.PanelAt(0);
+            Assert.Equal((0, 0, Width, Height), (guide.Left, guide.Top, guide.Width, guide.Height));
         }
     }
 
