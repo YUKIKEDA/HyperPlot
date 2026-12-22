@@ -17,6 +17,14 @@ public enum Sink
 
     /// <summary>+1 at each pixel; the grid is by columns, so that the rows of an interval are contiguous.</summary>
     Touch,
+
+    /// <summary>
+    /// Normalized: a series weighs 1 in every pixel column it crosses inside the view, spread evenly over the visible pixels it
+    /// covers there (Moritz and Fisher, DenseLines). Fixed point, 32 bits, 2^-18 a unit: the weight of a pixel is rounded once
+    /// and the same integer is added and taken away, so every sum returns to exactly 0. A series' column total is off by at
+    /// most n / 2 units for n covered pixels (0.21 % at 1,080); 16,383 series fit.
+    /// </summary>
+    Norm,
 }
 
 public unsafe struct Walker(double* b, int w, int h, short* grid, Sink sink)
@@ -31,6 +39,7 @@ public unsafe struct Walker(double* b, int w, int h, short* grid, Sink sink)
     double _lo, _hi;         // extent of the open piece in its column
     int _pendCol = -1, _pend;
     int[] _rows = new int[128];
+    public const int One = 1 << 18;
     public long Deposits, Rows, Points;
 
     public void Break()
@@ -136,7 +145,7 @@ public unsafe struct Walker(double* b, int w, int h, short* grid, Sink sink)
 
         if (_pend == 1)
         {
-            Deposit(_pendCol, _rows[0], _rows[1]);
+            Deposit(_pendCol, _rows[0], _rows[1], _rows[1] - _rows[0] + 1);
             _pend = 0;
             return;
         }
@@ -155,26 +164,36 @@ public unsafe struct Walker(double* b, int w, int h, short* grid, Sink sink)
             pairs[j + 1] = it;
         }
 
-        var (a, z) = pairs[0];
-        foreach (var (p, q) in pairs[1..])
+        // Merged in place, so that the pixels covered are known before the first deposit.
+        var m = 0;
+        for (var i = 1; i < pairs.Length; i++)
         {
-            if (p <= z + 1)
+            if (pairs[i].A <= pairs[m].B + 1)
             {
-                z = Math.Max(z, q);
+                pairs[m].B = Math.Max(pairs[m].B, pairs[i].B);
             }
             else
             {
-                Deposit(_pendCol, a, z);
-                (a, z) = (p, q);
+                pairs[++m] = pairs[i];
             }
         }
 
-        Deposit(_pendCol, a, z);
+        var covered = 0;
+        foreach (var (p, q) in pairs[..(m + 1)])
+        {
+            covered += q - p + 1;
+        }
+
+        foreach (var (p, q) in pairs[..(m + 1)])
+        {
+            Deposit(_pendCol, p, q, covered);
+        }
+
         _pend = 0;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    void Deposit(int col, int first, int last)
+    void Deposit(int col, int first, int last, int covered)
     {
         Deposits++;
         Rows += last - first + 1;
@@ -182,6 +201,13 @@ public unsafe struct Walker(double* b, int w, int h, short* grid, Sink sink)
         {
             _g[((long)first * _w) + col]++;
             _g[((long)(last + 1) * _w) + col]--;
+        }
+        else if (_sink == Sink.Norm)
+        {
+            var q = (One + (covered >> 1)) / covered;
+            var g = (int*)_g;
+            g[((long)first * _w) + col] += q;
+            g[((long)(last + 1) * _w) + col] -= q;
         }
         else
         {

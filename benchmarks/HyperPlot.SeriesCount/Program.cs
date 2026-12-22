@@ -26,6 +26,9 @@ switch (args[0])
     case "png":
         Png(args[1]);
         break;
+    case "norm-time":
+        Compare3();
+        break;
     case "beat":
         Beat();
         break;
@@ -164,53 +167,133 @@ void Time(string size, double budget)
     Console.WriteLine($"# seconds {clock.Elapsed.TotalSeconds:F0}");
 }
 
-// The stripes that the rows' x positions make against the pixel columns: the sum of each pixel column over its mean in a
-// window of 121 columns, over the inner columns: the 1st and 99th percentile, less 1.
+// The stripes that the rows' x positions make against the pixel columns. For each pixel column: the sum, the largest value,
+// and the median of the values above 0; each over its mean in a window of 121 columns, over the inner columns: the 1st and
+// 99th percentile, less 1.
 void Beat()
 {
-    Console.WriteLine("kind,rows_per_series,x,quantity,p1_pct,p99_pct");
+    Console.WriteLine("kind,series,rows_per_series,x,measure,total_p1,total_p99,largest_p1,largest_p99,median_p1,median_p99");
     using var view = new View(W, H, Workers);
+    var keys = new List<SceneKey> { new("mixed", 10_000, 20_000_000, false) };
     foreach (var kind in new[] { "noisy-band", "smooth-band" })
     {
         foreach (var n in new[] { 500, 1000, 2000, 4000, 7600, 10_000, 100_000 })
         {
-            foreach (var stored in new[] { false, true })
-            {
-                using var scene = new Scene(new(kind, 1000, 1000L * n, stored));
-                var count = Array.ConvertAll(view.Run(scene, full, new(Source.M4, Sink.Diff), false, Workers).Count, x => (double)x);
-                foreach (var (name, grid) in new[] { ("count", count), ("length", Picture.Additive(scene, full, W, H, Workers)) })
-                {
-                    var sums = new double[W];
-                    for (var i = 0; i < grid.Length; i++)
-                    {
-                        sums[i % W] += grid[i];
-                    }
-
-                    var ratios = new List<double>();
-                    for (var c = 60; c < W - 60; c++)
-                    {
-                        ratios.Add((sums[c] / sums.AsSpan(c - 60, 121).ToArray().Average()) - 1);
-                    }
-
-                    ratios.Sort();
-                    Console.WriteLine($"{kind},{n},{(stored ? "stored (own x)" : "uniform (shared x)")},{name},{100 * ratios[ratios.Count / 100]:F1},{100 * ratios[ratios.Count * 99 / 100]:F1}");
-                }
-            }
+            keys.Add(new(kind, 1000, 1000L * n, false));
+            keys.Add(new(kind, 1000, 1000L * n, true));
         }
     }
+
+    foreach (var key in keys)
+    {
+        using var scene = new Scene(key);
+        var three = Three(view, scene, true);
+        foreach (var (name, grid) in new[] { ("count", three[0]), ("normalized", three[1]), ("additive", three[2]) })
+        {
+            var stats = new[] { new double[W], new double[W], new double[W] };
+            var some = new List<double>();
+            for (var c = 0; c < W; c++)
+            {
+                some.Clear();
+                for (var y = 0; y < H; y++)
+                {
+                    var value = grid[(y * W) + c];
+                    if (value > 0)
+                    {
+                        some.Add(value);
+                    }
+                }
+
+                some.Sort();
+                (stats[0][c], stats[1][c], stats[2][c]) = (some.Sum(), some[^1], some[some.Count / 2]);
+            }
+
+            var text = "";
+            foreach (var stat in stats)
+            {
+                var ratios = new List<double>();
+                for (var c = 60; c < W - 60; c++)
+                {
+                    ratios.Add((stat[c] / stat.AsSpan(c - 60, 121).ToArray().Average()) - 1);
+                }
+
+                ratios.Sort();
+                text += $",{100 * ratios[ratios.Count / 100]:F1},{100 * ratios[ratios.Count * 99 / 100]:F1}";
+            }
+
+            Console.WriteLine($"{key.Kind},{key.Series},{scene.N},{(key.Stored ? "own" : "shared")},{name}{text}");
+        }
+    }
+}
+
+// Count, normalized, additive; checks that the first two touch the same pixels and, when every series crosses every column
+// inside the view, that a normalized column totals the number of series but for the rounding.
+double[][] Three(View view, Scene scene, bool whole)
+{
+    var count = Array.ConvertAll(view.Run(scene, full, new(Source.M4, Sink.Diff), false, Workers).Count, x => (double)x);
+    view.Run(scene, full, new(Source.M4, Sink.Norm), false, Workers);
+    var norm = Array.ConvertAll(view.Norm, x => x / (double)Walker.One);
+    var sums = new double[W];
+    for (var i = 0; i < norm.Length; i++)
+    {
+        sums[i % W] += norm[i];
+        if (norm[i] > 0 != count[i] > 0)
+        {
+            throw new InvalidOperationException("The measures touch different pixels.");
+        }
+    }
+
+    if (whole)
+    {
+        Console.WriteLine($"# {scene.Key.Kind} {scene.Key.Series} x {scene.N}: normalized column totals over the series: {sums.Min() / scene.Key.Series:F6} to {sums.Max() / scene.Key.Series:F6}");
+    }
+
+    return [count, norm, Picture.Additive(scene, full, W, H, Workers)];
 }
 
 void Png(string dir)
 {
     using var view = new View(W, H, Workers);
-    foreach (var key in new SceneKey[] { new("mixed", 10_000, 20_000_000, false), new("walk", 1_000, 10_000_000, false) })
+    foreach (var key in new SceneKey[] { new("mixed", 10_000, 20_000_000, false), new("walk", 1_000, 10_000_000, false), new("cross", 2_000, 20_000_000, false) })
     {
         using var scene = new Scene(key);
-        var count = Array.ConvertAll(view.Run(scene, full, new(Source.M4, Sink.Diff), false, Workers).Count, x => (double)x);
-        var additive = Picture.Additive(scene, full, W, H, Workers);
-        var path = Path.Combine(dir, $"{key.Kind}-{key.Series}-count-left-additive-right.png");
-        var (a, b) = Picture.Pair(path, count, additive, W, H);
-        Console.WriteLine($"{path} top of the color map: count {a:F0}, additive {b:F1}; max count {count.Max():F0}, max additive {additive.Max():F0}");
+        var three = Three(view, scene, false);
+
+        // Pixel columns 320 to 1,600 of the 1,920, one to one: the stripes stay those of a 1,920 px view.
+        var tops = Picture.Panels(Path.Combine(dir, $"three-{key.Kind}-{key.Series}-count-normalized-additive.png"), three, W, H, 320, 1600);
+        var names = new[] { "1-count", "2-normalized", "3-additive" };
+        for (var i = 0; i < 3; i++)
+        {
+            Picture.Panels(Path.Combine(dir, $"panel-{key.Kind}-{key.Series}-{names[i]}.png"), [three[i]], W, H, 320, 1600);
+            Console.WriteLine($"{key.Kind} {names[i]}: top of the color map {tops[i]:F1}, largest {three[i].Max():F1}");
+        }
+    }
+}
+
+// Count against normalized, 8 workers, three alternating rounds after one unrecorded; the end of the measuring.
+void Compare3()
+{
+    Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.High;
+    Console.WriteLine("series,rows,form,round,wall_ms,m4_ms,walk_ms,grids_ms");
+    using var view = new View(W, H, Workers);
+    foreach (var series in new[] { 1000, 10_000 })
+    {
+        using var scene = new Scene(new("noisy", series, 10_000_000, false));
+        var load = Machine.Load();
+        Thread.Sleep(500);
+        Console.WriteLine($"# load before {series}: {load.OtherPercent():F0} %");
+        Form[] forms = [new(Source.M4, Sink.Diff), new(Source.M4, Sink.Norm), new(Source.Scan, Sink.Diff), new(Source.Scan, Sink.Norm)];
+        for (var round = 0; round <= 3; round++)
+        {
+            foreach (var form in round == 2 ? forms.Reverse() : forms)
+            {
+                var r = view.Run(scene, full, form, false, Workers);
+                if (round > 0)
+                {
+                    Console.WriteLine($"{series},10000000,{Name(form)},{round},{r.Wall:F1},{r.M4:F1},{r.Walk:F1},{r.Reduce:F1}");
+                }
+            }
+        }
     }
 }
 

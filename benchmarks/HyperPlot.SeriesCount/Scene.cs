@@ -96,6 +96,7 @@ public sealed unsafe class Scene : IDisposable
             kind = s % 200 == 7 ? "outlier" : s % 2 == 0 ? "smooth-band" : "noisy-band";
         }
 
+        var slope = 0.0;
         var (amp, f, ph) = (0.15 + (0.3 * r.Next()), 1 + (4 * r.Next()), r.Next());
         var mid = 0.5;
         var noise = 0.0;
@@ -105,6 +106,8 @@ public sealed unsafe class Scene : IDisposable
             case "steep": (amp, f) = (0.45, 200 + (200 * r.Next())); break;
             case "smooth-band": (amp, f, mid) = (0.05 + (0.05 * r.Next()), 2, 0.35 + (0.03 * r.Bell())); ph *= 0.1; break;
             case "noisy-band": (amp, f, mid, noise) = (0.03, 3, 0.55 + (0.03 * r.Bell()), 0.05); ph *= 0.1; break;
+            case "cross" when s % 2 == 0: (amp, slope, mid, noise) = (0, 0.5, 0.25 + (0.02 * r.Bell()), 0.05); break;
+            case "cross": (amp, f, slope, mid) = (0.01, 2, -0.5, 0.75 + (0.02 * r.Bell())); break;
             case "outlier": (amp, f, mid) = (0.02, 1, 0.85 + (0.05 * r.Next())); break;
         }
 
@@ -122,7 +125,7 @@ public sealed unsafe class Scene : IDisposable
             }
             else
             {
-                v = mid + (amp * Math.Sin(2 * Math.PI * ((f * i / N) + ph)));
+                v = mid + (slope * i / N) + (amp * Math.Sin(2 * Math.PI * ((f * i / N) + ph)));
                 if (noise > 0)
                 {
                     v += noise * r.Bell();

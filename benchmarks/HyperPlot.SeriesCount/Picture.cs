@@ -85,24 +85,24 @@ public static unsafe class Picture
         }
     }
 
-    /// <summary>Two grids side by side on the same color map: 0 is white, else t = log(1 + v) / log(1 + p99.9 of the touched pixels).</summary>
-    public static (double Left, double Right) Pair(string path, double[] left, double[] right, int w, int h)
+    /// <summary>Grids side by side, pixel columns from to to, on the same color map: 0 is white, else t = log(1 + v) / log(1 + p99.9 of the touched pixels).</summary>
+    public static double[] Panels(string path, double[][] panels, int w, int h, int from, int to)
     {
         const int Gap = 12;
-        var width = (2 * w) + Gap;
+        var width = (panels.Length * (to - from)) + ((panels.Length - 1) * Gap);
         var raw = new byte[h * (1 + (3 * width))];
         Array.Fill(raw, (byte)255);
-        var tops = new double[2];
-        for (var side = 0; side < 2; side++)
+        var tops = new double[panels.Length];
+        for (var side = 0; side < panels.Length; side++)
         {
-            var g = side == 0 ? left : right;
+            var g = panels[side];
             var some = Array.FindAll(g, x => x > 0);
             Array.Sort(some);
             var top = tops[side] = some[(int)(some.Length * 0.999)];
             for (var y = 0; y < h; y++)
             {
                 raw[y * (1 + (3 * width))] = 0;
-                for (var x = 0; x < w; x++)
+                for (var x = from; x < to; x++)
                 {
                     var value = g[(y * w) + x];
                     if (value <= 0)
@@ -110,7 +110,7 @@ public static unsafe class Picture
                         continue;
                     }
 
-                    var at = (y * (1 + (3 * width))) + 1 + (3 * (x + (side * (w + Gap))));
+                    var at = (y * (1 + (3 * width))) + 1 + (3 * (x - from + (side * (to - from + Gap))));
                     Color(Math.Min(1, Math.Log(1 + value) / Math.Log(1 + top)), raw.AsSpan(at, 3));
                 }
             }
@@ -136,7 +136,7 @@ public static unsafe class Picture
 
         Chunk(f, "IDAT", z.ToArray());
         Chunk(f, "IEND", []);
-        return (tops[0], tops[1]);
+        return tops;
     }
 
     // Pale blue to dark blue to orange-red: light means few on the white ground.

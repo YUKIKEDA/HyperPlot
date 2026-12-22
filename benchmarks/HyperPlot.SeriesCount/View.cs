@@ -28,9 +28,12 @@ public sealed class Result
 /// <summary>One view of W x H pixels, on one thread or several.</summary>
 public sealed unsafe class View(int w, int h, int maxWorkers) : IDisposable
 {
-    readonly nint[] _grids = [.. Enumerable.Range(0, maxWorkers).Select(_ => (nint)NativeMemory.AlignedAlloc((nuint)((long)w * (h + 1) * 2), 64))];
+    readonly nint[] _grids = [.. Enumerable.Range(0, maxWorkers).Select(_ => (nint)NativeMemory.AlignedAlloc((nuint)((long)w * (h + 1) * 4), 64))];
     readonly M4Point[][] _points = [.. Enumerable.Range(0, maxWorkers).Select(_ => new M4Point[M4.MaxPointCount(w)])];
     readonly ushort[] _out = new ushort[w * h];
+
+    /// <summary>What the last run with Sink.Norm gave, in units of 1 / Walker.One.</summary>
+    public readonly uint[] Norm = new uint[w * h];
 
     public void Dispose()
     {
@@ -64,7 +67,7 @@ public sealed unsafe class View(int w, int h, int maxWorkers) : IDisposable
         {
             var grid = (short*)_grids[id];
             var a = Stopwatch.GetTimestamp();
-            NativeMemory.Clear(grid, (nuint)((long)w * (h + 1) * 2));
+            NativeMemory.Clear(grid, (nuint)((long)w * (h + 1) * (form.Sink == Sink.Norm ? 4 : 2)));
             var clear = Stopwatch.GetTimestamp() - a;
             long tm = 0, tw = 0;
             fixed (double* b = bounds)
@@ -132,6 +135,41 @@ public sealed unsafe class View(int w, int h, int maxWorkers) : IDisposable
     void Reduce(Sink sink, int id, int workers)
     {
         var strips = Math.Max(1, workers);
+        if (sink == Sink.Norm)
+        {
+            var edge = (w / strips) & ~15;
+            var (c0, c1) = (id * edge, id == strips - 1 ? w : (id + 1) * edge);
+            var acc = new uint[c1 - c0];
+            for (var y = 0; y <= h; y++)
+            {
+                for (var g = 0; g < workers; g++)
+                {
+                    var from = new ReadOnlySpan<uint>((uint*)_grids[g] + ((long)y * w) + c0, c1 - c0);
+                    var i = 0;
+                    for (; i <= acc.Length - Vector<uint>.Count; i += Vector<uint>.Count)
+                    {
+                        (new Vector<uint>(acc, i) + new Vector<uint>(from[i..])).CopyTo(acc, i);
+                    }
+
+                    for (; i < acc.Length; i++)
+                    {
+                        acc[i] += from[i];
+                    }
+                }
+
+                if (y < h)
+                {
+                    acc.CopyTo(Norm, (y * w) + c0);
+                }
+                else if (acc.AsSpan().ContainsAnyExcept(0u))
+                {
+                    throw new InvalidOperationException("A column does not return to 0.");
+                }
+            }
+
+            return;
+        }
+
         fixed (ushort* o = _out)
         {
             if (sink == Sink.Diff)
