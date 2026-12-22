@@ -272,7 +272,8 @@ public static class M4
             throw new ArgumentException($"The destination needs {MaxPointCount(boundaries.Length - 1)} points.", nameof(destination));
         }
 
-        if (x.Length != y.Column.Length)
+        // The columns of a table that grows have one length, which may move between two reads of it.
+        if (!Column.GrowTogether(x, y.Column) && x.Length != y.Column.Length)
         {
             throw new ArgumentException("The X and Y columns must have the same length.", nameof(x));
         }
@@ -497,12 +498,12 @@ public static class M4
             while (low < high)
             {
                 var middle = (low + high) >>> 1;
-                if (!column.TryGetStoredStats(middle, out var stats))
+                if (!column.TryGetStoredLast(middle, out var value))
                 {
                     return SearchElements(boundary);
                 }
 
-                if (ScaleSpace.Difference(stats.Last, origin) >= boundary)
+                if (ScaleSpace.Difference(value, origin) >= boundary)
                 {
                     high = middle;
                 }

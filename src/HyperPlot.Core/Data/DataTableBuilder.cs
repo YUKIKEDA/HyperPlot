@@ -21,16 +21,7 @@ public sealed class DataTableBuilder
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(column);
         ThrowIfBuilt();
-        if (name.Length == 0)
-        {
-            throw new ArgumentException("A column's name must not be empty.", nameof(name));
-        }
-
-        if (_names.Contains(name, StringComparer.Ordinal))
-        {
-            throw new ArgumentException($"The table already has a column named \"{name}\".", nameof(name));
-        }
-
+        CheckName(_names, name);
         _names.Add(name);
         _columns.Add(column);
         return this;
@@ -55,6 +46,20 @@ public sealed class DataTableBuilder
 
         _built = true;
         return new DataTable([.. _names], [.. _columns]);
+    }
+
+    /// <summary>Throws unless a column's name is not empty and not among the names before it.</summary>
+    internal static void CheckName(List<string> names, string name)
+    {
+        if (name.Length == 0)
+        {
+            throw new ArgumentException("A column's name must not be empty.", nameof(name));
+        }
+
+        if (names.Contains(name, StringComparer.Ordinal))
+        {
+            throw new ArgumentException($"The table already has a column named \"{name}\".", nameof(name));
+        }
     }
 
     private void ThrowIfBuilt()

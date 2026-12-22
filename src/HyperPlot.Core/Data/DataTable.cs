@@ -10,16 +10,38 @@ public sealed class DataTable
 {
     private readonly string[] _names;
     private readonly Column[] _columns;
+    private readonly long _length;
+    private readonly DataTable? _pinned;
 
     internal DataTable(string[] names, Column[] columns)
     {
         _names = names;
         _columns = columns;
-        Length = columns.Length == 0 ? 0 : columns[0].Length;
+        _length = columns.Length == 0 ? 0 : columns[0].Length;
     }
 
-    /// <summary>Gets the length of every column, or 0 when the table has none.</summary>
-    public long Length { get; }
+    /// <summary>Initializes a new instance of the <see cref="DataTable"/> class whose columns share a counter of rows (design §3.5).</summary>
+    internal DataTable(string[] names, Column[] columns, RowCounter rows)
+    {
+        _names = names;
+        _columns = columns;
+        Rows = rows;
+    }
+
+    private DataTable(DataTable pinned, RowCounter rows)
+        : this(pinned._names, [.. pinned._columns.Select(c => c.Pin(rows))], rows) => _pinned = pinned;
+
+    /// <summary>
+    /// Gets the length of every column, or 0 when the table has none. The table of an <see cref="AppendableTable"/> grows
+    /// with each committed append.
+    /// </summary>
+    public long Length => Rows is null ? _length : Rows.Count;
+
+    /// <summary>Gets the counter of rows the columns share, or null for a table that does not grow (design §3.5).</summary>
+    internal RowCounter? Rows { get; }
+
+    /// <summary>Gets the table itself, or the one it is a pin of: what tells whether two references are of one table (design §3.5).</summary>
+    internal DataTable Origin => _pinned ?? this;
 
     /// <summary>Gets the number of columns.</summary>
     public int ColumnCount => _columns.Length;
@@ -99,6 +121,9 @@ public sealed class DataTable
 
         return new CategoryRef(this, index);
     }
+
+    /// <summary>Returns the same columns read as far as a counter of the caller's says (design §3.5): what a frame draws of a table that grows.</summary>
+    internal DataTable Pin(RowCounter rows) => new(this, rows);
 
     private void CheckIndex(int index)
     {
