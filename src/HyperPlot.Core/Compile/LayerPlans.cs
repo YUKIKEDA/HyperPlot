@@ -394,17 +394,6 @@ internal abstract class LayerPlan
                 }
 
                 break;
-            case RectLayerSpec r:
-                // 2D bins draw a rect a cell with values, bounded when the bins are chosen (row G5c).
-                if (r.Stat is not Bin2DStatSpec)
-                {
-                    CheckCount(r.XMin.Column.Length, index);
-                }
-
-                break;
-            case SegmentLayerSpec s:
-                CheckCount(s.X.Column.Length, index);
-                break;
             case TextLayerSpec t:
                 ValidateText(data, t, index);
                 break;
@@ -1381,7 +1370,8 @@ internal abstract class LayerPlan
             throw new ArgumentException($"A {channel} of layer {layer} is the default reference, which names no column.");
         }
 
-        if (!ReferenceEquals(reference.TableOrNull, data))
+        // A layer over a table that grows may have a pin of its own (design §4.8 "伸びる表").
+        if (!ReferenceEquals(reference.TableOrNull?.Origin, data.Origin))
         {
             throw new ArgumentException($"A {channel} column of layer {layer} belongs to another table than the spec's Data.");
         }
@@ -1517,33 +1507,7 @@ internal abstract class LayerPlan
             );
         }
 
-        // The rows before a split: a layer split into many small parts would map every row each frame (design §5.5.2). A
-        // layer of any number of rows past 131,072 is drawn from its indexes (row R3b1).
-        var rows = point.X.Column.Length;
-        ValidateMarkerChannels(data, point, index, rows);
-        if (rows <= MaxElements)
-        {
-            return;
-        }
-
-        if (point.ColorBy is { Column: not CategoricalColumn })
-        {
-            throw new InvalidOperationException(
-                $"Layer {index} has {rows} points colored one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d colors the points of a larger layer."
-            );
-        }
-
-        // The index is built over the stored values of both columns, or over the numbers of a categorical x (row R3e1).
-        if (point.X.Column is CategoricalColumn categories)
-        {
-            CheckIndexedCategories(categories.CategoryCount, rows, index);
-        }
-        else
-        {
-            CheckStored(data, point.X, index, "the x of a point layer of more than 131,072 rows");
-        }
-
-        CheckStored(data, point.Y, index, "the y of a point layer of more than 131,072 rows");
+        ValidateMarkerChannels(data, point, index, point.X.Column.Length);
     }
 
     /// <summary>
@@ -1601,13 +1565,75 @@ internal abstract class LayerPlan
                 $"The ShapeBy column \"{data.GetName(shaped.Index)}\" of layer {index} is a {shaped.Column.KindName}; points are shaped by categories (design §4.8)."
             );
         }
+    }
 
-        if (point.SizeBy is not null && rows > MaxElements)
+    /// <summary>
+    /// Throws when a layer has more rows than its geom draws (design §5.5.2, §5.5.3): what a table that grows can pass after
+    /// its spec was checked. Reads one column's length; the text layers' limit is the plot's.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">More rows than the geom draws.</exception>
+    /// <exception cref="ArgumentException">More points than 131,072 over a column that no index is built over.</exception>
+    public static void CheckRows(DataTable data, LayerSpec layer, int index, CoordSpec? coord)
+    {
+        switch (layer)
+        {
+            // 2D bins draw a rect a cell with values, bounded when the bins are chosen (row G5c).
+            case RectLayerSpec { Stat: not Bin2DStatSpec } rect:
+                CheckCount(rect.XMin.Column.Length, index);
+                break;
+            case SegmentLayerSpec segment:
+                CheckCount(segment.X.Column.Length, index);
+                break;
+            case PointLayerSpec point:
+                CheckPointRows(data, point, index, coord);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private static void CheckPointRows(DataTable data, PointLayerSpec point, int index, CoordSpec? coord)
+    {
+        // The rows before a split: a layer split into many small parts would map every row each frame (design §5.5.2). A
+        // layer of any number of rows past 131,072 is drawn from its indexes (row R3b1).
+        var rows = point.X.Column.Length;
+        if (coord is PolarCoordSpec && rows > PlotPlan.MaxPolarPoints)
+        {
+            throw new InvalidOperationException(
+                $"Layer {index} has {rows} points in polar coordinates; a polar point layer has at most {PlotPlan.MaxPolarPoints} (requirement G-7, design §5.5.2)."
+            );
+        }
+
+        if (rows <= MaxElements)
+        {
+            return;
+        }
+
+        if (point.SizeBy is not null)
         {
             throw new InvalidOperationException(
                 $"Layer {index} has {rows} points sized one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d sizes the points of a larger layer."
             );
         }
+
+        if (point.ColorBy is { Column: not CategoricalColumn })
+        {
+            throw new InvalidOperationException(
+                $"Layer {index} has {rows} points colored one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d colors the points of a larger layer."
+            );
+        }
+
+        // The index is built over the stored values of both columns, or over the numbers of a categorical x (row R3e1).
+        if (point.X.Column is CategoricalColumn categories)
+        {
+            CheckIndexedCategories(categories.CategoryCount, rows, index);
+        }
+        else
+        {
+            CheckStored(data, point.X, index, "the x of a point layer of more than 131,072 rows");
+        }
+
+        CheckStored(data, point.Y, index, "the y of a point layer of more than 131,072 rows");
     }
 
     private static void CheckCount(long count, int layer)

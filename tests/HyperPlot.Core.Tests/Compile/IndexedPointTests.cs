@@ -199,8 +199,8 @@ public sealed class IndexedPointTests
     /// - One stored column of 10,000,001 floats, the layer's x and y (40 MB, so the class runs apart from the others).
     ///
     /// Steps:
-    /// - Check the layer with the checks the compile runs on each layer before it makes a plan (LayerPlan.Validate), drawn
-    ///   as each value of Enum.GetValues of PointDraw. A render is not needed for the check, and it would build an index
+    /// - Check the layer with the checks the compile runs on each layer before it makes a plan (LayerPlan.Validate and
+    ///   CheckRows), drawn as each value of Enum.GetValues of PointDraw. A render is not needed for the check, and it would build an index
     ///   of 1e7 points.
     ///
     /// Expected:
@@ -215,17 +215,14 @@ public sealed class IndexedPointTests
         var buffer = new ColumnRef[4];
         foreach (var draw in Enum.GetValues<PointDraw>())
         {
-            LayerPlan.Validate(
-                table,
-                new PointLayerSpec
-                {
-                    X = v,
-                    Y = v,
-                    Draw = draw,
-                },
-                0,
-                buffer
-            );
+            var layer = new PointLayerSpec
+            {
+                X = v,
+                Y = v,
+                Draw = draw,
+            };
+            LayerPlan.Validate(table, layer, 0, buffer);
+            LayerPlan.CheckRows(table, layer, 0, coord: null);
         }
     }
 
