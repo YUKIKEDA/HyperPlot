@@ -1148,6 +1148,20 @@ internal sealed class DensityPanel
     /// <summary>Gets the top of the density's scale this frame, in points a square physical pixel; 0 when nothing is drawn.</summary>
     public double Top { get; private set; }
 
+    /// <summary>Gets the greatest alpha of the colors of the parts that added to the density sums since the last resolve; −1 when none did.</summary>
+    public int Alpha { get; private set; } = -1;
+
+    /// <summary>Counts a part's color in the sums of the next resolve (design §5.5.2 "行 R3d1 のカテゴリの密度の合成").</summary>
+    public void Added(Color color) => Alpha = Math.Max(Alpha, color.A);
+
+    /// <summary>Forgets the additions: their resolve was recorded.</summary>
+    public void Resolved() => Alpha = -1;
+
+    // PROTOTYPE (Issue #517): 0 the GPU's reduction, 1 the sum of the parts' tops, 2 their largest.
+    internal static int TopWay;
+
+    internal double Sum { get; private set; }
+
     /// <summary>
     /// Gets the rows of the layer's parts in the panel, those of a part of no finite point too (design §5.5.2 "部分の行"):
     /// the rows of the parts that lie over one another, R of each part's share. The parts are all added when the plan is
@@ -1176,12 +1190,16 @@ internal sealed class DensityPanel
 
         _frame = frame;
         var top = 0.0;
+        var sum = 0.0;
         foreach (var part in CollectionsMarshal.AsSpan(_parts))
         {
-            top = Math.Max(top, part.PlanDensity(density));
+            var own = part.PlanDensity(density);
+            top = Math.Max(top, own);
+            sum += own;
         }
 
         Top = top;
+        Sum = sum;
     }
 }
 

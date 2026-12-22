@@ -1517,6 +1517,14 @@ internal abstract class LayerPlan
             );
         }
 
+        // A map would paint every category in the same colors (design §4.8 "検査（行 R3d1）").
+        if (point.DensityMap is not null && point.ColorBy is { Column: CategoricalColumn })
+        {
+            throw new ArgumentException(
+                $"Layer {index} has a DensityMap and a ColorBy of categories, whose densities are drawn in the categories' colors; a DensityMap is for a layer without them."
+            );
+        }
+
         // The rows before a split: a layer split into many small parts would map every row each frame (design §5.5.2). A
         // layer of any number of rows past 131,072 is drawn from its indexes (row R3b1).
         var rows = point.X.Column.Length;

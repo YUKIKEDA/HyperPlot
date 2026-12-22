@@ -25,6 +25,7 @@ public sealed class RenderList
     private SectorCall[] _sectorCalls = new SectorCall[4];
     private ImageInstance[] _images = new ImageInstance[4];
     private (int Page, ClipRect Clip)[] _imageCalls = new (int, ClipRect)[4];
+    private DensityResolve[] _densityResolves = new DensityResolve[2];
     private MarkerInstance[] _markers = new MarkerInstance[16];
     private MarkerCall[] _markerCalls = new MarkerCall[4];
     private ResidentMarkerRun[] _residentRuns = new ResidentMarkerRun[4];
@@ -45,6 +46,7 @@ public sealed class RenderList
     private int _sectorCount;
     private int _sectorCallCount;
     private int _imageCount;
+    private int _densityResolveCount;
     private int _markerCount;
     private int _markerCallCount;
     private int _residentRunCount;
@@ -91,6 +93,9 @@ public sealed class RenderList
     /// <summary>Gets the page of the residency cache each recorded image tile reads, and its clip.</summary>
     internal ReadOnlySpan<(int Page, ClipRect Clip)> ImageCalls => _imageCalls.AsSpan(0, _imageCount);
 
+    /// <summary>Gets the recorded resolves of category densities, in order: one for each layer and panel (design §5.3, row R3d1).</summary>
+    internal ReadOnlySpan<DensityResolve> DensityResolves => _densityResolves.AsSpan(0, _densityResolveCount);
+
     /// <summary>Gets the recorded markers, in order (row R3a).</summary>
     internal ReadOnlySpan<MarkerInstance> Markers => _markers.AsSpan(0, _markerCount);
 
@@ -134,6 +139,7 @@ public sealed class RenderList
         _sectorCount = 0;
         _sectorCallCount = 0;
         _imageCount = 0;
+        _densityResolveCount = 0;
         _markerCount = 0;
         _markerCallCount = 0;
         _residentRunCount = 0;
@@ -358,7 +364,40 @@ public sealed class RenderList
     /// Records a tile of an image (design §5.1, row G9): its record and the residency cache's page it reads. Internal in row G9:
     /// a user's geom draws no image yet.
     /// </summary>
-    internal void DrawImage(in ImageInstance image, int page)
+    internal void DrawImage(in ImageInstance image, int page) => AddImage(RenderCommandKind.Image, image, page);
+
+    /// <summary>
+    /// Records an addition to the density sums (design §5.3, §5.5.2 "行 R3d1 のカテゴリの密度の合成"): a tile's bins, or a fill
+    /// of one count (<see cref="ImageInstance.NoTile"/>), which joins the step of the tiles recorded just before it.
+    /// </summary>
+    /// <param name="image">The record: <see cref="ImageInstance.OfDensity"/> sets the part's color and the area of a count.</param>
+    /// <param name="page">The page of the residency cache the tile reads; not read for a fill.</param>
+    internal void AddDensity(in ImageInstance image, int page)
+    {
+        if ((image.Flags & ImageInstance.NoTile) != 0)
+        {
+            page = _commandCount > 0 && _commands[_commandCount - 1].Kind == RenderCommandKind.DensityAdd ? _imageCalls[_imageCount - 1].Page : 0;
+        }
+
+        AddImage(RenderCommandKind.DensityAdd, image, page);
+    }
+
+    /// <summary>
+    /// Records the resolve of the density sums added since the last one, over the current clip (design §5.3): it draws them on
+    /// the target and writes 0 back.
+    /// </summary>
+    internal void ResolveDensity(in DensityResolve resolve)
+    {
+        if (_densityResolveCount == _densityResolves.Length)
+        {
+            Array.Resize(ref _densityResolves, _densityResolves.Length * 2);
+        }
+
+        AddCommand(new RenderCommand(RenderCommandKind.DensityResolve, _densityResolveCount));
+        _densityResolves[_densityResolveCount++] = resolve with { Clip = _clip };
+    }
+
+    private void AddImage(RenderCommandKind kind, in ImageInstance image, int page)
     {
         if (_imageCount == _images.Length)
         {
@@ -366,7 +405,7 @@ public sealed class RenderList
             Array.Resize(ref _imageCalls, _imageCalls.Length * 2);
         }
 
-        AddCommand(new RenderCommand(RenderCommandKind.Image, _imageCount));
+        AddCommand(new RenderCommand(kind, _imageCount));
         _images[_imageCount] = image;
         _imageCalls[_imageCount++] = (page, _clip);
     }
@@ -1539,7 +1578,25 @@ internal enum RenderCommandKind : byte
 
     /// <summary>One call of element lines: the index is into <see cref="RenderList.ElementLineCalls"/> (row R3e4).</summary>
     ElementLines,
+
+    /// <summary>An addition to the density sums: the index is into <see cref="RenderList.Images"/> (row R3d1).</summary>
+    DensityAdd,
+
+    /// <summary>A resolve of the density sums: the index is into <see cref="RenderList.DensityResolves"/> (row R3d1).</summary>
+    DensityResolve,
 }
+
+/// <summary>
+/// How the density sums of a layer's parts in a panel become colors (design §5.5.2 "行 R3d1 のカテゴリの密度の合成", row
+/// R3d1): the color is the mean of the parts' colors by their counts, and the opacity the place of the sum under the top.
+/// </summary>
+/// <param name="Norm">How a sum maps to its place from 0 to 1.</param>
+/// <param name="Top">The top of the scale, in points a square physical pixel; 0 for the largest sum in the clip.</param>
+/// <param name="Opacity">What the place is multiplied by.</param>
+/// <param name="Table">The row of the color table the place is read in, in place of the mean color; −1 for the mean.</param>
+/// <param name="Highlight">The number of the region whose outside fades; 0 for none.</param>
+/// <param name="Clip">The pixels resolved: the clip of the list.</param>
+internal readonly record struct DensityResolve(DensityNorm Norm, float Top, float Opacity, int Table, int Highlight, ClipRect Clip = default);
 
 /// <summary>
 /// One tile of an image as the GPU reads it (design §5.1, §5.3, row G9): the target point of the tile's texel corner (0, 0)
@@ -1555,6 +1612,16 @@ internal struct ImageInstance
 
     /// <summary>The bit of <see cref="Flags"/> of an RGBA tile, which reads no color table.</summary>
     internal const uint Rgba = 2;
+
+    /// <summary>
+    /// The bit of <see cref="Flags"/> of an addition to the density sums, which reads no color table: <see cref="Low"/>,
+    /// <see cref="High"/>, and <see cref="Middle"/> are the part's straight color, and <see cref="Opacity"/> what a count is
+    /// multiplied by to be points a square physical pixel (row R3d1).
+    /// </summary>
+    internal const uint DensityAdd = 128;
+
+    /// <summary>The bit of <see cref="Flags"/> of an addition that reads no tile: its count is 1 at every pixel (row R3d1).</summary>
+    internal const uint NoTile = 256;
 
     /// <summary>The target point of the tile's texel corner (0, 0), in physical pixels.</summary>
     public Vector2 Origin;
@@ -1579,7 +1646,8 @@ internal struct ImageInstance
 
     /// <summary>
     /// Bit 0 bilinear; bit 1 RGBA; bits 2 and 3 the transform (linear, log, symlog, pow); bit 4 diverging; bit 5 reversed;
-    /// bit 6 a number read as exactly 0 is transparent (the empty bins of a density tile, row R3b1).
+    /// bit 6 a number read as exactly 0 is transparent (the empty bins of a density tile, row R3b1); bit 7 an addition to the
+    /// density sums, and bit 8 one of no tile (row R3d1).
     /// </summary>
     public uint Flags;
 
@@ -1609,6 +1677,17 @@ internal struct ImageInstance
 
     /// <summary>Pads the record to 96 bytes.</summary>
     public Vector2 Padding;
+
+    /// <summary>Returns the record as an addition to the density sums: of a part's color, each count worth <paramref name="perCount"/> points a square physical pixel.</summary>
+    public readonly ImageInstance OfDensity(Color color, float perCount) =>
+        this with
+        {
+            Flags = Flags | DensityAdd,
+            Low = color.R / 255f,
+            High = color.G / 255f,
+            Middle = color.B / 255f,
+            Opacity = perCount,
+        };
 }
 
 /// <summary>The look of the markers of one <see cref="RenderList.DrawMarkers(ReadOnlySpan{Vector2}, in MarkerStyle)"/> call (design §5.1, row R3a).</summary>
