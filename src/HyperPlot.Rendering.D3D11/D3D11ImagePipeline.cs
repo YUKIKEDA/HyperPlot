@@ -249,9 +249,10 @@ internal sealed unsafe class D3D11ImagePipeline
         var context = _backend.Context;
         context->RSSetScissorRects(1, &scissor);
 
-        // The page: numbers on t1, colors on t2 (ImagePlan.PageOf).
+        // The page: numbers on t1, colors on t2 (ImagePlan.PageOf). A step of fills alone reads none, and there may be none
+        // yet (row R3d1).
         var (format, index) = (step.Page / 1024, step.Page % 1024);
-        var page = _pages[format][index].View;
+        var page = index < _pages[format].Count ? _pages[format][index].View : null;
         context->PSSetShaderResources(format == 0 ? 1u : 2u, 1, &page);
         var values = new ImageConstants
         {
@@ -265,6 +266,9 @@ internal sealed unsafe class D3D11ImagePipeline
         context->Unmap((ID3D11Resource*)_constants, 0);
         context->DrawInstanced(4, (uint)step.Count, 0, 0);
     }
+
+    /// <summary>Sets the blend of premultiplied color over the target, which a density's resolve uses too (row R3d1).</summary>
+    internal void SetOverBlend() => _backend.Context->OMSetBlendState(_overBlend, null, 0xFFFFFFFF);
 
     /// <summary>Leaves nothing bound, so that a readback or a clear finds the target free.</summary>
     internal void Unbind()

@@ -325,7 +325,9 @@ public sealed record PointLayerSpec : LayerSpec
 
     /// <summary>
     /// Gets the colors of a density, from the emptiest bin to the fullest, or null for shades from transparent to the
-    /// layer's color (its <see cref="Color"/>, or its series color, or each part's color when it is split).
+    /// layer's color (its <see cref="Color"/>, or its series color). The density of a layer split by a categorical
+    /// <see cref="LayerSpec.ColorBy"/> is drawn in the mean of the categories' colors by their counts; a map there throws
+    /// <see cref="ArgumentException"/> when the plot is compiled.
     /// </summary>
     public ColorMap? DensityMap { get; init; }
 }

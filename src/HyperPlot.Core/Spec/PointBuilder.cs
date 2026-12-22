@@ -177,7 +177,10 @@ public sealed class PointBuilder
     /// to its colors, the colors, and the most points in the view <see cref="PointDraw.Auto"/> draws as raw points (row R3b2).
     /// </summary>
     /// <param name="norm">How a bin's points map to a place on the colors.</param>
-    /// <param name="map">The colors from the emptiest bin to the fullest, or null for shades from transparent to the layer's color.</param>
+    /// <param name="map">
+    /// The colors from the emptiest bin to the fullest, or null for shades from transparent to the layer's color. A layer
+    /// split by a categorical ColorBy takes none: compiling the plot throws <see cref="ArgumentException"/>.
+    /// </param>
     /// <param name="threshold">The most points in the view <see cref="PointDraw.Auto"/> draws as raw points, whatever the predicted time: 1 or more.</param>
     /// <returns>This builder.</returns>
     /// <exception cref="ArgumentOutOfRangeException">

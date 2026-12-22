@@ -281,6 +281,12 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// <summary>Gets what the layer's parts share in the part's panel (row R3b2). Tests only.</summary>
     internal DensityPanel Panel => _panel;
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the plan is a part of a layer split by its color or its shape, whose densities
+    /// are added and resolved once (design §5.5.2 "行 R3d1 のカテゴリの密度の合成"). The split plan sets it.
+    /// </summary>
+    internal bool Composited { get; set; }
+
     /// <summary>Gets the top of the part's pieces the last scan planned, in points a square physical pixel (row R3b2). Tests only.</summary>
     internal double PieceTop => _top;
 
@@ -1390,27 +1396,25 @@ internal sealed class IndexedPointPlan : LayerPlan
         var x = new AxisMap(context.X, context.Transform, ofX: true, snapshot.XRange.Origin, _categorical);
         var y = new AxisMap(context.Y, context.Transform, ofX: false, snapshot.YRange.Origin);
         var color = point.Color ?? SeriesColor;
+        if (Composited)
+        {
+            AddDensity(context, snapshot, x, y, color);
+            return;
+        }
+
         if (point.DensityMap is null && (_ramp is null || _rampColor != color))
         {
             (_ramp, _rampColor) = (DensityMath.Ramp(color), color);
         }
 
         var map = point.DensityMap ?? _ramp!;
-        var table = context.Images.Table(map);
-        if (table < 0)
-        {
-            throw new InvalidOperationException(
-                $"Layer {Index} draws a density with a color map past the {ResidencyCache.MaxColorTables} the backend holds in one frame (design §5.2)."
-            );
-        }
-
-        var level = _tileLevel;
-        var bins = (double)(1 << DensityTiles.BinLevels);
+        var table = TableOf(context, map);
         foreach (ref readonly var piece in _pieces.AsSpan(0, _pieceCount))
         {
-            var (cornerX, cornerY, extentX, extentY) = snapshot.CellBox(piece.CellCode, piece.CellLevel);
             if (piece.TileLevel < 0)
             {
+                var (cornerX, cornerY, extentX, extentY) = snapshot.CellBox(piece.CellCode, piece.CellLevel);
+
                 // A fill: its color from the normalized count on the CPU, the same position the shader would take.
                 var t = DensityMath.Position(point.DensityNorm, piece.Count, top);
                 var fill = map.Map(t);
@@ -1423,44 +1427,16 @@ internal sealed class IndexedPointPlan : LayerPlan
                 continue;
             }
 
-            int slot;
-            if (snapshot.Stage == SpatialStage.Full)
-            {
-                if (snapshot.Tiles is not { } tiles || !tiles.TryGetTile(piece.TileCode, piece.TileLevel, out var tile))
-                {
-                    continue;
-                }
-
-                slot = context.Images.RequestDensity(snapshot, piece.TileLevel, piece.TileCode, tile);
-            }
-            else
-            {
-                slot = context.Images.RequestCoarseDensity(snapshot);
-            }
-
+            var slot = SlotOf(context, snapshot, piece);
             if (slot < 0)
             {
-                _missing = true;
                 continue;
             }
 
-            // The cell drawn in bins of the chosen level: 256 · 2^(level − cell level) a side, read from the tile's face
-            // at its own scale, an ancestor's 2^(level − tile level) of them a face texel.
-            var side = bins * Math.Pow(2, level - piece.CellLevel);
-            var (tileX, tileY, tileExtentX, tileExtentY) = snapshot.CellBox(piece.TileCode, piece.TileLevel);
-            var shallower = level - piece.TileLevel;
-            var area = DensityMath.BinArea(tileExtentX, tileExtentY, x.PerUnit, y.PerUnit);
+            var tileRecord = TileRecord(context, snapshot, piece, slot, x, y, out var area);
             var (kind, constant, high) = DensityMath.Paint(point.DensityNorm, top, area);
-            var (alongX, alongY) = (x.PerUnit * extentX / side, y.PerUnit * extentY / side);
-            var record = new ImageInstance
+            var record = tileRecord with
             {
-                Origin = DensityMath.Screen(x.Pixel(cornerX), y.Pixel(cornerY), context.Flipped),
-                AlongU = DensityMath.Screen(alongX, 0, context.Flipped),
-                AlongV = DensityMath.Screen(0, alongY, context.Flipped),
-                Range = new Vector4(0, 0, (float)side, (float)side),
-                SampleOrigin = new Vector2((float)((cornerX - tileX) / tileExtentX * bins), (float)((cornerY - tileY) / tileExtentY * bins)),
-                SampleScale = (float)Math.Pow(2, -shallower),
-                Slice = (uint)(slot % ResidencyCache.PageSlots),
                 Flags = (kind << 2) | ImageInstance.ZeroTransparent,
                 Table = (uint)table,
                 Constant = constant,
@@ -1471,6 +1447,134 @@ internal sealed class IndexedPointPlan : LayerPlan
             };
             context.List.DrawImage(record, ImagePlan.PageOf(rgba: false, slot));
         }
+    }
+
+    /// <summary>
+    /// Adds the part's density to the sums (design §5.5.2 "行 R3d1 のカテゴリの密度の合成"): each piece's points a square
+    /// physical pixel in the part's color, a fill's too, by the pixels whose centers lie in the cell.
+    /// </summary>
+    private void AddDensity(RecordContext context, SpatialSnapshot snapshot, in AxisMap x, in AxisMap y, Color color)
+    {
+        foreach (ref readonly var piece in _pieces.AsSpan(0, _pieceCount))
+        {
+            if (piece.TileLevel < 0)
+            {
+                if (!(piece.Count > 0))
+                {
+                    continue;
+                }
+
+                var (cornerX, cornerY, extentX, extentY) = snapshot.CellBox(piece.CellCode, piece.CellLevel);
+                var fill = new ImageInstance
+                {
+                    Origin = DensityMath.Screen(x.Pixel(cornerX), y.Pixel(cornerY), context.Flipped),
+                    AlongU = DensityMath.Screen(x.PerUnit * extentX, 0, context.Flipped),
+                    AlongV = DensityMath.Screen(0, y.PerUnit * extentY, context.Flipped),
+                    Range = new Vector4(0, 0, 1, 1),
+                    Flags = ImageInstance.NoTile,
+                };
+                context.List.AddDensity(fill.OfDensity(color, (float)piece.Count), page: 0);
+            }
+            else
+            {
+                var slot = SlotOf(context, snapshot, piece);
+                if (slot < 0)
+                {
+                    continue;
+                }
+
+                var tile = TileRecord(context, snapshot, piece, slot, x, y, out var area);
+                context.List.AddDensity(tile.OfDensity(color, (float)DensityMath.Normalized(1, area)), ImagePlan.PageOf(rgba: false, slot));
+            }
+
+            _panel.Added(color);
+        }
+    }
+
+    /// <summary>
+    /// Records the resolve of what the layer's parts added in the panel, or nothing when none did (design §5.5.2
+    /// "行 R3d1 のカテゴリの密度の合成"). A layer split by its shapes alone may have a <see cref="PointLayerSpec.DensityMap"/>, which the
+    /// sum is then read in.
+    /// </summary>
+    internal void ResolveDensity(RecordContext context)
+    {
+        if (_panel.Alpha < 0)
+        {
+            return;
+        }
+
+        var point = (PointLayerSpec)Spec;
+        var table = point.DensityMap is { } map ? TableOf(context, map) : -1;
+        var opacity = table < 0 ? point.Opacity * _panel.Alpha / 255 : point.Opacity;
+        context.List.ResolveDensity(new DensityResolve(point.DensityNorm, (float)opacity, table, context.Highlight));
+        _panel.Resolved();
+    }
+
+    /// <summary>Returns the row of the color table of a map, or throws when the frame has no row left.</summary>
+    private int TableOf(RecordContext context, ColorMap map)
+    {
+        var table = context.Images.Table(map);
+        return table >= 0
+            ? table
+            : throw new InvalidOperationException(
+                $"Layer {Index} draws a density with a color map past the {ResidencyCache.MaxColorTables} the backend holds in one frame (design §5.2)."
+            );
+    }
+
+    /// <summary>
+    /// Returns the slot of a piece's tile, or −1 for a tile the snapshot no longer has or one not on the GPU yet, which leaves
+    /// the frame provisional.
+    /// </summary>
+    private int SlotOf(RecordContext context, SpatialSnapshot snapshot, in DensityPiece piece)
+    {
+        int slot;
+        if (snapshot.Stage == SpatialStage.Full)
+        {
+            if (snapshot.Tiles is not { } tiles || !tiles.TryGetTile(piece.TileCode, piece.TileLevel, out var tile))
+            {
+                return -1;
+            }
+
+            slot = context.Images.RequestDensity(snapshot, piece.TileLevel, piece.TileCode, tile);
+        }
+        else
+        {
+            slot = context.Images.RequestCoarseDensity(snapshot);
+        }
+
+        _missing |= slot < 0;
+        return slot;
+    }
+
+    /// <summary>Returns the place of a piece's tile on the target and in its slot, and the area of the tile's bins on the screen.</summary>
+    private ImageInstance TileRecord(
+        RecordContext context,
+        SpatialSnapshot snapshot,
+        in DensityPiece piece,
+        int slot,
+        in AxisMap x,
+        in AxisMap y,
+        out double area
+    )
+    {
+        // The cell drawn in bins of the chosen level: 256 · 2^(level − cell level) a side, read from the tile's face
+        // at its own scale, an ancestor's 2^(level − tile level) of them a face texel.
+        var level = _tileLevel;
+        var bins = (double)(1 << DensityTiles.BinLevels);
+        var (cornerX, cornerY, extentX, extentY) = snapshot.CellBox(piece.CellCode, piece.CellLevel);
+        var side = bins * Math.Pow(2, level - piece.CellLevel);
+        var (tileX, tileY, tileExtentX, tileExtentY) = snapshot.CellBox(piece.TileCode, piece.TileLevel);
+        area = DensityMath.BinArea(tileExtentX, tileExtentY, x.PerUnit, y.PerUnit);
+        return new ImageInstance
+        {
+            Origin = DensityMath.Screen(x.Pixel(cornerX), y.Pixel(cornerY), context.Flipped),
+            AlongU = DensityMath.Screen(x.PerUnit * extentX / side, 0, context.Flipped),
+            AlongV = DensityMath.Screen(0, y.PerUnit * extentY / side, context.Flipped),
+            Range = new Vector4(0, 0, (float)side, (float)side),
+            SampleOrigin = new Vector2((float)((cornerX - tileX) / tileExtentX * bins), (float)((cornerY - tileY) / tileExtentY * bins)),
+            SampleScale = (float)Math.Pow(2, piece.TileLevel - level),
+            Slice = (uint)(slot % ResidencyCache.PageSlots),
+        };
     }
 
     private void Drop()

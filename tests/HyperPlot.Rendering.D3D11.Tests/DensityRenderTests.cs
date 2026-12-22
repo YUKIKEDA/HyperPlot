@@ -152,8 +152,9 @@ public sealed class DensityRenderTests
     }
 
     /// <summary>
-    /// A layer split by a category of three drawn as densities: each part from its own index and tiles, in shades of its
-    /// category's color, drawn over each other in the parts' order, under one top (design §5.5.2 "分けた層", "濃さの上端 m").
+    /// A layer split by a category of three drawn as densities: each part from its own index and tiles, composited
+    /// whatever their order into the mean of the categories' colors at the opacity of the sum (design §5.5.2 "行 R3d1 のカテゴリの
+    /// 密度の合成").
     /// </summary>
     /// <remarks>
     /// Preconditions:

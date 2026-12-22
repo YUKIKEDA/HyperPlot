@@ -1145,8 +1145,21 @@ internal sealed class DensityPanel
     private readonly List<IndexedPointPlan> _parts = [];
     private long _frame = -1;
 
-    /// <summary>Gets the top of the density's scale this frame, in points a square physical pixel; 0 when nothing is drawn.</summary>
+    /// <summary>
+    /// Gets the greatest of the parts' largest bins this frame, in points a square physical pixel; 0 when nothing is drawn. It
+    /// is the top of the density's scale of a layer without a split; a split layer's is the largest sum of its parts, which
+    /// the resolve finds on the GPU (design §5.5.2 "合計の上端 m").
+    /// </summary>
     public double Top { get; private set; }
+
+    /// <summary>Gets the greatest alpha of the colors of the parts that added to the density sums since the last resolve; −1 when none did.</summary>
+    public int Alpha { get; private set; } = -1;
+
+    /// <summary>Counts a part's color in the sums of the next resolve (design §5.5.2 "行 R3d1 のカテゴリの密度の合成").</summary>
+    public void Added(Color color) => Alpha = Math.Max(Alpha, color.A);
+
+    /// <summary>Forgets the additions: their resolve was recorded.</summary>
+    public void Resolved() => Alpha = -1;
 
     /// <summary>
     /// Gets the rows of the layer's parts in the panel, those of a part of no finite point too (design §5.5.2 "部分の行"):

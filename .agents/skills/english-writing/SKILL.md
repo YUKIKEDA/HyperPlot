@@ -93,6 +93,8 @@ The left column is the term in `docs/requirements.ja.md` and `docs/design.ja.md`
 | カメラ、オービット | camera, orbit |
 | 八分木、点の予算、代表の点 | octree, point budget, representative points |
 | 軸の箱 | axis box |
+| 箱の外の切り取り、切り口、切れ目 | clipping to the axis box, cut, break (of a line) |
+| 決まった視点 | preset view (`PresetView3D`) |
 | 描く順によらない半透明の合成 | order-independent transparency (OIT) |
 | 不変条件 | invariant |
 | 定常状態 | steady state |

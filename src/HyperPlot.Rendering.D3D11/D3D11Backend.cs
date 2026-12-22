@@ -34,6 +34,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     private readonly D3D11SectorPipeline _sectors;
     private readonly D3D11ElementLinePipeline _elementLines;
     private readonly D3D11ImagePipeline _images;
+    private readonly D3D11DensityPipeline _densities;
     private readonly D3D11Highlights _highlights;
     private readonly DWriteTextBackend? _directWrite;
     private readonly D3D11FrameTimer _timer;
@@ -67,6 +68,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         _sectors = new D3D11SectorPipeline(this);
         _elementLines = new D3D11ElementLinePipeline(this);
         _images = new D3D11ImagePipeline(this);
+        _densities = new D3D11DensityPipeline(this, _images);
         _highlights = new D3D11Highlights(this);
         _timer = new D3D11FrameTimer(this);
         if (text is null)
@@ -315,6 +317,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         var polylines = list.Polylines;
         var elementLineCalls = list.ElementLineCalls;
         var sectorCalls = list.SectorCalls;
+        var densityResolves = list.DensityResolves;
         DrawStepKind? bound = null;
         foreach (ref readonly var step in steps)
         {
@@ -338,6 +341,12 @@ public sealed unsafe class D3D11Backend : IGpuBackend
                         break;
                     case DrawStepKind.Images:
                         _images.Bind(own);
+                        break;
+                    case DrawStepKind.DensityAdds:
+                        _densities.BindAdds(own);
+                        break;
+                    case DrawStepKind.DensityResolve:
+                        _densities.BindResolve(own);
                         break;
                     case DrawStepKind.Markers:
                         _markers.Bind(own);
@@ -371,7 +380,11 @@ public sealed unsafe class D3D11Backend : IGpuBackend
                     _sectors.Draw(own, sectorCalls[step.Index]);
                     break;
                 case DrawStepKind.Images:
+                case DrawStepKind.DensityAdds:
                     _images.Draw(own, step);
+                    break;
+                case DrawStepKind.DensityResolve:
+                    _densities.Resolve(own, densityResolves[step.Index]);
                     break;
                 case DrawStepKind.Markers:
                     _markers.Draw(own, step);
@@ -433,6 +446,8 @@ public sealed unsafe class D3D11Backend : IGpuBackend
                 _sectors.Unbind();
                 break;
             case DrawStepKind.Images:
+            case DrawStepKind.DensityAdds:
+            case DrawStepKind.DensityResolve:
                 _images.Unbind();
                 break;
             case DrawStepKind.Markers:
@@ -621,6 +636,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
             _sectors.Make();
             _elementLines.Make();
             _images.Make();
+            _densities.Make();
             _timer.Make();
         }
         catch (InvalidOperationException)
@@ -730,6 +746,7 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     private void ReleaseDevice()
     {
         _timer.Release();
+        _densities.Release();
         _images.Release();
         _elementLines.Release();
         _sectors.Release();

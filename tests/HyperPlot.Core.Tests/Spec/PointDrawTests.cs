@@ -136,6 +136,57 @@ public sealed class PointDrawTests
     }
 
     /// <summary>
+    /// The compile refuses a DensityMap on a layer whose ColorBy is categorical, whatever its rows and however the spec was made,
+    /// and takes one on a layer colored by a number, split by its shapes, or without a split (design §4.8 "検査（行 R3d1）",
+    /// Issue #499 decision 4).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Tables of 131,072 rows, which the CPU path draws, and of 131,073, which the index path does, with a category of "a" and
+    ///   "b" and a number.
+    /// - A spec of two point layers, the second the one changed.
+    ///
+    /// Steps:
+    /// - For each table, render the second layer with the viridis map and ColorBy the category, made by the builder and by
+    ///   <c>with</c>; then with the map and no ColorBy, and with ShapeBy the category.
+    /// - Render the table of 131,072 rows with the map and ColorBy the number.
+    ///
+    /// Expected:
+    /// - ArgumentException, not one of its kinds, whose message names layer 1 and DensityMap, four times. The others render.
+    /// </remarks>
+    [Fact]
+    public void Validate_DensityMapOfALayerSplitByItsColor_IsRefused()
+    {
+        using var pool = new PlotWorkerPool(1);
+        foreach (var rows in new[] { LayerPlan.MaxElements, LayerPlan.MaxElements + 1 })
+        {
+            using var plan = TestPlans.Create(pool, Size, Size);
+            var values = Enumerable.Range(0, rows).Select(i => 100.0 * i / rows).ToArray();
+            using var xs = Column.Wrap(values);
+            var names = Enumerable.Range(0, rows).Select(i => (string?)(i % 2 == 0 ? "a" : "b")).ToArray();
+            var table = DataTable.Create().Add("x", xs).Add("c", Column.Categorical(names)).Build();
+            var x = table.Col<double>("x");
+            var plain = new PointLayerSpec { X = x, Y = x };
+            var category = table.Cat("c").ToColumnRef();
+            var built = Plot.Create(table).Point(x, x, p => p.ColorBy(table.Cat("c")).Density(DensityNorm.Log, ColorMaps.Viridis)).Build().Layers[0];
+            foreach (var layer in new[] { built, plain with { ColorBy = category, DensityMap = ColorMaps.Viridis } })
+            {
+                var thrown = Assert.Throws<ArgumentException>(() => plan.Render(Spec(table, plain, layer)));
+                Assert.Contains("Layer 1 ", thrown.Message, StringComparison.Ordinal);
+                Assert.Contains("DensityMap", thrown.Message, StringComparison.Ordinal);
+            }
+
+            var mapped = plain with { DensityMap = ColorMaps.Viridis };
+            _ = plan.Render(Spec(table, plain, mapped));
+            _ = plan.Render(Spec(table, plain, mapped with { ShapeBy = category }));
+            if (rows == LayerPlan.MaxElements)
+            {
+                _ = plan.Render(Spec(table, plain, mapped with { ColorBy = x }));
+            }
+        }
+    }
+
+    /// <summary>
     /// A new node that changes only Draw, DensityThreshold, DensityNorm, or DensityMap is a change of looks (design §4.8
     /// "差分（行 R3b1）"): the layer's plan stays, and every plan that draws the layer takes the new values, in a plain
     /// layer, in the parts of a split layer, and in the panels of a facet that gathers its rows.
@@ -148,7 +199,8 @@ public sealed class PointDrawTests
     ///
     /// Steps:
     /// - For each arrangement on a new plan: render the layer; then for each of the four members alone, render the layer
-    ///   with it changed (Density, 5, Cbrt, viridis), then the layer as it was.
+    ///   with it changed (Density, 5, Cbrt, viridis), then the layer as it was. The split layer, which takes no map, leaves
+    ///   viridis out (<see cref="Validate_DensityMapOfALayerSplitByItsColor_IsRefused"/>).
     ///
     /// Expected:
     /// - The facet has two panels, which gather their rows; the split layer has two parts.
@@ -185,7 +237,8 @@ public sealed class PointDrawTests
                 Assert.Equal(2, ((SplitPlan)kept).SeriesCount);
             }
 
-            foreach (var change in (PointLayerSpec[])[draw, threshold, norm, map])
+            // A layer split by its color takes no map (row R3d1).
+            foreach (var change in name == "split" ? (PointLayerSpec[])[draw, threshold, norm] : [draw, threshold, norm, map])
             {
                 foreach (var node in (PointLayerSpec[])[change, plain])
                 {

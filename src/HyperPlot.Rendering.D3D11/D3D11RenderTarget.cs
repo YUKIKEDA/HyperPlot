@@ -19,6 +19,9 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
     private ID3D11Texture2D* _mask;
     private ID3D11UnorderedAccessView* _maskAccess;
     private ID3D11ShaderResourceView* _maskResourceView;
+    private ID3D11Texture2D* _sums;
+    private ID3D11RenderTargetView* _sumsView;
+    private ID3D11ShaderResourceView* _sumsResourceView;
     private bool _disposed;
 
     internal D3D11RenderTarget(D3D11Backend backend, RenderTargetDescription description)
@@ -73,6 +76,32 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
 
     /// <summary>Gets a value indicating whether the mask has been made, for the tests that it is made only when needed.</summary>
     internal bool HasMask => _mask != null;
+
+    /// <summary>
+    /// Gets the float32 sums of the densities of a layer's parts as a target, made the first time a category density is drawn
+    /// (design §5.3, row R3d1). They are 0 outside a layer's additions and their resolve.
+    /// </summary>
+    internal ID3D11RenderTargetView* SumsView
+    {
+        get
+        {
+            EnsureSums();
+            return _sumsView;
+        }
+    }
+
+    /// <summary>Gets the sums as a shader resource, for the resolve.</summary>
+    internal ID3D11ShaderResourceView* SumsResourceView
+    {
+        get
+        {
+            EnsureSums();
+            return _sumsResourceView;
+        }
+    }
+
+    /// <summary>Gets a value indicating whether the sums have been made, for the tests that they are made only when needed.</summary>
+    internal bool HasSums => _sums != null;
 
     /// <inheritdoc />
     public void Clear(Color color)
@@ -205,6 +234,9 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
     /// <summary>Releases the textures; the description stays, so that the backend can make them again.</summary>
     public void ReleaseResources()
     {
+        Release(ref _sumsResourceView);
+        Release(ref _sumsView);
+        Release(ref _sums);
         Release(ref _maskResourceView);
         Release(ref _maskAccess);
         Release(ref _mask);
@@ -250,6 +282,55 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
         _maskResourceView = view;
         var zero = stackalloc uint[4];
         _backend.Context->ClearUnorderedAccessViewUint(_maskAccess, zero);
+    }
+
+    /// <summary>
+    /// Makes the density sums the first time they are needed on this target, and again after a loss: 16 bytes a pixel,
+    /// cleared to 0 (design §5.3, row R3d1).
+    /// </summary>
+    private void EnsureSums()
+    {
+        if (_sumsResourceView != null)
+        {
+            return;
+        }
+
+        var device = _backend.Device;
+        var description = new D3D11_TEXTURE2D_DESC
+        {
+            Width = (uint)Description.Width,
+            Height = (uint)Description.Height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DXGI_FORMAT.DXGI_FORMAT_R32G32B32A32_FLOAT,
+            SampleDesc = new DXGI_SAMPLE_DESC(1, 0),
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_RENDER_TARGET | D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE),
+        };
+
+        // Set together at the end: a failure leaves none, and the next draw makes them all.
+        ID3D11Texture2D* sums = null;
+        ID3D11RenderTargetView* target = null;
+        ID3D11ShaderResourceView* view = null;
+        try
+        {
+            _backend.Check(device->CreateTexture2D(&description, null, &sums), "CreateTexture2D");
+            _backend.Check(device->CreateRenderTargetView((ID3D11Resource*)sums, null, &target), "CreateRenderTargetView");
+            _backend.Check(device->CreateShaderResourceView((ID3D11Resource*)sums, null, &view), "CreateShaderResourceView");
+        }
+        catch
+        {
+            Release(ref view);
+            Release(ref target);
+            Release(ref sums);
+            throw;
+        }
+
+        _sums = sums;
+        _sumsView = target;
+        _sumsResourceView = view;
+        var zero = stackalloc float[4];
+        _backend.Context->ClearRenderTargetView(_sumsView, zero);
     }
 
     private static void Release<T>(ref T* pointer)

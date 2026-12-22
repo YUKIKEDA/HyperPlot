@@ -900,8 +900,19 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
                 inner.Palette = palette;
             }
 
+            if (part.Plan is IndexedPointPlan indexed)
+            {
+                indexed.Composited = true;
+            }
+
             part.Plan.Record(context);
             context.Flush();
+        }
+
+        // The parts added their densities to the sums: one resolve draws them, whatever the parts' order (row R3d1).
+        if (_parts.Count > 0 && _parts[^1].Plan is IndexedPointPlan last)
+        {
+            last.ResolveDensity(context);
         }
     }
 
