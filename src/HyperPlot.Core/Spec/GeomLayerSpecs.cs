@@ -244,6 +244,12 @@ public sealed record PointLayerSpec : LayerSpec
     /// <summary>Gets the column of the points' y.</summary>
     public required ColumnRef Y { get; init; }
 
+    /// <summary>
+    /// Gets the column of the points' z (design §13.2, row K1). A <see cref="Cartesian3DCoordSpec"/> needs one, on a layer of
+    /// at most 131,072 rows; every other coordinate system takes null.
+    /// </summary>
+    public ColumnRef? Z { get; init; }
+
     /// <summary>Gets the points' color, or null for the layer's series color (design §4.1).</summary>
     public Color? Color { get; init; }
 

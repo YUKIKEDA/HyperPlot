@@ -50,6 +50,19 @@ internal sealed class FacetArrangement(
     /// <summary>Gets a value indicating whether each panel learns its own y.</summary>
     public bool FreeY => scales is FacetScales.FreeY or FacetScales.Free;
 
+    /// <summary>
+    /// Returns whether each panel learns its own range of an axis of three dimensions, 0 for x, 1 for y, and 2 for z (Issue
+    /// #509 Decision 39): never over a band scale; z only when every scale is free.
+    /// </summary>
+    public bool FreeOf(int axis, ScaleSpec scale) =>
+        scale is not BandScaleSpec
+        && axis switch
+        {
+            0 => FreeX,
+            1 => FreeY,
+            _ => scales == FacetScales.Free,
+        };
+
     /// <summary>Returns whether a panel lies at a row and a column: every cell of a grid, the first panels of a wrap's last row.</summary>
     public bool Has(int row, int column) =>
         row >= 0 && row < rows && column >= 0 && column < columns && (!wrap || (row * columns) + column < cells.Length);
@@ -308,7 +321,7 @@ internal sealed class FacetData : IDisposable, ISourceRows
         var colored = spec is ImageLayerSpec or CustomLayerSpec ? spec : spec with { ColorBy = N(spec.ColorBy), FillBy = N(spec.FillBy) };
         return colored switch
         {
-            LineLayerSpec l => l with { X = M(l.X), Y = M(l.Y) },
+            LineLayerSpec l => l with { X = M(l.X), Y = M(l.Y), Z = N(l.Z) },
             StepLayerSpec s => s with { X = M(s.X), Y = M(s.Y) },
             AreaLayerSpec a => a with { X = M(a.X), Y = M(a.Y) },
             BandLayerSpec b => b with { X = M(b.X), YMin = M(b.YMin), YMax = M(b.YMax) },
@@ -318,7 +331,7 @@ internal sealed class FacetData : IDisposable, ISourceRows
             RectLayerSpec r => r with { XMin = M(r.XMin), XMax = M(r.XMax), YMin = M(r.YMin), YMax = M(r.YMax) },
             SegmentLayerSpec s => s with { X = M(s.X), Y = M(s.Y), XEnd = M(s.XEnd), YEnd = M(s.YEnd) },
             TextLayerSpec t => t with { X = M(t.X), Y = M(t.Y), Text = M(t.Text) },
-            PointLayerSpec p => p with { X = M(p.X), Y = M(p.Y), SizeBy = N(p.SizeBy), ShapeBy = N(p.ShapeBy) },
+            PointLayerSpec p => p with { X = M(p.X), Y = M(p.Y), Z = N(p.Z), SizeBy = N(p.SizeBy), ShapeBy = N(p.ShapeBy) },
             _ => colored,
         };
     }

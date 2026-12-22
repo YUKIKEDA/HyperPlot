@@ -1,0 +1,140 @@
+using System.Numerics;
+using HyperPlot.Interaction;
+
+namespace HyperPlot.Tests;
+
+/// <summary>
+/// What the engine answers over a panel in three dimensions until row K1d brings its view, tools, and hits (design §13.2, Issue
+/// #857): the calls of two dimensions refuse it or do nothing, and the plot still draws.
+/// </summary>
+public sealed class Space3DEngineTests
+{
+    private static readonly PanelId Panel = new(0, 0);
+
+    /// <summary>
+    /// The calls that take a panel's x and y refuse a panel in three dimensions (Issue #509 Decision 27), and the ones that act
+    /// on its axes do nothing.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine at 640 × 480 over three points in three dimensions, drawn once.
+    ///
+    /// Steps:
+    /// - Call ViewToPixel, SetView, and Select; zoom, pan, and reset the panel; hit at its middle and at its corner; draw.
+    ///
+    /// Expected:
+    /// - ArgumentException from the first three. The view stays what it was, and no change is told. Both hits are the figure's.
+    ///   The frame draws the three points.
+    /// </remarks>
+    [Fact]
+    public void Calls_OfTwoDimensions_RefuseOrDoNothing()
+    {
+        using var f = new Fixture();
+        var engine = f.Engine;
+        var changes = 0;
+        engine.ViewChanged += (in ViewChange _) => changes++;
+        var before = engine.CurrentView(Panel);
+        var range = ViewRange.FromValues(0, 1);
+        _ = Assert.Throws<ArgumentException>(() => engine.ViewToPixel(Panel, range, range));
+        _ = Assert.Throws<ArgumentException>(() => engine.Views.SetView(Panel, new PanelView2D(range, range)));
+        _ = Assert.Throws<ArgumentException>(() => engine.Select(Selection2D.Rectangle(Panel, range, range)));
+
+        engine.Views.ZoomAt(Panel, new Vector2(320, 240), 2, animate: false);
+        engine.Views.Pan(Panel, new Vector2(20, 10));
+        engine.Views.ZoomToRect(Panel, new Vector2(100, 100), new Vector2(200, 200), animate: false);
+        engine.Views.Reset(Panel, animate: false);
+        engine.RenderFrame();
+        Assert.Equal(before, engine.CurrentView(Panel));
+        Assert.Equal(0, changes);
+        Assert.Equal(3, engine.Plan!.List.Markers3D.Length);
+        foreach (var pixel in (Vector2[])[new(320, 240), new(12, 470)])
+        {
+            Assert.Equal(new HitArea(HitAreaKind.Figure, Panel), engine.HitArea(pixel));
+        }
+    }
+
+    /// <summary>The summary for the accessibility API names the z axis, its title, and its range (requirement N-10).</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Three points of z 10 to 30, the z axis titled "height" and then with no z scale at all.
+    ///
+    /// Steps:
+    /// - Describe each.
+    ///
+    /// Expected:
+    /// - The text has the z axis with its title, and without one, from 10 to 30.
+    /// </remarks>
+    [Fact]
+    public void Describe_NamesZ()
+    {
+        using var f = new Fixture();
+        Assert.Contains("Z axis: from 10 to 30.", f.Engine.Describe(), StringComparison.Ordinal);
+        f.Engine.SetPlot(f.Spec with { ScaleZ = Scale.Linear().WithTitle("height") });
+        f.Engine.RenderFrame();
+        Assert.Contains("Z axis \"height\": from 10 to 30.", f.Engine.Describe(), StringComparison.Ordinal);
+    }
+
+    /// <summary>A figure draws a plot in three dimensions beside one of two dimensions, whichever comes first, and the latter keeps its tools.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The fixture's plot and a line over the same x in two dimensions, side by side in both orders.
+    ///
+    /// Steps:
+    /// - Draw the figure; hit both cells' middles; zoom the plot of two dimensions; draw.
+    ///
+    /// Expected:
+    /// - Three markers in three dimensions and a line each time; the hit is Figure in the first and Panel in the other; the
+    ///   zoom changes the view of the plot of two dimensions.
+    /// </remarks>
+    [Fact]
+    public void Figure_MixesTwoAndThreeDimensions()
+    {
+        using var f = new Fixture();
+        var t = f.Spec.Data;
+        var flat = Plot.Create(t).Line(t.Col<double>("x"), t.Col<double>("z")).Build();
+        foreach (var flatAt in (int[])[0, 1])
+        {
+            using var engine = new PlotEngine(new NullBackend(), 800, 400) { WaitsForIndexes = true };
+            engine.SetFigure(flatAt == 0 ? Figure.HConcat(flat, f.Spec) : Figure.HConcat(f.Spec, flat));
+            engine.RenderFrame();
+            var spaceAt = 1 - flatAt;
+            Assert.Equal(3, engine.Figure!.Plans[spaceAt].List.Markers3D.Length);
+            Assert.NotEqual(0, engine.Figure!.Plans[flatAt].List.Polylines.Length);
+            Assert.Equal(new HitArea(HitAreaKind.Figure, new PanelId(spaceAt, 0)), engine.HitArea(new Vector2(200 + (400 * spaceAt), 200)));
+            Assert.Equal(new HitArea(HitAreaKind.Panel, new PanelId(flatAt, 0)), engine.HitArea(new Vector2(200 + (400 * flatAt), 200)));
+            var before = engine.CurrentView(new PanelId(flatAt, 0));
+            engine.Views.ZoomAt(new PanelId(flatAt, 0), new Vector2(200 + (400 * flatAt), 200), 2, animate: false);
+            engine.RenderFrame();
+            Assert.NotEqual(before, engine.CurrentView(new PanelId(flatAt, 0)));
+        }
+    }
+
+    private sealed class Fixture : IDisposable
+    {
+        private readonly Column<double> _x = Column.Wrap(new double[] { 1, 2, 3 });
+        private readonly Column<double> _z = Column.Wrap(new double[] { 10, 30, 20 });
+
+        public Fixture()
+        {
+            var table = DataTable.Create().Add("x", _x).Add("z", _z).Build();
+            Spec = Plot.Create(table)
+                .Point(table.Col<double>("x"), table.Col<double>("x"), table.Col<double>("z"))
+                .Coord(Coord.Cartesian3D())
+                .Build();
+            Engine = new PlotEngine(new NullBackend(), 640, 480) { WaitsForIndexes = true };
+            Engine.SetPlot(Spec);
+            Engine.RenderFrame();
+        }
+
+        public PlotSpec Spec { get; }
+
+        public PlotEngine Engine { get; }
+
+        public void Dispose()
+        {
+            Engine.Dispose();
+            _x.Dispose();
+            _z.Dispose();
+        }
+    }
+}

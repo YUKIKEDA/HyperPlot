@@ -1460,7 +1460,7 @@ internal sealed class PointPlan : LayerPlan
     }
 
     /// <summary>Returns the columns a point layer reads: its positions, its numeric color, and its size and shape columns.</summary>
-    private static Column[] Read(PointLayerSpec spec, Column[] columns) =>
+    internal static Column[] Read(PointLayerSpec spec, Column[] columns) =>
         (spec.SizeBy, spec.ShapeBy) switch
         {
             ({ } size, { } shape) => [.. columns, size.Column, shape.Column],
@@ -1470,7 +1470,7 @@ internal sealed class PointPlan : LayerPlan
         };
 
     /// <summary>Returns a color with its alpha multiplied by an opacity.</summary>
-    private static Color Faded(Color color, double opacity) => opacity >= 1 ? color : color with { A = (byte)Math.Round(color.A * opacity) };
+    internal static Color Faded(Color color, double opacity) => opacity >= 1 ? color : color with { A = (byte)Math.Round(color.A * opacity) };
 
     /// <summary>
     /// Returns a point's color at the layer's opacity, which a point outside the region of the panel's selection takes times

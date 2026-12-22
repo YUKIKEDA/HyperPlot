@@ -12,7 +12,7 @@ namespace HyperPlot;
 /// scale.
 /// </summary>
 /// <remarks>One thread at a time uses the guides, the plan's. Allocates only for labels and shapes not seen before.</remarks>
-internal sealed class PlotGuides
+internal sealed partial class PlotGuides
 {
     /// <summary>The legend's sample of a text layer (design §5.5.3, row G8).</summary>
     private const string SampleText = "a";
@@ -49,6 +49,7 @@ internal sealed class PlotGuides
     private PanelGuide _current;
     private Vector2[] _curve = new Vector2[256];
     private CategoricalColumn? _categories;
+    private SpaceAxes3D _space;
     private ColorScale? _color;
     private SizeScale? _size;
     private ShapeScale? _shape;
@@ -155,9 +156,10 @@ internal sealed class PlotGuides
 
     /// <summary>
     /// Gets a value indicating whether the panel is too small to draw (design §4.6): only the background is drawn. Polar, also
-    /// when the circle's ring is under a pixel.
+    /// when the circle's ring is under a pixel, and in three dimensions, when the room of the box is.
     /// </summary>
-    internal bool Empty => Width < 1 || Height < 1 || (Polar is { } polar && polar.Radius - polar.Inner < 1);
+    internal bool Empty =>
+        Width < 1 || Height < 1 || (Polar is { } polar && polar.Radius - polar.Inner < 1) || (_current.Box is { } box && box.IsEmpty);
 
     /// <summary>Gets the polar transform of the last layout, or null when it was not polar (row G11).</summary>
     internal PolarTransform? Polar
@@ -248,10 +250,12 @@ internal sealed class PlotGuides
         IScale? xTransform2,
         IScale? yTransform2,
         FacetArrangement? facet,
-        ReadOnlySpan<PanelDomains> learned
+        ReadOnlySpan<PanelDomains> learned,
+        SpaceAxes3D space = default
     )
     {
         _categories = categories;
+        _space = space;
         _color = color;
         (_size, _shape) = (size, shape);
         _facet = facet;
@@ -296,6 +300,10 @@ internal sealed class PlotGuides
             {
                 LayoutFacetsPolar(spec, theme, facetPolar, facet, xTransform, yTransform, learned);
             }
+            else if (spec.Coord is Cartesian3DCoordSpec facetBox)
+            {
+                LayoutFacetsBox(spec, theme, facetBox, facet, xTransform, yTransform, learned);
+            }
             else
             {
                 LayoutFacets(spec, theme, facet, xTransform, yTransform, xTransform2, yTransform2, learned);
@@ -309,6 +317,10 @@ internal sealed class PlotGuides
         if (spec.Coord is PolarCoordSpec polar)
         {
             LayoutPolar(spec, polar, xTransform, domains.X, yTransform, domains.Y);
+        }
+        else if (spec.Coord is Cartesian3DCoordSpec box)
+        {
+            LayoutBox(spec, theme, box, xTransform, yTransform, domains);
         }
         else
         {
@@ -330,8 +342,8 @@ internal sealed class PlotGuides
         for (var p = 0; p < count; p++)
         {
             var panel = _panels[p];
-            (panel.X, panel.Y, panel.X2, panel.Y2) = (panel.OwnX, panel.OwnY, panel.OwnX2, panel.OwnY2);
-            (panel.Polar, panel.ThetaBand, panel.Strip) = (null, 0, null);
+            (panel.X, panel.Y, panel.X2, panel.Y2, panel.Z) = (panel.OwnX, panel.OwnY, panel.OwnX2, panel.OwnY2, panel.OwnZ);
+            (panel.Polar, panel.Box, panel.ThetaBand, panel.Strip) = (null, null, 0, null);
             (panel.X.Circular, panel.Y.Circular) = (false, false);
             Array.Fill(panel.Draws, true);
             Array.Clear(panel.Offsets);
@@ -641,6 +653,12 @@ internal sealed class PlotGuides
     private void RecordPanelBehind(RenderList list, PlotSpec spec)
     {
         var theme = spec.Theme;
+        if (_current.Box is { } box)
+        {
+            RecordBoxBehind(list, spec, box);
+            return;
+        }
+
         list.DrawRect(Left, Top, Width, Height, theme.PanelBackground);
         if (!theme.ShowGrid)
         {
@@ -695,6 +713,10 @@ internal sealed class PlotGuides
                 {
                     RecordPolarAxes(list, spec, polar, theme, gap, tick);
                 }
+                else if (_current.Box is { } box)
+                {
+                    RecordBoxAxes(list, spec, box, gap, tick);
+                }
                 else
                 {
                     RecordAxes(list, theme, gap, tick);
@@ -706,7 +728,7 @@ internal sealed class PlotGuides
             {
                 RecordTitles(list, spec, theme, padding);
             }
-            else
+            else if (_current.Box is null)
             {
                 RecordSideTitles(list, theme, padding);
             }
@@ -1047,7 +1069,12 @@ internal sealed class PlotGuides
         (axis.Before, axis.After) = room ?? (double.PositiveInfinity, double.PositiveInfinity);
         var continuous = scale.Spec as ContinuousScaleSpec;
         axis.Scale = continuous!;
-        axis.SetBand(scale.Spec as BandScaleSpec, axis == X ? _categories : null);
+        var categories =
+            axis == X ? _categories
+            : axis == Y ? _space.YCategories
+            : axis == _current.Z ? _space.ZCategories
+            : null;
+        axis.SetBand(scale.Spec as BandScaleSpec, categories);
         axis.Transform = transform;
         axis.Domain = domain;
         axis.Length = length;

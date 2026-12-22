@@ -182,7 +182,7 @@ public sealed partial class PlotEngine
             for (var b = 0; b < count; b++)
             {
                 var (one, other) = (SpecOf(a), SpecOf(b));
-                var flat = one.Coord is not PolarCoordSpec && other.Coord is not PolarCoordSpec;
+                var flat = one.Coord is CartesianCoordSpec && other.Coord is CartesianCoordSpec;
                 _sameX[(a * count) + b] = flat && PlotPlan.SameSpace(one.ScaleX, other.ScaleX) && SameBands(PlanOf(a), PlanOf(b));
                 _sameY[(a * count) + b] = flat && PlotPlan.SameSpace(one.ScaleY, other.ScaleY);
             }
@@ -354,12 +354,12 @@ public sealed partial class PlotEngine
     /// Copies a panel's view to the panels its view groups join (design §6.4 "ビュー", Issue #373 Decisions 2, 3, 10, 11): the
     /// values of the axes it moved, as they are now, to each member in the order of the panels, through the member's
     /// constraints, into no history, told with <see cref="ViewChangeReason.Link"/>. A member of another kind of axis, a polar
-    /// one, and a panel a facet moved with one already are passed over.
+    /// or a three-dimensional one, and a panel a facet moved with one already are passed over.
     /// </summary>
     private void CopyView(int origin, ViewAxes axes, bool animate)
     {
         var from = PanelAt(origin);
-        if (from.Plot >= PlotCount || from.Panel >= _states[from.Plot].Panels || SpecOf(from.Plot).Coord is PolarCoordSpec)
+        if (from.Plot >= PlotCount || from.Panel >= _states[from.Plot].Panels || SpecOf(from.Plot).Coord is not CartesianCoordSpec)
         {
             return;
         }
@@ -439,7 +439,8 @@ public sealed partial class PlotEngine
     /// <summary>
     /// Copies a plot's selection to the panels its selection groups join (design §6.4 "選択", Issue #373 Decisions 5 and 12):
     /// to another plot as its selection on its first member panel, to more of a plot's panels as panels it also holds. The
-    /// points of clicks are not copied; a member of another kind of axis, or a polar one, is passed over.
+    /// points of clicks are not copied; a member of another kind of axis, or one that is polar or
+    /// three-dimensional, is passed over.
     /// </summary>
     private void CopySelection(int plot)
     {
@@ -449,7 +450,7 @@ public sealed partial class PlotEngine
         }
 
         var origin = selection.Panel;
-        if (origin.Panel >= _linkPanels[plot] || SpecOf(plot).Coord is PolarCoordSpec)
+        if (origin.Panel >= _linkPanels[plot] || SpecOf(plot).Coord is not CartesianCoordSpec)
         {
             return;
         }
@@ -492,11 +493,12 @@ public sealed partial class PlotEngine
     /// <summary>
     /// Records the cursor on the panels the hover's cursor groups join (design §6.4 "カーソル", Issue #373 Decisions 4 and 16):
     /// the crosshair at the pointer's place of the scales, and a marker at each hit of <see cref="HitMode.X"/> there. An axis
-    /// of another kind draws no line across it, and an x of another kind no markers; a polar panel draws nothing.
+    /// of another kind draws no line across it, and an x of another kind no markers; a polar or a three-dimensional panel draws
+    /// nothing.
     /// </summary>
     private void DrawLinkedCursor(RenderList list, HoverTool tool, PanelId origin)
     {
-        if (Links.Count == 0 || IsPolar(origin))
+        if (Links.Count == 0 || SpecOf(origin.Plot).Coord is not CartesianCoordSpec)
         {
             return;
         }

@@ -11,7 +11,8 @@ namespace HyperPlot;
 /// <param name="X2">The secondary x scale's.</param>
 /// <param name="Y2">The secondary y scale's.</param>
 /// <param name="Viewed">The axes over a view, as flags.</param>
-internal readonly record struct PanelDomains(ScaleRange X, ScaleRange Y, ScaleRange X2, ScaleRange Y2, byte Viewed = 0)
+/// <param name="Z">The z scale's (row K1). A view of it, and its flag, come with row K1d.</param>
+internal readonly record struct PanelDomains(ScaleRange X, ScaleRange Y, ScaleRange X2, ScaleRange Y2, byte Viewed = 0, ScaleRange Z = default)
 {
     /// <summary>Gets domains with no view on any axis.</summary>
     public static PanelDomains None => new(ScaleRange.None, ScaleRange.None, ScaleRange.None, ScaleRange.None);

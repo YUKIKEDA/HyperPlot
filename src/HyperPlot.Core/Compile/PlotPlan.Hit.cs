@@ -18,8 +18,9 @@ internal sealed partial class PlotPlan
     /// </summary>
     internal int HitTest(int plot, int panel, Vector2 pixel, float radius, HitMode mode, Span<SeriesHit> results)
     {
-        // A polar panel's pixels are not along its axes: row I2a answers on Cartesian panels only (Issue #341 Decision 1).
-        if (_whole is not null || _spec is not { } spec || panel >= _panels.Length || spec.Coord is PolarCoordSpec)
+        // A polar panel's pixels are not along its axes, nor are those of a three-dimensional one, whose hit test is row K1d's:
+        // row I2a answers on cartesian panels only (Issue #341 Decision 1).
+        if (_whole is not null || _spec is not { } spec || panel >= _panels.Length || spec.Coord is not CartesianCoordSpec)
         {
             return 0;
         }
@@ -90,7 +91,7 @@ internal sealed partial class PlotPlan
     /// </summary>
     internal int Statistics(int plot, int panel, ScaleRange x, Span<SeriesStatistics> results)
     {
-        if (_whole is not null || _spec is not { } spec || panel >= _panels.Length || spec.Coord is PolarCoordSpec)
+        if (_whole is not null || _spec is not { } spec || panel >= _panels.Length || spec.Coord is not CartesianCoordSpec)
         {
             return 0;
         }

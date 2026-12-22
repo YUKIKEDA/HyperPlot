@@ -98,8 +98,9 @@ public sealed class ViewOperations
     /// <param name="animate">Whether it animates; false by default.</param>
     /// <exception cref="ArgumentNullException"><paramref name="view"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The view is not two-dimensional, an end is not finite, a low end is not below its high end, a range's width is not a
-    /// finite double (design §4.8), or the range of a polar plot's angle is not its full turn (row I1b).
+    /// The view is not two-dimensional, the panel is three-dimensional, an end is not finite, a low end is not below its high
+    /// end, a range's width is not a finite double (design §4.8), or the range of a polar plot's angle is not its full turn
+    /// (row I1b).
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">The panel is not drawn.</exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame.</exception>
