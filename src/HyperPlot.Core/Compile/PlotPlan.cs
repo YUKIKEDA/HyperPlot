@@ -107,7 +107,6 @@ internal sealed partial class PlotPlan : IDisposable
     // The machine's time scale changed since the last recording, which then records again (design §5.5.2 "ほかの機械").
     private bool _timeScaleChanged;
     private PanelDomains[] _views = [];
-    private PanelDomains[] _full = [];
     private bool _viewChanged;
     private bool _placed;
     private IScale? _yTransform;
@@ -427,16 +426,6 @@ internal sealed partial class PlotPlan : IDisposable
     /// </summary>
     internal bool MappingChanged { get; private set; }
 
-    /// <summary>
-    /// Gets each panel's domains with no view, after nice (rows I1a, I1b): the full view of design §6.2. An axis's is updated
-    /// by each <see cref="Prepare"/> that draws it with no view; <see cref="FullStale"/> tells when the learned domains moved
-    /// since.
-    /// </summary>
-    internal ReadOnlySpan<PanelDomains> Full => _full;
-
-    /// <summary>Gets a value indicating whether the plot learned again while an axis had a view, so that <see cref="Full"/> may be out of date.</summary>
-    internal bool FullStale { get; private set; }
-
     /// <summary>Gets the number of times the plot learned its domains, for the tests of the view stage (row I1a).</summary>
     internal int Learnings { get; private set; }
 
@@ -474,12 +463,19 @@ internal sealed partial class PlotPlan : IDisposable
     /// Returns the y range of the rows a view of x shows (row I1a, design §6.2: the y of the visible x): the union, over the
     /// lines, steps, and areas of the first panel with an x of no transform, of each layer's least and greatest y between the
     /// view's ends, read from the layer's pyramid in O(log n), an area's baseline included, mapped into the y scale's space.
-    /// False when no such layer has a row there.
+    /// False when no such layer has a row there. A layer on a secondary scale is passed over: its x or y is another scale's.
     /// </summary>
     internal bool TryVisibleY(in ScaleRange x, out ScaleRange y)
     {
         y = ScaleRange.None;
-        if (_spec is null || _xTransform is not null || IsNone(x))
+        return _spec is not null && VisibleY(x, out y);
+    }
+
+    /// <summary>The work of <see cref="TryVisibleY"/>, for the layers of the frame being prepared too (row C4b).</summary>
+    private bool VisibleY(in ScaleRange x, out ScaleRange y)
+    {
+        y = ScaleRange.None;
+        if (_xTransform is not null || IsNone(x))
         {
             return false;
         }
@@ -495,7 +491,7 @@ internal sealed partial class PlotPlan : IDisposable
                 (AreaPlan, AreaLayerSpec area) => (area.X.Column, area.Y.Column, area.Baseline),
                 _ => (null, null, double.NaN),
             };
-            if (columnX is null || columnY is null || _store.Find(columnY) is not { } pyramid)
+            if (columnX is null || columnY is null || layer.Spec.SecondaryX || layer.Spec.SecondaryY || _store.Find(columnY) is not { } pyramid)
             {
                 continue;
             }
@@ -855,6 +851,7 @@ internal sealed partial class PlotPlan : IDisposable
         PollIndexes();
         ViewsDropped = false;
         MappingChanged = scales || _views.Length != _panels.Length;
+        _fittedY = MappingChanged ? ScaleRange.None : _fittedY;
         if (MappingChanged && AnyView())
         {
             // A view over the old mapping, or of other panels, no longer means the same values: the full view (design §6.2).
@@ -962,17 +959,21 @@ internal sealed partial class PlotPlan : IDisposable
                 LearnSize(spec);
             }
 
-            // The layout chooses the ticks, which nice may widen the domains to (design §4.6, §4.8).
+            // The layout chooses the ticks, which nice may widen the domains to (design §4.6, §4.8). An axis with no view takes
+            // its learned domain, or the latest range, as a view's (row C4b).
+            _rangesDue |= learn || looks;
+            _unviewed = _unviewed.Length == _panels.Length ? _unviewed : new PanelDomains[_panels.Length];
             for (var p = 0; p < _panels.Length; p++)
             {
                 var panel = _panels[p];
                 var view = p < _views.Length ? _views[p] : PanelDomains.None;
+                var home = _unviewed[p] = Unviewed(spec, panel);
                 _learned[p] = new PanelDomains(
-                    IsNone(view.X) ? panel.LearnedX : view.X,
-                    IsNone(view.Y) ? panel.LearnedY : view.Y,
-                    IsNone(view.X2) ? panel.LearnedX2 : view.X2,
-                    IsNone(view.Y2) ? panel.LearnedY2 : view.Y2,
-                    Flags(view)
+                    IsNone(view.X) ? home.X : view.X,
+                    IsNone(view.Y) ? home.Y : view.Y,
+                    IsNone(view.X2) ? home.X2 : view.X2,
+                    IsNone(view.Y2) ? home.Y2 : view.Y2,
+                    (byte)(Flags(view) | home.Viewed)
                 );
             }
 
@@ -990,29 +991,10 @@ internal sealed partial class PlotPlan : IDisposable
                 _learned
             );
 
-            // The full view: what the plot draws with no view (row I1a). An axis with a view keeps the last one it drew, which
-            // a learning since may have moved.
+            // The full range, and what an axis with no view shows (rows I1a, C4b), whether each has a view or not.
             if (!_guides.Empty)
             {
-                if (_full.Length != _panels.Length)
-                {
-                    _full = new PanelDomains[_panels.Length];
-                    _full.AsSpan().Fill(PanelDomains.None);
-                }
-
-                for (var p = 0; p < _panels.Length; p++)
-                {
-                    var (guide, flags) = (_guides.PanelAt(p), _learned[p].Viewed);
-                    var old = _full[p];
-                    _full[p] = new PanelDomains(
-                        (flags & 1) == 0 ? guide.X.FinalDomain : old.X,
-                        (flags & 2) == 0 ? guide.Y.FinalDomain : old.Y,
-                        (flags & 4) == 0 && spec.ScaleX2 is not null ? guide.X2.FinalDomain : old.X2,
-                        (flags & 8) == 0 && spec.ScaleY2 is not null ? guide.Y2.FinalDomain : old.Y2
-                    );
-                }
-
-                FullStale = AnyView() && (FullStale || learn);
+                TakeRanges(spec);
             }
 
             Color?.CheckMiddle();

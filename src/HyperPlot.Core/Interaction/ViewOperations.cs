@@ -116,17 +116,68 @@ public sealed class ViewOperations
         _engine.SetView(panel, two.X.ToScale().Anchor(), two.Y.ToScale().Anchor(), animate);
     }
 
-    /// <summary>Shows a panel's full view: what its spec draws with no view.</summary>
+    /// <summary>
+    /// Drops a panel's view: each axis shows what it shows with none, and follows the data again (design §6.2 "追従", row C4b):
+    /// the full range, or the latest one of <see cref="SetFollow"/>.
+    /// </summary>
     /// <param name="panel">The panel.</param>
     /// <param name="animate">Whether it animates; null for the default, which does.</param>
     /// <exception cref="ArgumentOutOfRangeException">The panel is not drawn.</exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame.</exception>
     public void Reset(PanelId panel, bool? animate = null) => _engine.Reset(panel, animate ?? true);
 
-    /// <summary>Shows the full view of every panel of every plot.</summary>
+    /// <summary>Drops the view of every panel of every plot, as <see cref="Reset"/> does.</summary>
     /// <param name="animate">Whether it animates; null for the default, which does.</param>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame.</exception>
     public void ResetAll(bool? animate = null) => _engine.ResetAll(animate ?? true);
+
+    /// <summary>
+    /// Sets what a plot's x axis shows while it has no view (design §6.2 "追従", requirement P-7, row C4b): the full range, or
+    /// the latest width or rows, moved by each frame that finds new rows. The y axes keep the range of all the rows; with an
+    /// <see cref="AutoRangeY"/> in <see cref="PlotEngine.Constraints"/>, they fit the rows shown.
+    /// </summary>
+    /// <remarks>
+    /// An x axis that has a view keeps it: <see cref="Reset"/> goes to the range set here. The setting outlives the views and
+    /// a new spec, until the number of plots changes. It may be set before the first frame. A scale with a domain given, a
+    /// band scale, and the angle of a polar plot show their whole range whatever it is. A secondary x scale shows the same
+    /// shares of its full range as x of its own. The moves of following are told by no <see cref="PlotEngine.ViewChanged"/>,
+    /// copied to no linked panel, and enter no history.
+    /// </remarks>
+    /// <param name="follow">What to show.</param>
+    /// <param name="plot">The plot: 0 for a plot alone, its number in a figure.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The engine has no such plot set.</exception>
+    /// <exception cref="InvalidOperationException">The call comes from another thread than the engine's.</exception>
+    public void SetFollow(XFollow follow, int plot = 0) => _engine.SetFollow(plot, follow);
+
+    /// <summary>Returns what <see cref="SetFollow"/> set for a plot: <see cref="XFollow.Full"/> by default.</summary>
+    /// <param name="plot">The plot: 0 for a plot alone, its number in a figure.</param>
+    /// <returns>The following.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The engine has no such plot set.</exception>
+    /// <exception cref="InvalidOperationException">The call comes from another thread than the engine's.</exception>
+    public XFollow GetFollow(int plot = 0) => _engine.GetFollow(plot);
+
+    /// <summary>
+    /// Returns whether axes of a panel follow the data (design §6.2 "追従", row C4b): they have no view, so that new rows move
+    /// them. An operation that moves an axis stops it; <see cref="Reset"/>, or a step in the history to a view it had none in,
+    /// makes it follow again. While a reset animates, the axis follows already.
+    /// </summary>
+    /// <param name="panel">The panel.</param>
+    /// <param name="axes">The axes asked for; a secondary flag with no secondary scale asks for its primary.</param>
+    /// <returns>Whether every one of them follows.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="axes"/> is none, or the panel is not drawn.</exception>
+    /// <exception cref="InvalidOperationException">The engine has drawn no frame.</exception>
+    public bool IsFollowing(PanelId panel, ViewAxes axes = ViewAxes.All) => _engine.IsFollowing(panel, axes);
+
+    /// <summary>
+    /// Stops axes of a panel where they are (design §6.2 "追従", row C4b): the range each goes to now becomes its view, which new
+    /// rows do not move. An axis with a view keeps it. One entry of the history, as <see cref="SetView"/>; told, and copied to
+    /// the linked panels, as every operation's view. A polar plot's angle does not take a view.
+    /// </summary>
+    /// <param name="panel">The panel.</param>
+    /// <param name="axes">The axes to stop.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="axes"/> is none, or the panel is not drawn.</exception>
+    /// <exception cref="InvalidOperationException">The engine has drawn no frame.</exception>
+    public void StopFollowing(PanelId panel, ViewAxes axes = ViewAxes.All) => _engine.StopFollowing(panel, axes);
 
     /// <summary>Goes back to the view before in the history; nothing when there is none.</summary>
     /// <returns>Whether it went back.</returns>
