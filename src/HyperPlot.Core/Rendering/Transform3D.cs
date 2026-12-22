@@ -7,9 +7,9 @@ namespace HyperPlot.Rendering;
 /// positions are measured from, and the panel's rectangle in physical pixels. The matrix takes the column vector
 /// (x − <see cref="OriginX"/> − <see cref="OffsetX"/>, the same for y and z, 1) to clip space, where x and y in [−1, 1] are
 /// the panel's left to right and bottom to top, and z in [0, 1] is the depth. The default value has a zero matrix and an
-/// empty panel. Internal until row K1b, which brings the command that takes it.
+/// empty panel. <see cref="RenderList.SetTransform"/> takes it.
 /// </summary>
-internal readonly struct Transform3D : IEquatable<Transform3D>
+public readonly struct Transform3D : IEquatable<Transform3D>
 {
     private const int MatrixLength = 16;
 
