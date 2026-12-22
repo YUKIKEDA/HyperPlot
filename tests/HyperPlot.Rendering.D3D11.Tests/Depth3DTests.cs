@@ -303,8 +303,8 @@ public sealed class Depth3DTests
     }
 
     /// <summary>
-    /// Markers on a plane that faces the screen are the two-dimensional markers, within 1 of 255, for every shape and each
-    /// depth mode (design §13.2 "行 K1").
+    /// Markers on a plane that faces the screen are the two-dimensional markers, for every shape and each depth mode
+    /// (design §13.2 "行 K1").
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -315,11 +315,19 @@ public sealed class Depth3DTests
     /// - Draw them with DrawMarkers, and with DrawMarkers3D at depth 0.5 with each mode.
     ///
     /// Expected:
-    /// - No byte differs by more than 1: the shader divides the center by w, which Direct3D may round by a step of the float, so the
-    ///   coverage of an edge pixel can round to the next byte. The two passes of TestWrite cover each pixel once.
+    /// - Every byte is the same where each premultiplied channel c is one for which c · (1 / 255) and c / 255 are the same
+    ///   float. For the others no byte differs by more than 1: the shader multiplies the packed channel by the float nearest 1 / 255,
+    ///   the CPU divides it by 255 for the two-dimensional marker, and a sum near half a byte then rounds the other way. The two
+    ///   passes of TestWrite cover each pixel once.
     /// </remarks>
-    [Fact]
-    public void Markers_AtOneDepth_AreTheTwoDimensionalMarkers()
+    /// <param name="red">The red of the first marker; each next one has 6 more.</param>
+    /// <param name="green">The green of every marker.</param>
+    /// <param name="blue">The blue of every marker.</param>
+    /// <param name="most">The greatest difference of a byte.</param>
+    [Theory]
+    [InlineData(110, 120, 140, 0)] // premultiplied by 150 / 255: 65 to 89, 71, 82, all the same float both ways
+    [InlineData(90, 90, 200, 1)] // 53 to 78, 53, 118: 53 and 118 are not
+    public void Markers_AtOneDepth_AreTheTwoDimensionalMarkers(byte red, byte green, byte blue, int most)
     {
         Vector2[] centers =
         [
@@ -334,7 +342,7 @@ public sealed class Depth3DTests
         ];
         float[] sizes = [9, 10, 11, 12, 13, 14, 9, 0];
         var shapes = Enum.GetValues<MarkerShape>().Append(MarkerShape.Circle).Append(MarkerShape.Circle).ToArray();
-        var colors = centers.Select((_, i) => new Color((byte)(i * 30), 90, 200, 150)).ToArray();
+        var colors = centers.Select((_, i) => new Color((byte)(red + (i * 6)), green, blue, 150)).ToArray();
         var style = new MarkerStyle(White, 5, MarkerShape.Circle, 2.5f);
         var flat = new RenderList();
         flat.DrawMarkers(centers, colors, sizes, shapes, style);
@@ -345,8 +353,8 @@ public sealed class Depth3DTests
             var list = new RenderList();
             list.SetTransform(Pixels());
             list.DrawMarkers3D([.. centers.Select(p => new Vector3(p, 0.5f))], colors, sizes, shapes, style, mode);
-            var most = Draw(list, Size, Size).Zip(expected, (a, b) => Math.Abs(a - b)).Max();
-            Assert.True(most <= 1, $"{mode}: a byte differs by {most}.");
+            var actual = Draw(list, Size, Size).Zip(expected, (a, b) => Math.Abs(a - b)).Max();
+            Assert.True(actual <= most, $"{mode}: a byte differs by {actual}.");
         }
     }
 
