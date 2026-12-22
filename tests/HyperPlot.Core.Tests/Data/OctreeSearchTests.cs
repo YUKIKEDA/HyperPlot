@@ -32,8 +32,9 @@ public sealed class OctreeSearchTests
     /// - Project every row from its values, and take the least distance and then the least row within half a pixel of it.
     ///
     /// Expected:
-    /// - The same row and distance, or no answer in both. Both happen. Where many points share a cell of the deepest level,
-    ///   the distance is off by up to 0.001 pixels, the size below which such a cell is one place.
+    /// - The same row and distance, or no answer in both. Both happen.
+    /// - The distance is right to 1e-5 pixels, and to 0.001 in a search that took the many points of a cell of the deepest
+    ///   level to be at one place.
     /// </remarks>
     [Theory]
     [MemberData(nameof(ScenesAndCells))]
@@ -60,7 +61,7 @@ public sealed class OctreeSearchTests
                     var hit = search.Find(built.Snapshot, scene.View, x, y, reach);
                     var (row, least) = Nearest(shown, x, y, reach);
                     Assert.Equal(row, hit?.Row);
-                    Assert.Equal(least, hit?.LeastDistance ?? 0, kind is "duplicates" or "clusters" ? 1e-3 : 1e-5);
+                    Assert.Equal(least, hit?.LeastDistance ?? 0, search.OnePlaceCount > 0 ? 1e-3 : 1e-5);
                     answers += hit is null ? 0 : 1;
                     none += hit is null ? 1 : 0;
                 }
@@ -80,7 +81,8 @@ public sealed class OctreeSearchTests
     /// - Ask at the pixel of the position, and a third of a pixel beside it.
     ///
     /// Expected:
-    /// - Row 0. The search tests fewer than 5,000 points one by one.
+    /// - Row 0. The search tests fewer than 5,000 points one by one: it takes the points of a cell to be at one place.
+    /// - The distance is that of the nearest of all rows to 0.001 pixels, the width of such a cell.
     /// </remarks>
     [Theory]
     [InlineData(0)]
@@ -94,11 +96,25 @@ public sealed class OctreeSearchTests
         using var built = OctreeBuilt.Over(columns, OctreeTuning.Default);
         var scene = OctreeScene.Of(OctreeData.Make("uniform", 2, seed: 53), "perspective");
         var (x, y) = scene.Project(0.3, 0.4, 0.6);
+        var shown = new (int Row, double X, double Y)[Count];
+        for (var row = 0; row < Count; row++)
+        {
+            var (atX, atY) = scene.Project(
+                ((Column<double>)columns[0]).GetValue(row),
+                ((Column<double>)columns[1]).GetValue(row),
+                ((Column<double>)columns[2]).GetValue(row)
+            );
+            shown[row] = (row, atX, atY);
+        }
+
         var search = new OctreeSearch();
         foreach (var beside in (double[])[0, 0.33])
         {
-            Assert.Equal(0, search.Find(built.Snapshot, scene.View, x + beside, y, 4)!.Value.Row);
-            Assert.True(search.TestedCount < 5_000, $"The search tested {search.TestedCount} points.");
+            var hit = search.Find(built.Snapshot, scene.View, x + beside, y, 4)!.Value;
+            Assert.Equal(0, hit.Row);
+            Assert.Equal(Nearest(shown, x + beside, y, 4).Least, hit.LeastDistance, 1e-3);
+            Assert.True(search.OnePlaceCount > 0);
+            Assert.InRange(search.TestedCounts.Nearest + search.TestedCounts.LeastRow, 1, 5_000);
         }
     }
 
@@ -126,7 +142,7 @@ public sealed class OctreeSearchTests
             var (_, x, y) = shown[i * 9_999];
             var hit = search.Find(built.Snapshot, scene.View, x + 0.2, y - 0.1, 4);
             Assert.Equal(Nearest(shown, x + 0.2, y - 0.1, 4).Row, hit?.Row);
-            Assert.InRange(search.TestedCount, 1, data.Count / 25);
+            Assert.InRange(search.TestedCounts.Nearest + search.TestedCounts.LeastRow, 1, data.Count / 25);
         }
     }
 

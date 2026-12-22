@@ -1,11 +1,13 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace HyperPlot;
 
 /// <summary>
 /// Finds the point of an octree nearest to a pixel (design §13.3 "レイのヒットテストの探し方", K-7): of the points within half a pixel
-/// of the least distance, the one with the least row, as for a layer of few points. Keep one and reuse it: once its array
-/// has grown, it allocates nothing.
+/// of the least distance, the one with the least row, as for a layer of few points. Keep one and reuse it: once its arrays
+/// have grown, it allocates nothing.
 /// </summary>
 internal sealed class OctreeSearch
 {
@@ -24,11 +26,27 @@ internal sealed class OctreeSearch
     private Entry[] _waiting = new Entry[64];
     private int _waitingCount;
 
-    /// <summary>Gets the number of nodes whose points the last search read, for the benchmarks.</summary>
-    public long NodeCount { get; private set; }
+    // The points tested so far that may answer, none both nearer and of a lower row than another: a handful.
+    private Candidate[] _candidates = new Candidate[16];
+    private int _candidateCount;
 
-    /// <summary>Gets the number of points the last search tested one by one, for the benchmarks.</summary>
-    public long TestedCount { get; private set; }
+    // The square of the least distance so far, and the square below which a point may still answer: that of half a pixel
+    // more, or of the reach.
+    private double _squared;
+    private double _limit;
+    private double _reach;
+
+    /// <summary>Gets the number of nodes whose points the last search read: for the least distance, and then for the least row.</summary>
+    public (int Nearest, int LeastRow) NodeCounts { get; private set; }
+
+    /// <summary>Gets the number of points the last search tested, for the least distance and then for the least row.</summary>
+    public (long Nearest, long LeastRow) TestedCounts { get; private set; }
+
+    /// <summary>Gets the number of times the last search took the points of a cube to be at one pixel (<see cref="OnePlace"/>).</summary>
+    public int OnePlaceCount { get; private set; }
+
+    /// <summary>Gets or sets what a search calls once it has the least distance, so that a benchmark can time the two parts.</summary>
+    public Action? NearestFound { get; set; }
 
     /// <summary>Finds the point that answers for a pixel.</summary>
     /// <param name="snapshot">The snapshot.</param>
@@ -39,7 +57,7 @@ internal sealed class OctreeSearch
     /// <returns>The answer, or <see langword="null"/> when no point is within <paramref name="reach"/>.</returns>
     public OctreeHit? Find(OctreeSnapshot snapshot, in OctreeView view, double x, double y, double reach)
     {
-        (NodeCount, TestedCount) = (0, 0);
+        (NodeCounts, TestedCounts, OnePlaceCount) = ((0, 0), (0, 0), 0);
         var nodes = snapshot.Nodes;
         if (nodes.Length == 0 || view.Transform is not { Width: > 0, Height: > 0 } || !(reach >= 0))
         {
@@ -49,54 +67,58 @@ internal sealed class OctreeSearch
         var frame = new OctreeFrame(snapshot, view, x, y);
 
         // The least square above that of the reach, so that a point at the reach is less.
-        var (squared, nearest) = (double.BitIncrement(reach * reach), -1L);
-        FindNearest(snapshot, nodes, frame, ref squared, ref nearest);
-        if (nearest < 0)
+        (_reach, _candidateCount) = (reach, 0);
+        _squared = _limit = double.BitIncrement(reach * reach);
+        FindNearest(snapshot, nodes, frame);
+        NearestFound?.Invoke();
+        if (_candidateCount == 0)
         {
             return null;
         }
 
-        var least = Math.Sqrt(squared);
-        var row = FindLeastRow(snapshot, nodes, frame, Math.Min(least + Tolerance, reach), (uint)nearest);
+        var least = Math.Sqrt(_squared);
+        var row = FindLeastRow(snapshot, nodes, frame, Math.Min(least + Tolerance, reach));
         return new OctreeHit(snapshot.RowOf(row), least);
     }
 
     // The nodes in the order of the lower bounds of their points' distances, until a bound reaches the least distance found.
-    private void FindNearest(OctreeSnapshot snapshot, ReadOnlySpan<OctreeNode> nodes, in OctreeFrame frame, ref double squared, ref long nearest)
+    // The bound of a cube is never below that of the cube around it, so that this reads exactly the cubes whose bound is
+    // below the least distance, and others that were nearer than what it had found by then.
+    private void FindNearest(OctreeSnapshot snapshot, ReadOnlySpan<OctreeNode> nodes, in OctreeFrame frame)
     {
         _waitingCount = 0;
-        OfferByBound(nodes, 0, frame, squared);
+        OfferByBound(nodes, 0, frame, 0);
         while (_waitingCount > 0)
         {
             var entry = Take();
-            if (entry.Key * entry.Key >= squared)
+            if (entry.Bound * entry.Bound >= _squared)
             {
                 return;
             }
 
-            NodeCount++;
+            NodeCounts = (NodeCounts.Nearest + 1, 0);
             ref readonly var node = ref nodes[entry.Node];
             var cube = OctreeCube.Of(node);
             var run = new Run(snapshot, entry.Node, node, frame, cube);
-            FindNearest(run, cube, new Piece(0, node.Count, node.Level, 0), ref squared, ref nearest);
+            FindNearest(run, cube, new Piece(0, node.Count, node.Level, 0), entry.Bound);
             for (var child = entry.Node + 1; child < node.SubtreeEnd; child = nodes[child].SubtreeEnd)
             {
-                OfferByBound(nodes, child, frame, squared);
+                OfferByBound(nodes, child, frame, entry.Bound);
             }
         }
     }
 
-    private void OfferByBound(ReadOnlySpan<OctreeNode> nodes, int row, in OctreeFrame frame, double squared)
+    private void OfferByBound(ReadOnlySpan<OctreeNode> nodes, int row, in OctreeFrame frame, double around)
     {
-        var bound = BoundOf(frame, OctreeCube.Of(nodes[row]));
-        if (bound * bound < squared)
+        var bound = Math.Max(around, BoundOf(frame, OctreeCube.Of(nodes[row])));
+        if (bound * bound < _squared)
         {
-            Offer(new Entry(bound, row));
+            Offer(new Entry(bound, bound, row));
         }
     }
 
     // Searches the points of a node that lie in one cube of it, the nearer halves first.
-    private void FindNearest(in Run run, in OctreeCube cube, in Piece piece, ref double squared, ref long nearest)
+    private void FindNearest(in Run run, in OctreeCube cube, in Piece piece, double around)
     {
         var (start, end) = (piece.Start, piece.End);
         if (end - start > FewPoints && piece.Level < OctreePosition.GridBits)
@@ -106,7 +128,8 @@ internal sealed class OctreeSearch
             run.Cut(piece, halves);
             for (var part = 0; part < halves.Length; part++)
             {
-                bounds[part] = halves[part].End > halves[part].Start ? BoundOf(run.Frame, cube.Child(part)) : double.PositiveInfinity;
+                bounds[part] =
+                    halves[part].End > halves[part].Start ? Math.Max(around, BoundOf(run.Frame, cube.Child(part))) : double.PositiveInfinity;
             }
 
             while (true)
@@ -117,30 +140,83 @@ internal sealed class OctreeSearch
                     best = bounds[part] < bounds[best] ? part : best;
                 }
 
-                if (!(bounds[best] * bounds[best] < squared))
+                var bound = bounds[best];
+                if (!(bound * bound < _squared))
                 {
                     return;
                 }
 
                 bounds[best] = double.PositiveInfinity;
-                FindNearest(run, cube.Child(best), halves[best], ref squared, ref nearest);
+                FindNearest(run, cube.Child(best), halves[best], bound);
             }
         }
 
         if (end - start > FewPoints && IsOnePlace(run.Frame, cube))
         {
-            end = start + 1;
+            // Its points may be many, and the first one tells for all.
+            OnePlaceCount++;
+            TestedCounts = (TestedCounts.Nearest + 1, 0);
+            if (run.Test(start, _limit) is { } place)
+            {
+                Add(new Candidate(place.Squared, run.LeastRowOf(piece)));
+            }
+
+            return;
         }
 
-        TestedCount += end - start;
-        run.FindNearest(start, end, ref squared, ref nearest);
+        TestedCounts = (TestedCounts.Nearest + end - start, 0);
+        while (start < end && run.TryNext(ref start, end, _limit, uint.MaxValue, out var candidate))
+        {
+            Add(candidate);
+        }
     }
 
-    // The nodes in the order of their least rows, until that row is no less than the answer so far.
-    private uint FindLeastRow(OctreeSnapshot snapshot, ReadOnlySpan<OctreeNode> nodes, in OctreeFrame frame, double radius, uint answer)
+    // Keeps a point that may answer, and moves the limit when it is nearer than those before it.
+    private void Add(in Candidate added)
     {
+        var kept = 0;
+        for (var i = 0; i < _candidateCount; i++)
+        {
+            var old = _candidates[i];
+            if (old.Squared <= added.Squared && old.Row <= added.Row)
+            {
+                return;
+            }
+
+            if (old.Squared < added.Squared || old.Row < added.Row)
+            {
+                _candidates[kept++] = old;
+            }
+        }
+
+        // A return above comes before anything was dropped: what the new one replaces would be replaced by the old one too.
+        if (kept == _candidates.Length)
+        {
+            Array.Resize(ref _candidates, 2 * _candidates.Length);
+        }
+
+        _candidates[kept] = added;
+        _candidateCount = kept + 1;
+        if (added.Squared < _squared)
+        {
+            _squared = added.Squared;
+            var radius = Math.Min(Math.Sqrt(_squared) + Tolerance, _reach);
+            _limit = double.BitIncrement(radius * radius);
+        }
+    }
+
+    // The nodes in the order of their least rows, until that row is no less than the answer so far. The first part has
+    // tested the cubes whose bound is below the least distance, so only those beyond it, up to half a pixel, remain.
+    private uint FindLeastRow(OctreeSnapshot snapshot, ReadOnlySpan<OctreeNode> nodes, in OctreeFrame frame, double radius)
+    {
+        var answer = uint.MaxValue;
+        foreach (var candidate in _candidates.AsSpan(0, _candidateCount))
+        {
+            answer = candidate.Squared < _limit ? Math.Min(answer, candidate.Row) : answer;
+        }
+
         _waitingCount = 0;
-        OfferByRow(nodes, 0, frame, radius, answer);
+        OfferByRow(nodes, 0, frame, radius, 0, answer);
         while (_waitingCount > 0)
         {
             var entry = Take();
@@ -156,27 +232,31 @@ internal sealed class OctreeSearch
                 return node.LeastRow;
             }
 
-            NodeCount++;
+            NodeCounts = (NodeCounts.Nearest, NodeCounts.LeastRow + 1);
             var run = new Run(snapshot, entry.Node, node, frame, cube);
-            FindLeastRow(run, cube, new Piece(0, node.Count, node.Level, 0), radius, ref answer);
+            FindLeastRow(run, cube, new Piece(0, node.Count, node.Level, 0), radius, entry.Bound, ref answer);
             for (var child = entry.Node + 1; child < node.SubtreeEnd; child = nodes[child].SubtreeEnd)
             {
-                OfferByRow(nodes, child, frame, radius, answer);
+                OfferByRow(nodes, child, frame, radius, entry.Bound, answer);
             }
         }
 
         return answer;
     }
 
-    private void OfferByRow(ReadOnlySpan<OctreeNode> nodes, int row, in OctreeFrame frame, double radius, uint answer)
+    private void OfferByRow(ReadOnlySpan<OctreeNode> nodes, int row, in OctreeFrame frame, double radius, double around, uint answer)
     {
-        if (nodes[row].LeastRow < answer && BoundOf(frame, OctreeCube.Of(nodes[row])) <= radius)
+        if (nodes[row].LeastRow < answer)
         {
-            Offer(new Entry(nodes[row].LeastRow, row));
+            var bound = Math.Max(around, BoundOf(frame, OctreeCube.Of(nodes[row])));
+            if (bound <= radius)
+            {
+                Offer(new Entry(nodes[row].LeastRow, bound, row));
+            }
         }
     }
 
-    private void FindLeastRow(in Run run, in OctreeCube cube, in Piece piece, double radius, ref uint answer)
+    private void FindLeastRow(in Run run, in OctreeCube cube, in Piece piece, double radius, double around, ref uint answer)
     {
         var (start, end) = (piece.Start, piece.End);
         if (end - start > FewPoints)
@@ -194,9 +274,13 @@ internal sealed class OctreeSearch
                 for (var part = 0; part < halves.Length; part++)
                 {
                     var half = halves[part];
-                    if (half.End > half.Start && run.MayHoldBelow(half, answer) && BoundOf(run.Frame, cube.Child(part)) <= radius)
+                    if (half.End > half.Start && run.MayHoldBelow(half, answer))
                     {
-                        FindLeastRow(run, cube.Child(part), half, radius, ref answer);
+                        var bound = Math.Max(around, BoundOf(run.Frame, cube.Child(part)));
+                        if (bound <= radius)
+                        {
+                            FindLeastRow(run, cube.Child(part), half, radius, bound, ref answer);
+                        }
                     }
                 }
 
@@ -205,9 +289,7 @@ internal sealed class OctreeSearch
 
             if (IsOnePlace(run.Frame, cube))
             {
-                var first = uint.MaxValue;
-                run.FindLeastRow(start, start + 1, radius, ref first);
-                if (first != uint.MaxValue)
+                if (!WasTested(around) && run.Test(start, _limit) is not null)
                 {
                     answer = Math.Min(answer, run.LeastRowOf(piece));
                 }
@@ -216,9 +298,20 @@ internal sealed class OctreeSearch
             }
         }
 
-        TestedCount += end - start;
-        run.FindLeastRow(start, end, radius, ref answer);
+        if (WasTested(around))
+        {
+            return;
+        }
+
+        TestedCounts = (TestedCounts.Nearest, TestedCounts.LeastRow + end - start);
+        while (start < end && run.TryNext(ref start, end, _limit, answer, out var candidate))
+        {
+            answer = candidate.Row;
+        }
     }
+
+    // Whether the first part has tested the points of a cube that it does not cut.
+    private bool WasTested(double bound) => bound * bound < _squared;
 
     // A lower bound of the distances of the points in a cube, or infinity when none of them shows. For any unit vector n,
     // a point at (a, d) / w is at least n · (a, d) / w away, and n points to the cube's center.
@@ -339,9 +432,13 @@ internal sealed class OctreeSearch
         return first;
     }
 
-    // The key is a lower bound of the distances or the least row, which a double holds exactly.
+    // The key is the lower bound of the distances or the least row, which a double holds exactly.
     [StructLayout(LayoutKind.Auto)]
-    private readonly record struct Entry(double Key, int Node);
+    private readonly record struct Entry(double Key, double Bound, int Node);
+
+    // The square of a point's distance in pixels, and its row.
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct Candidate(double Squared, uint Row);
 
     // The points of a node that lie in one cube of it: from Start to End among the node's own, the cube's level, and its
     // number among the cubes of its depth in the node, which counts only down to the last depth of the node's cells.
@@ -359,6 +456,7 @@ internal sealed class OctreeSearch
         private readonly OctreeFrame.Linear _across;
         private readonly OctreeFrame.Linear _down;
         private readonly OctreeFrame.Linear _w;
+        private readonly OctreeFilter _filter;
         private readonly Double3 _low;
         private readonly Double3 _high;
 
@@ -373,6 +471,7 @@ internal sealed class OctreeSearch
             _across = frame.Across.InUnits(cube);
             _down = frame.Down.InUnits(cube);
             _w = frame.W.InUnits(cube);
+            _filter = new OctreeFilter(_across, _down, _w);
 
             // A position is the low corner of the units that hold its point, so a point on the low face of the axis box
             // has a position up to that many units below it: exactly that many at the upper end of the range.
@@ -443,40 +542,55 @@ internal sealed class OctreeSearch
             return least;
         }
 
-        public void FindNearest(int start, int end, ref double squared, ref long nearest)
+        // Finds the next point whose square is below a limit and whose row is below another one, and moves the start past it.
+        public bool TryNext(ref int start, int end, double limit, uint below, out Candidate found)
         {
-            var rows = _rows[start..end];
-            var positions = _positions[start..end];
-            for (var i = 0; i < positions.Length; i++)
+            var positions = _positions[..end];
+            var i = start;
+            if (end - i >= OctreeFilter.Points)
             {
-                var (x, y, z) = ((double)positions[i].X, (double)positions[i].Y, (double)positions[i].Z);
-                var (a, d, w) = (_across.At(x, y, z), _down.At(x, y, z), _w.At(x, y, z));
-                var length = (a * a) + (d * d);
-                if (length < squared * (w * w) && length / (w * w) < squared && Shows(x, y, z, a, d, w))
+                var pixels = Math.Sqrt(limit);
+                var radius = Vector128.Create((float)pixels);
+                var slack = _filter.SlackOf(pixels);
+                for (; end - i >= OctreeFilter.Points; i += OctreeFilter.Points)
                 {
-                    (squared, nearest) = (length / (w * w), rows[i]);
+                    for (var near = _filter.Near(positions[i..], radius, slack); near != 0; near &= near - 1)
+                    {
+                        var point = i + BitOperations.TrailingZeroCount(near);
+                        if (_rows[point] < below && Test(point, limit) is { } passed)
+                        {
+                            (start, found) = (point + 1, passed);
+                            return true;
+                        }
+                    }
                 }
             }
+
+            for (; i < end; i++)
+            {
+                if (_rows[i] < below && Test(i, limit) is { } passed)
+                {
+                    (start, found) = (i + 1, passed);
+                    return true;
+                }
+            }
+
+            (start, found) = (end, default);
+            return false;
         }
 
-        public void FindLeastRow(int start, int end, double radius, ref uint answer)
+        // Returns the square and the row of a point that shows and whose square is below a limit.
+        public Candidate? Test(int point, double limit)
         {
-            var rows = _rows[start..end];
-            var positions = _positions[start..end];
-            for (var i = 0; i < rows.Length; i++)
-            {
-                if (rows[i] >= answer)
-                {
-                    continue;
-                }
+            var p = _positions[point];
+            var (x, y, z) = ((double)p.X, (double)p.Y, (double)p.Z);
+            var (a, d, w) = (_across.At(x, y, z), _down.At(x, y, z), _w.At(x, y, z));
+            var (length, square) = ((a * a) + (d * d), w * w);
 
-                var (x, y, z) = ((double)positions[i].X, (double)positions[i].Y, (double)positions[i].Z);
-                var (a, d, w) = (_across.At(x, y, z), _down.At(x, y, z), _w.At(x, y, z));
-                if ((a * a) + (d * d) <= radius * radius * (w * w) && Shows(x, y, z, a, d, w))
-                {
-                    answer = rows[i];
-                }
-            }
+            // The product rejects most points without a division.
+            return length < limit * square && length / square < limit && Shows(x, y, z, a, d, w)
+                ? new Candidate(length / square, _rows[point])
+                : null;
         }
 
         private ReadOnlySpan<OctreeCell> CellsOf(int level) =>
