@@ -8,11 +8,11 @@ using HyperPlot.Rendering.D3D11;
 namespace HyperPlot.E2E;
 
 /// <summary>
-/// Requirement P-7's scene of the full view that follows (design §9 "追記（C4a）", Issue #835 decisions 17 to 20): 16 lines
+/// Requirement P-7's scene of the full view that follows (design §9 "追記（行 C4a）", Issue #835 decisions 17 to 22): 16 lines
 /// of a table that another thread appends 625,000 rows a second to, 1e7 values a second in total, drawn at 1,920 × 1,080
 /// with no view set, one tick every 16.7 ms as a host draws them. It prints the time from each commit to the return of the
-/// Present of the first frame that holds its rows, and to that frame's end on the GPU; the frames' intervals; the time the
-/// appends took of the appending thread; and the bytes the frames allocated, apart for the frames with no new tick label.
+/// Present of the first frame that holds its rows, and to that frame's end on the GPU; each frame's CPU and GPU time and their
+/// sum; the ticks that were skipped; the frames' intervals; the time the appends took of the appending thread; and the bytes the frames allocated, apart for the frames with no new tick label.
 /// <c>append &lt;uniform|stored|points&gt; [seconds] [rows an append]</c>; <c>points</c> draws one point layer of 1,000,000 rows at
 /// the start instead, whose index is made again as it grows, and notes its delay without a target (Issue #835 decision 4).
 /// </summary>
@@ -64,10 +64,19 @@ internal static class AppendScene
         var writer = new Writer(table, stored, lines, batch, seconds + 10);
         var total = Warmup + (seconds * 60);
         var doneAt = new long[total + 1_000];
+        var gpuMs = new double[total + 1_000];
+        Array.Fill(gpuMs, double.NaN);
+        backend.Timer.TestTimed = time =>
+        {
+            if (time.Frame < gpuMs.Length)
+            {
+                gpuMs[time.Frame] = time.Duration.TotalMilliseconds;
+            }
+        };
         using var watch = new LeadScene.DoneWatch(backend, LeadScene.Frames(backend), doneAt);
         var frames = new List<Frame>(total);
         var (cpu, interval, still, labelled) = (new List<double>(total), new List<double>(total), new List<double>(total), new List<double>(total));
-        var (labels, texts, skipped, idle, unsteady, late) = (0, 0, 0, 0, 0, 0);
+        var (labels, texts, skipped, missed, idle, unsteady, late) = (0, 0, 0, 0, 0, 0, 0);
         var tried = new List<double>(total);
         var load = MachineLoad.Now();
         var collections = GC.CollectionCount(0);
@@ -84,6 +93,8 @@ internal static class AppendScene
                     interval.Add(Stopwatch.GetElapsedTime(previous, start).TotalMilliseconds);
                 }
 
+                // A tick that starts after the next one was due would have been skipped by a host, which draws one a refresh.
+                missed += f >= Warmup && start >= DueAt(f + 1) ? 1 : 0;
                 previous = start;
                 var allocated = GC.GetAllocatedBytesForCurrentThread();
                 if (engine.CheckRows())
@@ -108,12 +119,12 @@ internal static class AppendScene
                     else
                     {
                         watch.Signal(number);
-                        frames.Add(new Frame(number, RowsDrawn(engine.Plan!), presented));
+                        frames.Add(new Frame(number, RowsDrawn(engine.Plan!), presented, Stopwatch.GetElapsedTime(start, presented).TotalMilliseconds));
                         unsteady += engine.IsProvisional && f >= Warmup ? 1 : 0;
                         var now = Labels(engine);
                         if (f >= Warmup)
                         {
-                            cpu.Add(Stopwatch.GetElapsedTime(start, presented).TotalMilliseconds);
+                            cpu.Add(frames[^1].Cpu);
                             (
                                 now != labels ? labelled
                                 : backend.Text.CacheCount != texts ? tried
@@ -131,7 +142,7 @@ internal static class AppendScene
 
                 // The ticks lie on a grid, as a screen's refreshes do: a tick that starts late does not move the ones after it.
                 // A sleep of 1 ms wakes up to 1 ms late, so the last 2 ms are yields.
-                var next = began + (long)((f + 1) * Period.TotalSeconds * Stopwatch.Frequency);
+                var next = DueAt(f + 1);
                 late += f >= Warmup && Stopwatch.GetTimestamp() > next ? 1 : 0;
                 while (Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), next) is var left && left > TimeSpan.Zero)
                 {
@@ -154,6 +165,13 @@ internal static class AppendScene
         {
             Thread.Sleep(1);
         }
+
+        // The GPU times of the last frames, which no later frame's read of the timer took.
+        _ = backend.FramesInFlight;
+        backend.Timer.TestTimed = null;
+        var timed = frames.Skip(Warmup).Where(f => !double.IsNaN(gpuMs[f.Number])).ToArray();
+        var gpu = timed.Select(f => gpuMs[f.Number]).ToList();
+        var sum = timed.Select(f => f.Cpu + gpuMs[f.Number]).ToList();
 
         // Each append's rows are in the first frame that read a count at or past its last row.
         var (presentDelay, gpuDelay, missing) = (new List<double>(writer.Appends), new List<double>(writer.Appends), 0);
@@ -191,7 +209,7 @@ internal static class AppendScene
         }
 
         var twoFrames = 2 * Period.TotalMilliseconds;
-        var (delay95, interval95) = (PointsScene.Percentile([.. presentDelay], 0.95), PointsScene.Percentile([.. interval], 0.95));
+        var (delay95, sum95) = (PointsScene.Percentile([.. presentDelay], 0.95), PointsScene.Percentile([.. sum], 0.95));
         Console.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
@@ -203,7 +221,9 @@ internal static class AppendScene
         Console.WriteLine($"commit_to_gpu_done_ms: {LeadScene.Stats(gpuDelay)}");
         Console.WriteLine($"frame_interval_ms: {LeadScene.Stats(interval)}");
         Console.WriteLine($"cpu_frame_ms: {LeadScene.Stats(cpu)}");
-        Console.WriteLine($"skipped_ticks={skipped} late_ticks={late} ticks_without_rows={idle} provisional_frames={unsteady}");
+        Console.WriteLine($"gpu_frame_ms: {LeadScene.Stats(gpu)} timed={timed.Length} of {frames.Count - Warmup}");
+        Console.WriteLine($"cpu_plus_gpu_of_a_frame_ms: {LeadScene.Stats(sum)}");
+        Console.WriteLine($"skipped_ticks={skipped} missed_ticks={missed} late_ticks={late} ticks_without_rows={idle} provisional_frames={unsteady}");
         Console.WriteLine($"bytes_same_labels: {LeadScene.Stats(still)} frames_that_allocated={still.Count(b => b > 0)}");
         Console.WriteLine($"bytes_same_labels_but_a_new_text_tried: {LeadScene.Stats(tried)}");
         Console.WriteLine($"bytes_new_labels: {LeadScene.Stats(labelled)}");
@@ -213,11 +233,13 @@ internal static class AppendScene
         Console.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"targets: commit_to_present p95 {delay95:F2} <= {twoFrames:F1} {delay95 <= twoFrames}; interval p95 {interval95:F2} <= 16.7 {Math.Round(interval95, 1) <= 16.7}; appending thread {writer.BusyPercent:F2} <= 10 {writer.BusyPercent <= 10}"
+                $"targets: commit_to_present p95 {delay95:F2} <= {twoFrames:F1} {delay95 <= twoFrames}; cpu+gpu p95 {sum95:F2} <= 16.7 {sum95 <= 16.7}; skipped and missed ticks {skipped + missed} = 0 {skipped + missed == 0}; appending thread {writer.BusyPercent:F2} <= 10 {writer.BusyPercent <= 10}"
             )
         );
         _ = TickTimer.Report();
         return 0;
+
+        long DueAt(int tick) => began + (long)(tick * Period.TotalSeconds * Stopwatch.Frequency);
     }
 
     /// <summary>Returns a hash of the tick labels' characters, so that a frame with a new label is told from the others.</summary>
@@ -249,8 +271,8 @@ internal static class AppendScene
         return spec.Layers[0] is PointLayerSpec point ? point.X.Column.Length : spec.Data.Length;
     }
 
-    /// <summary>A frame shown: its number, the rows it drew, and when its Present returned.</summary>
-    private readonly record struct Frame(long Number, long Rows, long Presented);
+    /// <summary>A frame shown: its number, the rows it drew, when its Present returned, and its CPU time in milliseconds.</summary>
+    private readonly record struct Frame(long Number, long Rows, long Presented, double Cpu);
 
     /// <summary>The thread that appends at the scene's rate and notes each commit's time.</summary>
     private sealed class Writer
