@@ -102,6 +102,67 @@ public sealed class ElementKeyTests
         }
     }
 
+    /// <summary>The differences read several at a time are those of one value at a time, for every type and origin.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 1,003 seeded values of each stored type over its whole range, with NaN and infinities among the floating ones.
+    /// - The origins 0, −7, 2^40, and the ends of long.
+    ///
+    /// Steps:
+    /// - Read the bytes of the values, and compare with ScaleSpace.Difference.
+    /// - Ask whether runs of 1 to 13 finite values, with and without one NaN or infinity at each place, are finite.
+    ///
+    /// Expected:
+    /// - The same doubles, and a run is finite exactly when it has no such value.
+    /// </remarks>
+    [Fact]
+    public void Read_StoredValues_AreTheDifferencesOfOneByOne()
+    {
+        const int Count = 1_003;
+        var bytes = new byte[Count * sizeof(long)];
+        new Random(35).NextBytes(bytes);
+        foreach (var origin in (long[])[0, -7, 1L << 40, long.MinValue, long.MaxValue])
+        {
+            Check<byte>(StoredKind.Byte, origin);
+            Check<int>(StoredKind.Int32, origin);
+            Check<long>(StoredKind.Int64, origin);
+            Check<float>(StoredKind.Single, origin);
+            Check<double>(StoredKind.Double, origin);
+        }
+
+        for (var length = 1; length <= 13; length++)
+        {
+            var values = Enumerable.Repeat(1.7e308, length).ToArray();
+            Assert.True(ElementDifferences.AreFinite(values));
+            for (var at = 0; at < length; at++)
+            {
+                foreach (var wrong in (double[])[double.NaN, double.PositiveInfinity, double.NegativeInfinity])
+                {
+                    var held = values.ToArray();
+                    held[at] = wrong;
+                    Assert.False(ElementDifferences.AreFinite(held));
+                }
+            }
+        }
+
+        void Check<T>(StoredKind kind, long origin)
+            where T : unmanaged, System.Numerics.INumber<T>
+        {
+            var values = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, T>(bytes)[..Count].ToArray();
+            if (kind is StoredKind.Single or StoredKind.Double)
+            {
+                (values[3], values[4], values[5]) = (T.CreateTruncating(double.NaN), T.CreateTruncating(double.PositiveInfinity), -T.Zero);
+            }
+
+            var read = new double[Count];
+            ElementDifferences.Read(kind, System.Runtime.InteropServices.MemoryMarshal.AsBytes<T>(values), origin, read);
+            for (var i = 0; i < Count; i++)
+            {
+                Assert.Equal(ScaleSpace.Difference(values[i], origin), read[i]);
+            }
+        }
+    }
+
     /// <summary>The cell of a key's level holds the center of its element.</summary>
     /// <remarks>
     /// Preconditions:

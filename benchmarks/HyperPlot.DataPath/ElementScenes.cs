@@ -25,12 +25,18 @@ internal static class ElementScenes
         using var ownPool = options.Workers > 0 ? new PlotWorkerPool(options.Workers) : null;
         var pool = ownPool ?? PlotWorkerPool.Shared;
         var (input, bytes) = Make(options);
+        var tuning = ElementIndexTuning.Default;
+        tuning = tuning with
+        {
+            RowsPerUnit = options.RowsPerUnit > 0 ? options.RowsPerUnit : tuning.RowsPerUnit,
+            BucketTarget = options.BucketTarget > 0 ? options.BucketTarget : tuning.BucketTarget,
+        };
         for (var run = 1; run <= Builds; run++)
         {
             var stages = new Stages();
             var began = Stopwatch.GetTimestamp();
             stages.Start = began;
-            using var index = pool.BuildElementIndex(input, ElementIndexTuning.Default with { JobEnded = stages.Add }, SpatialCopyAllocator.Default);
+            using var index = pool.BuildElementIndex(input, tuning with { JobEnded = stages.Add }, SpatialCopyAllocator.Default);
             index.Completion.Wait();
             var seconds = Stopwatch.GetElapsedTime(began).TotalSeconds;
             var snapshot = index.Acquire();
@@ -41,6 +47,8 @@ internal static class ElementScenes
                     ("elements", options.Distribution),
                     ("points", options.Points),
                     ("workers", pool.ThreadCount),
+                    ("rows_per_unit", tuning.RowsPerUnit),
+                    ("bucket_target", tuning.BucketTarget),
                     ("seconds", seconds),
                     ("gb_per_s", bytes / seconds / 1e9),
                     ("source_bytes", bytes),

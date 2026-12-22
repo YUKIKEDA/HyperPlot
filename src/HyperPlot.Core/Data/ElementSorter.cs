@@ -43,7 +43,7 @@ internal readonly ref struct ElementSorter(ElementIndex index, ElementBuild buil
         }
 
         var used = 1;
-        Split(0, first, 0, length, ref used);
+        Split(0, first, 0, length, bucket.Level, moved: false, ref used);
         build.BucketNodes[number] = scratch.Nodes.AsSpan(0, used).ToArray();
         Permute(first, length);
     }
@@ -134,35 +134,48 @@ internal readonly ref struct ElementSorter(ElementIndex index, ElementBuild buil
         }
     }
 
-    private void Split(int node, long first, int from, int to, ref int used)
+    // Sorts the elements from one place to another, which share a cell of a level, and sets the cell's row. The keys and the
+    // order lie in one of two pairs of arrays, and a cut moves them to the other pair; a leaf ends in scratch.Order.
+    private void Split(int node, long first, int from, int to, int level, bool moved, ref int used)
     {
-        var keys = scratch.Keys.AsSpan(from, to - from);
-        var (low, high) = (ulong.MaxValue, 0UL);
-        foreach (var key in keys)
+        var length = to - from;
+        var keys = (moved ? scratch.Longs : scratch.Keys).AsSpan(from, length);
+        var made = ElementNode.Empty;
+        Span<int> starts = stackalloc int[4];
+        var children = 0;
+        while (length > index.LeafCapacity && children < 2 && level < ElementKey.Bits)
         {
-            low &= key;
-            high |= key;
+            // A cell whose elements lie in one child is that child.
+            children = CountChildren(keys, 2 * (ElementKey.Bits - ++level), starts);
         }
 
-        var made = ElementNode.Empty;
-        made.Set(first + from, keys.Length, low, high);
-        if (keys.Length <= index.LeafCapacity || low == high)
+        if (children < 2)
         {
+            var (low, high) = (ulong.MaxValue, 0UL);
+            foreach (var key in keys)
+            {
+                low &= key;
+                high |= key;
+            }
+
+            made.Set(first + from, length, low, high);
+            if (moved)
+            {
+                scratch.Pass.AsSpan(from, length).CopyTo(scratch.Order.AsSpan(from, length));
+            }
+
             Cover(ref made, from, to);
             scratch.Nodes[node] = made;
             return;
         }
 
-        // The cell of the level below, where the keys first differ, has elements in two children or more.
-        Span<int> ends = stackalloc int[4];
-        Cut(from, to, 2 * (ElementKey.Bits - made.Level - 1), ends);
+        made.First = first + from;
+        made.Count = length;
+        made.Level = (byte)(level - 1);
+        made.Key = ElementKey.CellOf(keys[0], level - 1);
         made.FirstChild = used;
-        for (var child = 0; child < 4; child++)
-        {
-            made.ChildCount += (byte)(ends[child] > (child == 0 ? 0 : ends[child - 1]) ? 1 : 0);
-        }
-
-        used += made.ChildCount;
+        made.ChildCount = (byte)children;
+        used += children;
         if (used > scratch.Nodes.Length)
         {
             var grown = scratch.Nodes;
@@ -170,48 +183,58 @@ internal readonly ref struct ElementSorter(ElementIndex index, ElementBuild buil
             scratch.Nodes = grown;
         }
 
+        Cut(from, to, 2 * (ElementKey.Bits - level), starts, moved);
         var row = made.FirstChild;
-        var start = 0;
         for (var child = 0; child < 4; child++)
         {
-            if (ends[child] > start)
+            var end = child == 3 ? length : starts[child + 1];
+            if (end > starts[child])
             {
-                Split(row, first, from + start, from + ends[child], ref used);
+                Split(row, first, from + starts[child], from + end, level, !moved, ref used);
                 made.Cover(scratch.Nodes[row]);
                 row++;
-                start = ends[child];
             }
         }
 
         scratch.Nodes[node] = made;
     }
 
-    // Puts the keys in the order of the two bits at a shift. Elements with the same two bits keep their order.
-    private void Cut(int from, int to, int shift, Span<int> ends)
+    // Counts the elements of each child by the two bits of the keys at a shift. Returns the number of children that have one,
+    // and where each child begins.
+    private static int CountChildren(ReadOnlySpan<ulong> keys, int shift, Span<int> starts)
     {
-        var length = to - from;
-        var keys = scratch.Keys.AsSpan(from, length);
-        var order = scratch.Order.AsSpan(from, length);
-        ends.Clear();
+        var (first, second, third) = (0, 0, 0);
         foreach (var key in keys)
         {
-            ends[(int)(key >> shift) & 3]++;
+            var child = (int)(key >> shift) & 3;
+            first += child == 0 ? 1 : 0;
+            second += child == 1 ? 1 : 0;
+            third += child == 2 ? 1 : 0;
         }
 
-        Span<int> next = [0, ends[0], ends[0] + ends[1], ends[0] + ends[1] + ends[2]];
-        var newKeys = scratch.Longs.AsSpan(0, length);
-        var newOrder = scratch.Pass.AsSpan(0, length);
+        (starts[0], starts[1], starts[2], starts[3]) = (0, first, first + second, first + second + third);
+        return (first > 0 ? 1 : 0) + (second > 0 ? 1 : 0) + (third > 0 ? 1 : 0) + (starts[3] < keys.Length ? 1 : 0);
+    }
+
+    // Moves the keys and the order to the other arrays, child by child. The elements of a child keep their order.
+    private void Cut(int from, int to, int shift, ReadOnlySpan<int> starts, bool moved)
+    {
+        var length = to - from;
+        var (oldKeys, newKeys) = moved ? (scratch.Longs, scratch.Keys) : (scratch.Keys, scratch.Longs);
+        var (oldOrder, newOrder) = moved ? (scratch.Pass, scratch.Order) : (scratch.Order, scratch.Pass);
+        var keys = oldKeys.AsSpan(from, length);
+        var order = oldOrder.AsSpan(from, length);
+        var keysTo = newKeys.AsSpan(from, length);
+        var orderTo = newOrder.AsSpan(from, length);
+        Span<int> next = stackalloc int[4];
+        starts.CopyTo(next);
         for (var i = 0; i < keys.Length; i++)
         {
             var key = keys[i];
             var place = next[(int)(key >> shift) & 3]++;
-            newKeys[place] = key;
-            newOrder[place] = order[i];
+            keysTo[place] = key;
+            orderTo[place] = order[i];
         }
-
-        newKeys.CopyTo(keys);
-        newOrder.CopyTo(order);
-        next.CopyTo(ends);
     }
 
     private void Cover(ref ElementNode node, int from, int to)

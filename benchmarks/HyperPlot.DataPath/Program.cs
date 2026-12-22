@@ -13,7 +13,7 @@ using HyperPlot.DataPath;
 //   HyperPlot.DataPath spatial --file ... [--distribution ...] [--workers 8] [--cold] [--rows-per-unit N] [--density-split N] [--temp D:\...]
 //   HyperPlot.DataPath allocate --file - [--points N] [--temp /mnt/c/...]
 //   HyperPlot.DataPath touch --file - [--points N] [--temp D:\...]
-//   HyperPlot.DataPath elements --file - [--distribution rect|bar|segment|rule] [--points N] [--workers 8]
+//   HyperPlot.DataPath elements --file - [--distribution rect|bar|segment|rule] [--points N] [--workers 8] [--rows-per-unit N] [--bucket-target N]
 // The data files live outside the repository and are deleted after the run. The spatial scenes read <file>.x and <file>.y.
 var options = Options.Parse(args);
 using var process = Process.GetCurrentProcess();

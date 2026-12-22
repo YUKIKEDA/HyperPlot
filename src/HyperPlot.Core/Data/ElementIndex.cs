@@ -376,10 +376,16 @@ internal sealed class ElementIndex : WorkerIndex<ElementSnapshot, ElementBuild, 
         var counts = build.Places(group);
         var partition = build.Partition;
         var excluded = 0L;
+
+        // A share is finite exactly when its value is.
+        var finite =
+            ElementDifferences.AreFinite(x0)
+            && ElementDifferences.AreFinite(y0)
+            && ElementDifferences.AreFinite(x1)
+            && ElementDifferences.AreFinite(y1);
         for (var i = 0; i < numbers.Length; i++)
         {
-            // A share is finite exactly when its value is.
-            if (!IsFinite(x0[i], y0[i], x1[i], y1[i]))
+            if (!finite && !IsFinite(x0[i], y0[i], x1[i], y1[i]))
             {
                 numbers[i] = ElementBuild.NoBucket;
                 excluded++;

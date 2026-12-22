@@ -116,7 +116,15 @@ internal sealed class ElementLane
         var local = (int)(row & (Column.ChunkLength - 1));
         if (_transform is null)
         {
-            _column.ReadChunk(chunk, local, destination, origin);
+            if (_uniform is null)
+            {
+                ElementDifferences.Read(Kind, _column.GetChunkBytes(chunk).Slice(local * Width, destination.Length * Width), origin, destination);
+            }
+            else
+            {
+                _column.ReadChunk(chunk, local, destination, origin);
+            }
+
             Add(destination, _offset);
             return;
         }
@@ -264,24 +272,13 @@ internal sealed class ElementLane
         }
         else
         {
-            switch (Kind)
+            var bytes = Width switch
             {
-                case StoredKind.Byte:
-                    Differences(copy.GetRegion<byte>(Region).Read(first, destination.Length), origin, destination);
-                    break;
-                case StoredKind.Int32:
-                    Differences(copy.GetRegion<int>(Region).Read(first, destination.Length), origin, destination);
-                    break;
-                case StoredKind.Int64:
-                    Differences(copy.GetRegion<long>(Region).Read(first, destination.Length), origin, destination);
-                    break;
-                case StoredKind.Single:
-                    Differences(copy.GetRegion<float>(Region).Read(first, destination.Length), origin, destination);
-                    break;
-                default:
-                    Differences(copy.GetRegion<double>(Region).Read(first, destination.Length), origin, destination);
-                    break;
-            }
+                sizeof(byte) => copy.GetRegion<byte>(Region).Read(first, destination.Length),
+                sizeof(uint) => MemoryMarshal.AsBytes(copy.GetRegion<uint>(Region).Read(first, destination.Length)),
+                _ => MemoryMarshal.AsBytes(copy.GetRegion<ulong>(Region).Read(first, destination.Length)),
+            };
+            ElementDifferences.Read(Kind, bytes, origin, destination);
         }
 
         if (_transform is null)
@@ -315,15 +312,6 @@ internal sealed class ElementLane
         for (var i = 0; i < values.Length; i++)
         {
             values[i] += offset;
-        }
-    }
-
-    private static void Differences<T>(ReadOnlySpan<T> values, long origin, Span<double> destination)
-        where T : unmanaged, System.Numerics.INumber<T>
-    {
-        for (var i = 0; i < values.Length; i++)
-        {
-            destination[i] = ScaleSpace.Difference(values[i], origin);
         }
     }
 
