@@ -5,7 +5,8 @@ using HyperPlot.Rendering.D3D11;
 
 // SpecPlot: two series of 1e6 points declared with a PlotSpec, on a time axis from 2026-01-01 in nanoseconds, with axes, a
 // title, and a legend (row G3, design §4.6, §7.5), written as two PNGs: the light theme and the dark one. A third PNG draws
-// row G4's geoms from the same series: a band of a moving min and max, bars, a step, and error bars (design §5.5.3).
+// row G4's geoms from the same series: a band of a moving min and max, bars, a step, and error bars (design §5.5.3). Two more
+// draw row K1's points and line in three dimensions (design §13.2).
 // Its NativeAOT publish is a check of the guides beside HelloPlot's (.cursor/rules/aot.mdc):
 //   dotnet publish samples/SpecPlot -c Release -r win-x64 -o <dir>
 //   <dir>/SpecPlot.exe --auto [--out <dir>] [--warp] [--scale 1.5]
@@ -120,8 +121,63 @@ using (var file = File.Create(geomPath))
 }
 
 Console.WriteLine($"Wrote {geomPath}.");
+
+// Three clusters of points, and a line that turns up around them.
+const int Marks = 1500;
+string[] names = ["Alpha", "Beta", "Gamma"];
+var (px, py, pz, group) = (new double[Marks], new double[Marks], new double[Marks], new string?[Marks]);
+for (var i = 0; i < Marks; i++)
+{
+    var k = i % 3;
+    var (radius, angle) = (Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())), random.NextDouble() * Math.Tau);
+    (px[i], py[i]) = ((k * 3) + (radius * Math.Cos(angle)), (k == 1 ? 5 : 0) + (radius * Math.Sin(angle)));
+    (pz[i], group[i]) = ((k * 20) + (30 * random.NextDouble()), names[k]);
+}
+
+using var pointX = Column.Wrap(px);
+using var pointY = Column.Wrap(py);
+using var pointZ = Column.Wrap(pz);
+var cloud = DataTable.Create().Add("x", pointX).Add("y", pointY).Add("z", pointZ).Add("group", Column.Categorical(group, names)).Build();
+Write(
+    "spec-3d-point.png",
+    Plot.Create(cloud)
+        .Point(cloud.Col<double>("x"), cloud.Col<double>("y"), cloud.Col<double>("z"), p => p.Size(6).ColorBy(cloud.Cat("group")))
+        .Coord(Coord.Cartesian3D())
+        .ScaleX(Scale.Linear().WithTitle("Width"))
+        .ScaleY(Scale.Linear().WithTitle("Depth"))
+        .ScaleZ(Scale.Linear().WithTitle("Height"))
+        .Title($"SpecPlot: {Marks:N0} points in three dimensions")
+        .Build()
+);
+
+const int Steps = 4000;
+var turns = Enumerable.Range(0, Steps).Select(i => i * 16 * Math.PI / Steps).ToArray();
+using var lineX = Column.Wrap(turns.Select(t => (20 + t) * Math.Cos(t)).ToArray());
+using var lineY = Column.Wrap(turns.Select(t => (20 + t) * Math.Sin(t)).ToArray());
+using var lineZ = Column.Wrap(turns.Select(t => t * 2).ToArray());
+var path3D = DataTable.Create().Add("x", lineX).Add("y", lineY).Add("z", lineZ).Build();
+Write(
+    "spec-3d-line.png",
+    Plot.Create(path3D)
+        .Line(path3D.Col<double>("x"), path3D.Col<double>("y"), path3D.Col<double>("z"), l => l.Width(2).Label("path"))
+        .Coord(Coord.Cartesian3D(new Camera3D(-Math.PI / 3, Math.PI / 7, Projection3D.Perspective(0.8))) with { BoxRatio = (1, 1, 1.5) })
+        .ScaleX(Scale.Linear().WithTitle("x"))
+        .ScaleY(Scale.Linear().WithTitle("y"))
+        .ScaleZ(Scale.Linear().WithTitle("z"))
+        .Title("SpecPlot: a line in three dimensions, in perspective")
+        .Build()
+);
 Console.WriteLine($"Done ({(backend.IsWarp ? "WARP" : "hardware")}) in {clock.Elapsed.TotalMilliseconds:F0} ms.");
 return 0;
+
+void Write(string name, PlotSpec spec)
+{
+    renderer.Render(spec);
+    var path = Path.Combine(output, name);
+    using var file = File.Create(path);
+    renderer.WritePng(file);
+    Console.WriteLine($"Wrote {path}.");
+}
 
 // The extreme of each window of a width centered on each element, by blocks: an element's window spans at most two blocks,
 // so the extremes from each block's start and from each block's end give it in O(n).
