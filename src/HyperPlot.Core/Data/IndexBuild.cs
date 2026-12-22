@@ -81,6 +81,12 @@ internal abstract class IndexBuild<TJob>
     /// <param name="rowsPerUnit">The rows of a unit: a power of two no greater than a chunk.</param>
     public void Lay(long start, long end, int rowsPerUnit)
     {
+        // Nothing is taken while the ends of the groups are written (see Group.Next).
+        foreach (var cursor in _groups)
+        {
+            Volatile.Write(ref cursor.Next, long.MaxValue);
+        }
+
         Start = start;
         End = end;
         RowsPerUnit = rowsPerUnit;

@@ -207,24 +207,89 @@ public sealed class PlotWorkerPool : IDisposable
 
         ObjectDisposedException.ThrowIf(_disposed, this);
         var index = new SpatialIndex<TX, TY>(this, x, y, input, tuning, allocator);
-        var registered = false;
-        lock (_gate)
-        {
-            if (!_disposed)
-            {
-                _works = [.. _works, index.Work];
-                registered = true;
-            }
-        }
-
-        if (!registered)
+        if (!Register(index.Work))
         {
             // The pool was disposed while the index was made: no worker is left to build it.
             index.Dispose();
             throw new ObjectDisposedException(nameof(PlotWorkerPool));
         }
 
-        Wake();
+        return index;
+    }
+
+    /// <summary>
+    /// Starts building an index over the elements of a layer and returns it at once (design §3.4 "要素の索引"). Until the first
+    /// build ends, <see cref="WorkerIndex{TSnapshot, TBuild, TJob}.Acquire"/> lends a snapshot that holds nothing.
+    /// </summary>
+    /// <param name="input">The edges, the rows, and the transforms. Dispose the index before the columns.</param>
+    /// <returns>The index, which the pool builds in the background. A build that throws sets <see cref="WorkerIndex{TSnapshot, TBuild, TJob}.Fault"/>.</returns>
+    /// <exception cref="ArgumentException">
+    /// No edge is a column; the columns differ in length; an edge's offset is not finite; or the first row is negative or
+    /// after the row past the last.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">The pool was disposed before the call.</exception>
+    internal ElementIndex BuildElementIndex(in ElementIndexInput input) =>
+        BuildElementIndex(input, ElementIndexTuning.Default, SpatialCopyAllocator.Default);
+
+    /// <summary>Starts building an index over elements with the constants and the allocator that the caller passes: the tests and the benchmarks only.</summary>
+    /// <param name="input">The edges, the rows, and the transforms.</param>
+    /// <param name="tuning">The constants of the build.</param>
+    /// <param name="allocator">What makes the copy.</param>
+    /// <returns>The index.</returns>
+    /// <exception cref="ArgumentException">As the other overload; or the rows of a unit are not a power of two, or are more than a chunk.</exception>
+    internal ElementIndex BuildElementIndex(in ElementIndexInput input, ElementIndexTuning tuning, SpatialCopyAllocator allocator)
+    {
+        var columns = new List<Column>();
+        foreach (var edge in (ReadOnlySpan<ElementEdge>)[input.X0, input.Y0, input.X1, input.Y1])
+        {
+            if (!double.IsFinite(edge.Offset))
+            {
+                ThrowHelper.ThrowElementEdgeInvalid(edge.Offset);
+            }
+
+            if (edge.Column is { } column && !columns.Contains(column))
+            {
+                columns.Add(column);
+            }
+        }
+
+        if (columns.Count == 0)
+        {
+            ThrowHelper.ThrowElementColumnsMissing();
+        }
+
+        if (input.Values is { } values && !columns.Contains(values))
+        {
+            columns.Add(values);
+        }
+
+        foreach (var column in columns)
+        {
+            if (column.Length != columns[0].Length)
+            {
+                ThrowHelper.ThrowElementColumnsDiffer(columns[0].Length, column.Length);
+            }
+        }
+
+        if (input.Rows.Start < 0 || input.Rows.Start > input.Rows.End)
+        {
+            ThrowHelper.ThrowSpatialRowsInvalid(input.Rows.Start, input.Rows.End);
+        }
+
+        if (!int.IsPow2(tuning.RowsPerUnit) || tuning.RowsPerUnit > Column.ChunkLength)
+        {
+            ThrowHelper.ThrowSpatialUnitInvalid(tuning.RowsPerUnit);
+        }
+
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var index = new ElementIndex(this, input, [.. columns], tuning, allocator);
+        if (!Register(index.Work))
+        {
+            // The pool was disposed while the index was made: no worker is left to build it.
+            index.Dispose();
+            throw new ObjectDisposedException(nameof(PlotWorkerPool));
+        }
+
         return index;
     }
 
