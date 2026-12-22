@@ -102,6 +102,11 @@ function Test-Owner([string] $line) {
     $null -ne $process -and $process.StartTime.ToFileTimeUtc() -eq [long] $Matches.started
 }
 
+# Whether a wait or a start line is a check's: by the mark's place after the kind, since a label can be "check" too.
+function Test-CheckLine([string] $line) {
+    $line -match '^\S+ \S+ (wait|start pid=\S+) check '
+}
+
 # The runs open, and the runs waiting in the order written, over the last 400 lines; Checks holds the keys of the waiting
 # runs that are checks.
 function Read-Queue {
@@ -124,7 +129,7 @@ function Read-Queue {
         switch ($Matches.kind) {
             'wait' {
                 if (-not $waiting.Contains($k)) { $waiting.Add($k) }
-                if ($line -like '* wait check *') { [void] $checks.Add($k) } else { [void] $checks.Remove($k) }
+                if (Test-CheckLine $line) { [void] $checks.Add($k) } else { [void] $checks.Remove($k) }
             }
             'start' { $open[$k] = $line; [void] $waiting.Remove($k) }
             # An exit also ends a wait: a waiter that was stopped before it started writes "exit not-started".
@@ -143,7 +148,7 @@ function Test-Beside($queue, [int] $ahead = 0) {
         return $others.Count -eq 0
     }
 
-    $measurements = @($others | Where-Object { $queue.Open[$_] -notlike '* check *' })
+    $measurements = @($others | Where-Object { -not (Test-CheckLine $queue.Open[$_]) })
     $measurements.Count -eq 0 -and $others.Count + $ahead -lt $maxChecks
 }
 
