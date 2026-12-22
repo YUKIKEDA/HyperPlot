@@ -123,7 +123,8 @@ internal sealed unsafe partial class D3D11ResidentMarkerPipeline
             var colors = (ID3D11ShaderResourceView*)_colorView;
             context->VSSetShaderResources(8, 1, &colors);
             context->PSSetShaderResources(8, 1, &colors);
-            (_boundVertexShader, _boundPixelShader) = (vertex, pixel);
+            _boundVertexShader = vertex;
+            _boundPixelShader = pixel;
         }
 
         var view = (ID3D11ShaderResourceView*)_encodedViews[slot];

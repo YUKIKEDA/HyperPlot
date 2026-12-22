@@ -316,7 +316,6 @@ internal sealed class SpatialIndex<TX, TY> : SpatialIndex
             return;
         }
 
-
         // The places are in the order of the finite points. A column that changes under the build may show more finite
         // points here than the unit had codes: the loop ends with the places.
         for (var from = 0; from < xs.Length && taken < places.Length; from += StopCheckRows)

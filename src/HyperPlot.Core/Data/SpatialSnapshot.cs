@@ -53,6 +53,7 @@ internal abstract unsafe class SpatialSnapshot : IndexSnapshot
 
     /// <summary>Gets the copy, for spike #517.</summary>
     internal SpatialCopy? SpikeCopy => _copy;
+
     private readonly long _rowsRead;
     private readonly long _xVersion;
     private readonly long _yVersion;
