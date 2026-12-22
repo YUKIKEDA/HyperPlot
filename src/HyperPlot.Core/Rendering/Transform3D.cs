@@ -151,20 +151,6 @@ public readonly struct Transform3D : IEquatable<Transform3D>
     }
 
     /// <summary>
-    /// Writes the matrix as the renderer sends it: 16 floats, row by row, for a column vector on the right. The product is
-    /// made in <see cref="double"/> and rounded here once (design §13.2).
-    /// </summary>
-    /// <param name="destination">Room for 16 values.</param>
-    internal void CopyMatrixTo(Span<float> destination)
-    {
-        destination = destination[..MatrixLength];
-        for (var i = 0; i < destination.Length; i++)
-        {
-            destination[i] = (float)_matrix[i];
-        }
-    }
-
-    /// <summary>
     /// Projects a position in <see cref="double"/>: the pixel of the target a point is drawn at, and its depth. For the
     /// guides and the hit test (design §13.2, §13.8).
     /// </summary>

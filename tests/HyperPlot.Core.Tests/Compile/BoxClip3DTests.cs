@@ -330,7 +330,7 @@ public sealed class BoxClip3DTests
         double[] Column(int axis) =>
             [.. Enumerable.Range(0, 131_072).Select(_ => Lower[axis] + (((random.NextDouble() * 1.26) - 0.13) * (Upper[axis] - Lower[axis])))];
         var (x, y, z) = (Column(0), Column(1), Column(2));
-        var (points, rows, single) = (new Vector3[3 * x.Length], new int[3 * x.Length], new float[16]);
+        var (points, rows) = (new Vector3[3 * x.Length], new int[3 * x.Length]);
         var axis = new BoxTransform3D.Axis(new ScaleRange(0, -1, 1), Descending: false);
         var sum = 0.0;
         PerformanceAssert.DoesNotAllocate(
@@ -339,9 +339,8 @@ public sealed class BoxClip3DTests
                 var target = CameraMotion3D.Preset(PresetView3D.Top, Camera3D.Default);
                 var camera = CameraMotion3D.Interpolate(Camera3D.Default, target, 0.3);
                 var transform = BoxTransform3D.Create(camera, BoxExtent3D.FromRatio(4, 4, 3), axis, axis, axis, 0, 0, 1920, 1080);
-                transform.CopyMatrixTo(single);
                 var edge = AxisBox3D.Of(camera).Edge(2);
-                sum += transform.Project(edge.Start).X + single[0];
+                sum += transform.Project(edge.Start).X;
                 sum += Clip.Points(x, y, z, points, rows);
                 sum += Clip.Polyline(x, y, z, points, rows);
             },

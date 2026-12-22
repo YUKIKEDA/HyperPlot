@@ -43,12 +43,10 @@ public sealed class BoxTransform3DTests
     [InlineData(700, 1300)]
     public void Create_BoxCorners_LandWhereTheReferencePutsThem(int width, int height)
     {
-        var single = new float[16];
         foreach (var camera in Cameras())
         {
             var axis = new BoxTransform3D.Axis(new ScaleRange(0, -1, 1), Descending: false);
             var transform = BoxTransform3D.Create(camera, BoxExtent3D.Cube, axis, axis, axis, 0, 0, width, height);
-            transform.CopyMatrixTo(single);
             var (most, mostDepth, mostSingle, mostSingleDepth) =
                 camera.Projection.FieldOfView > 2 ? (1e-6, 1e-9, 1, 0.01) : (1e-9, 1e-12, 0.01, 1e-6);
             foreach (var corner in Corners())
@@ -62,7 +60,7 @@ public sealed class BoxTransform3DTests
                 AssertNear(expected.Depth, actual.Z, mostDepth, where);
                 Assert.True(actual.Z is > -1e-10 and < 1 + 1e-10, $"{where}: the depth {actual.Z} is outside [0, 1]");
 
-                var pixel = ProjectSingle(single, new Vector3((float)position.X, (float)position.Y, (float)position.Z), width, height);
+                var pixel = ProjectSingle(transform, new Vector3((float)position.X, (float)position.Y, (float)position.Z), width, height);
                 AssertNear(expected.X, pixel.X, mostSingle, where);
                 AssertNear(expected.Y, pixel.Y, mostSingle, where);
                 AssertNear(expected.Depth, pixel.Z, mostSingleDepth, where);
@@ -315,15 +313,13 @@ public sealed class BoxTransform3DTests
         const double Low = 0.5000003;
         var axis = new BoxTransform3D.Axis(ScaleRange.FromDouble(Low, Low + 1e-6), Descending: false);
         var transform = BoxTransform3D.Create(Camera3D.Default, BoxExtent3D.Cube, axis, axis, axis, 0, 0, 1920, 1920);
-        var single = new float[16];
-        transform.CopyMatrixTo(single);
         for (var i = 0; i <= 1000; i++)
         {
             var x = Low + (i * 1e-9) - transform.OffsetX;
             var y = Low + (((i * 7) % 1001) * 1e-9) - transform.OffsetY;
             var z = Low + (((i * 13) % 1001) * 1e-9) - transform.OffsetZ;
             var expected = transform.Project(new Double3(x, y, z));
-            var pixel = ProjectSingle(single, new Vector3((float)x, (float)y, (float)z), 1920, 1920);
+            var pixel = ProjectSingle(transform, new Vector3((float)x, (float)y, (float)z), 1920, 1920);
             Assert.True(expected.X is > 0 and < 1920 && expected.Y is > 0 and < 1920, "the point is not in the panel");
             Assert.Equal(expected.X, pixel.X, 0.01);
             Assert.Equal(expected.Y, pixel.Y, 0.01);
@@ -372,11 +368,12 @@ public sealed class BoxTransform3DTests
         from fieldOfView in FieldsOfView
         select new Camera3D(azimuth, elevation, fieldOfView == 0 ? Projection3D.Orthographic : Projection3D.Perspective(fieldOfView));
 
-    private static Vector3 ProjectSingle(float[] m, Vector3 p, int width, int height)
+    private static Vector3 ProjectSingle(in Transform3D transform, Vector3 p, int width, int height)
     {
-        float Row(int row) => (m[row * 4] * p.X) + (m[(row * 4) + 1] * p.Y) + (m[(row * 4) + 2] * p.Z) + m[(row * 4) + 3];
-        var w = Row(3);
-        return new Vector3(((Row(0) / w) + 1) / 2 * width, (1 - (Row(1) / w)) / 2 * height, Row(2) / w);
+        static float Row(in Transform3D m, int row, Vector3 p) =>
+            ((float)m[row, 0] * p.X) + ((float)m[row, 1] * p.Y) + ((float)m[row, 2] * p.Z) + (float)m[row, 3];
+        var w = Row(transform, 3, p);
+        return new Vector3(((Row(transform, 0, p) / w) + 1) / 2 * width, (1 - (Row(transform, 1, p) / w)) / 2 * height, Row(transform, 2, p) / w);
     }
 
     private static void AssertNear(decimal expected, double actual, double tolerance, string where) =>
