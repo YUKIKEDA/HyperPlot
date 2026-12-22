@@ -90,7 +90,8 @@ public sealed class SegmentColorTests
         foreach (var layer in refused)
         {
             using var plan = TestPlans.Create(pool, Size, Size);
-            Assert.Throws<ArgumentException>(() => plan.Render(Colored(t, layer)));
+            var e = Assert.Throws<ArgumentException>(() => plan.Render(Colored(t, layer)));
+            Assert.Contains("colored by categories only", e.Message, StringComparison.Ordinal);
         }
     }
 
@@ -597,6 +598,115 @@ public sealed class SegmentColorTests
             Near(ends[s].Start, segments[s].Start);
             Near(ends[s].End, segments[s].End);
             Assert.Equal(BitConverter.SingleToInt32Bits(ends[s].First), BitConverter.SingleToInt32Bits(segments[s].Along));
+        }
+    }
+
+    /// <summary>
+    /// A builder's numeric ColorBy makes the same records as the spec's, on every geom that takes one, and the geoms and the
+    /// stats that take none refuse it at the compile (design §4.1 "ビルダ", row R3e6, Issue #830).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A table of 30 rows with an increasing x, a y, a y2, a number v, and a category c of 3 names.
+    ///
+    /// Steps:
+    /// - Record a vertical and a horizontal rule at x (a rule's column is non-decreasing), a segment, and an error bar layer
+    ///   over x, and a rule and an error bar layer over c, each colored by v, once with the layer of a builder and once
+    ///   with a layer spec written by hand.
+    /// - Render a line, a step, a density, a moving average, and a summary's range whose builder colors by v.
+    ///
+    /// Expected:
+    /// - Each pair records the same calls and the same 30 elements. Each of the other five throws ArgumentException, whose message names the
+    ///   color column of numbers as the reason.
+    /// </remarks>
+    [Fact]
+    public void Builders_ColorByNumbers_RecordAsTheSpecs()
+    {
+        using var pool = new PlotWorkerPool(1);
+        string[] names = ["a", "b", "c"];
+        using var xs = Column.Wrap(Enumerable.Range(0, 30).Select(i => i * 3.0).ToArray());
+        using var lows = Column.Wrap(Enumerable.Range(0, 30).Select(i => 10.0 + (i % 7)).ToArray());
+        using var highs = Column.Wrap(Enumerable.Range(0, 30).Select(i => 30.0 + (i % 11)).ToArray());
+        using var values = Column.Wrap(Enumerable.Range(0, 30).Select(i => (double)i).ToArray());
+        var t = DataTable
+            .Create()
+            .Add("x", xs)
+            .Add("y", lows)
+            .Add("y2", highs)
+            .Add("v", values)
+            .Add("c", Column.Categorical([.. Enumerable.Range(0, 30).Select(i => names[i % 3])], names))
+            .Build();
+        var (x, y, y2, v, c) = (t.Col<double>("x"), t.Col<double>("y"), t.Col<double>("y2"), t.Col<double>("v"), t.Cat("c"));
+        void ByNumber(LineBuilder b) => b.ColorBy(v);
+        LayerSpec Built(Func<PlotBuilder, PlotBuilder> add) => Assert.Single(add(Plot.Create(t)).Build().Layers);
+
+        (LayerSpec Built, LayerSpec Written, bool Banded)[] pairs =
+        [
+            (Built(b => b.VRule(x, ByNumber)), new RuleLayerSpec { X = x, ColorBy = v }, false),
+            (Built(b => b.HRule(x, ByNumber)), new RuleLayerSpec { Y = x, ColorBy = v }, false),
+            (
+                Built(b => b.Segment(x, y, x, y2, ByNumber)),
+                new SegmentLayerSpec
+                {
+                    X = x,
+                    Y = y,
+                    XEnd = x,
+                    YEnd = y2,
+                    ColorBy = v,
+                },
+                false
+            ),
+            (
+                Built(b => b.ErrorBar(x, y, y2, configure: ByNumber)),
+                new ErrorBarLayerSpec
+                {
+                    X = x,
+                    YMin = y,
+                    YMax = y2,
+                    ColorBy = v,
+                },
+                false
+            ),
+            (Built(b => b.VRule(c, ByNumber)), new RuleLayerSpec { X = c.ToColumnRef(), ColorBy = v }, true),
+            (
+                Built(b => b.ErrorBar(c, y, y2, configure: ByNumber)),
+                new ErrorBarLayerSpec
+                {
+                    X = c.ToColumnRef(),
+                    YMin = y,
+                    YMax = y2,
+                    ColorBy = v,
+                },
+                true
+            ),
+        ];
+        foreach (var (built, written, banded) in pairs)
+        {
+            using var builtPlan = TestPlans.Create(pool, Size, Size);
+            using var writtenPlan = TestPlans.Create(pool, Size, Size);
+            var got = builtPlan.Render(banded ? Banded(t, built, colored: true) : Colored(t, built));
+            var want = writtenPlan.Render(banded ? Banded(t, written, colored: true) : Colored(t, written));
+            Assert.Equal(want.ElementLineCalls.ToArray(), got.ElementLineCalls.ToArray());
+            Assert.Equal(want.ElementLines.ToArray(), got.ElementLines.ToArray());
+            Assert.Equal(30, got.ElementLines.Length);
+        }
+
+        const string NoElements = "colored by categories only";
+        const string NoRows = "a stat's output has no row to color";
+        (Func<PlotBuilder, PlotBuilder> Add, string Reason)[] refused =
+        [
+            (b => b.Line(x, y, ByNumber), NoElements),
+            (b => b.Step(x, y, configure: ByNumber), NoElements),
+            (b => b.Density(x, configure: ByNumber), NoElements),
+            (b => b.Smooth(x, y, 6, configure: ByNumber), NoElements),
+            (b => b.ScaleX(Scale.Band()).SummaryRange(c, y, configure: ByNumber), NoRows),
+        ];
+        foreach (var (add, reason) in refused)
+        {
+            using var plan = TestPlans.Create(pool, Size, Size);
+            var spec = add(Plot.Create(t)).Build();
+            var e = Assert.Throws<ArgumentException>(() => plan.Render(spec));
+            Assert.Contains(reason, e.Message, StringComparison.Ordinal);
         }
     }
 
