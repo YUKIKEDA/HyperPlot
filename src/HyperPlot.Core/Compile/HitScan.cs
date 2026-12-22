@@ -248,10 +248,20 @@ internal ref struct HitScan
             return;
         }
 
-        var (best, bestRow) = ((double)Radius, -1L);
-        for (var column = Math.Floor(Along - Radius); column <= Math.Ceiling(Along + Radius); column++)
+        // The rows of all the columns within the radius first: most series of a grouped layer of short series have none there,
+        // and are passed after two searches (row R3g).
+        var (firstColumn, lastColumn) = (Math.Floor(Along - Radius), Math.Ceiling(Along + Radius));
+        var (from, to) = (RowAt(x, firstColumn, start, end), RowAt(x, lastColumn + 1, start, end));
+        (from, to) = (Math.Min(from, to), Math.Max(from, to));
+        if (from == to)
         {
-            var (low, high) = (RowAt(x, column, start, end), RowAt(x, column + 1, start, end));
+            return;
+        }
+
+        var (best, bestRow) = ((double)Radius, -1L);
+        for (var column = firstColumn; column <= lastColumn; column++)
+        {
+            var (low, high) = (RowAt(x, column, from, to), RowAt(x, column + 1, from, to));
             (low, high) = (Math.Min(low, high), Math.Max(low, high));
             Nearest(pyramid, x, y, low, high, ColumnGap(column), ref best, ref bestRow, ref provisional);
         }
