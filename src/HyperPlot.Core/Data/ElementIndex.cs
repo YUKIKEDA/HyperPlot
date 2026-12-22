@@ -330,7 +330,7 @@ internal sealed class ElementIndex : WorkerIndex<ElementSnapshot, ElementBuild, 
             // rows do not fall together with the steps, and every build of the same rows takes the same sample.
             var from = (long)((Int128)rows * i / sample.Length);
             var to = (long)((Int128)rows * (i + 1) / sample.Length);
-            var row = build.Start + from + (long)(Mix((ulong)i) % (ulong)(to - from));
+            var row = build.Start + from + (long)(SplitMix64.Mix((ulong)i) % (ulong)(to - from));
             for (var edge = 0; edge < edges.Length; edge++)
             {
                 _lanes[edge].ReadRows(row, (edge & 1) == 0 ? build.XAxis.Range.Origin : build.YAxis.Range.Origin, edges.Slice(edge, 1));
@@ -472,13 +472,4 @@ internal sealed class ElementIndex : WorkerIndex<ElementSnapshot, ElementBuild, 
 
     // Zero times a finite value is zero, and times an infinity or NaN it is NaN.
     private static bool IsFinite(double x0, double y0, double x1, double y1) => (x0 * 0) + (y0 * 0) + (x1 * 0) + (y1 * 0) == 0;
-
-    // The finalizer of SplitMix64: each bit of the number changes about half of the result's.
-    private static ulong Mix(ulong value)
-    {
-        value += 0x9E37_79B9_7F4A_7C15;
-        value = (value ^ (value >> 30)) * 0xBF58_476D_1CE4_E5B9;
-        value = (value ^ (value >> 27)) * 0x94D0_49BB_1331_11EB;
-        return value ^ (value >> 31);
-    }
 }
