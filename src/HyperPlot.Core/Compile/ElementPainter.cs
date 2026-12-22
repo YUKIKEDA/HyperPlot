@@ -25,6 +25,10 @@ internal sealed class ElementPainter : PicturePainter
     private const long RunLength = 1L << 20;
     private const int MaxRuns = 16;
 
+    // The workers of a picture at once: half of the processors. While a view moves, one picture follows another, and on all
+    // of them the frame's own thread waits for a processor for tens of milliseconds (docs/benchmarks/r3e3-element-density.md).
+    private static readonly int _most = Math.Max(1, Environment.ProcessorCount / 2);
+
     private readonly PlotWorkerPool _pool;
     private readonly ElementPart[] _parts;
     private readonly ElementSample?[] _samples;
@@ -72,7 +76,8 @@ internal sealed class ElementPainter : PicturePainter
                         var u = at * StripWidth;
                         strips[at] = Find(picture, u, Math.Min(StripWidth, width - u), height, swapped);
                     },
-                    first: true
+                    first: true,
+                    most: _most
                 )
                 .ConfigureAwait(false);
 
@@ -86,7 +91,7 @@ internal sealed class ElementPainter : PicturePainter
                 }
             }
 
-            await _pool.RunChunks(runs.Count, at => Make(picture, runs[at].Strip, runs[at].Run), first: true).ConfigureAwait(false);
+            await _pool.RunChunks(runs.Count, at => Make(picture, runs[at].Strip, runs[at].Run), first: true, most: _most).ConfigureAwait(false);
         }
         finally
         {
@@ -127,7 +132,8 @@ internal sealed class ElementPainter : PicturePainter
                         _samples[at] = sample;
                     }
                 },
-                first: true
+                first: true,
+                most: _most
             );
     }
 

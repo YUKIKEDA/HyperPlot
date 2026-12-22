@@ -524,7 +524,8 @@ internal sealed class IndexedElementPlan : LayerPlan
             var (y0, y1) = ((lines.SlopeY * elements.Y0[i]) + lines.OffsetY, (lines.SlopeY * elements.Y1[i]) + lines.OffsetY);
             var color = colors is null ? PartColor : colors.Of(elements.Values[i]);
             var isDrawn = colors is null || !double.IsNaN(elements.Values[i]);
-            if (isDrawn)
+            var isSeen = isDrawn && Touches(context, x0, y0, x1, y1);
+            if (isSeen)
             {
                 context.DrawRect(
                     Math.Clamp(x0, low, high),
@@ -540,7 +541,7 @@ internal sealed class IndexedElementPlan : LayerPlan
                 // One not drawn is not hit either (design §6.3): the hit test passes a rectangle with a NaN corner.
                 (_rects[0][i], _rects[1][i], _rects[2][i], _rects[3][i]) = (isDrawn ? x0 : double.NaN, x1, y0, y1);
             }
-            else if (isDrawn && Touches(context, x0, y0, x1, y1))
+            else if (isSeen)
             {
                 _bars.Set(i, Math.Min(x0, x1), Math.Max(x0, x1), y1, Math.Clamp(y0, context.Y.Offset, context.Y.Offset + context.Y.Size));
             }
