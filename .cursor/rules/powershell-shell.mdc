@@ -70,3 +70,5 @@ $args = '--points 100000000'
 [string[]]$arguments = @('--points', '100000000')
 & $app @arguments
 ```
+
+A script that reads a mark back from a line of its own log matches it by its place in the line, not anywhere in it, when the line also holds a name the caller gave. Try it with a name equal to the mark: PR #850 took a measurement labelled `check` for a check and would start another run beside it; the review found it.
