@@ -15,6 +15,7 @@ using HyperPlot.DataPath;
 //   HyperPlot.DataPath touch --file - [--points N] [--temp D:\...]
 //   HyperPlot.DataPath encode --file -|D:\...\points [--points N] [--distribution ...] [--rounds 3] [--density-split N] [--temp D:\...]: spike #517
 //   HyperPlot.DataPath exact --file -: spike #517, the packed color index
+//   HyperPlot.DataPath elements --file - [--distribution rect|bar|segment|rule] [--points N] [--workers 8] [--rows-per-unit N] [--bucket-target N]
 // The data files live outside the repository and are deleted after the run. The spatial scenes read <file>.x and <file>.y.
 var options = Options.Parse(args);
 using var process = Process.GetCurrentProcess();
@@ -52,6 +53,9 @@ switch (options.Scene)
         break;
     case "spatial":
         SpatialScenes.Build(options);
+        break;
+    case "elements":
+        ElementScenes.Run(options);
         break;
     case "spatial-dispose":
         SpatialScenes.DisposeWhileWriting(options);

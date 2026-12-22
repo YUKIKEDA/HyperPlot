@@ -52,6 +52,33 @@ internal static class ThrowHelper
 
     [DoesNotReturn]
     [StackTraceHidden]
+    internal static void ThrowElementColumnsDiffer(long expected, long length) =>
+        throw new ArgumentException($"A column has {length} rows and another one {expected}: the columns of an element index are of one length.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowElementColumnsMissing() => throw new ArgumentException("An element index needs an edge that is a column.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowElementEdgeInvalid(double offset) =>
+        throw new ArgumentException($"An edge at {offset}, or moved by it, is not finite.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowElementSpansDiffer() => throw new ArgumentException("The spans to read elements into are not of one length.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowElementSnapshotEmpty() =>
+        throw new InvalidOperationException("The snapshot holds no elements yet: the first build of the index has not ended.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowElementValuesMissing() => throw new InvalidOperationException("The element index has no color values.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
     internal static void ThrowSpatialColumnsDiffer(long x, long y) =>
         throw new ArgumentException($"The x column has {x} rows and the y column has {y}: the columns of a spatial tile index are of one length.");
 
