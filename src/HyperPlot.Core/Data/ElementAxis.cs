@@ -44,15 +44,15 @@ internal readonly struct ElementAxis
     public void ToShares(Span<double> values)
     {
         var i = 0;
-        if (Vector256.IsHardwareAccelerated)
+        if (Vector128.IsHardwareAccelerated)
         {
-            var (scale, low, inverse) = (Vector256.Create(_scale), Vector256.Create(_low), Vector256.Create(_inverse));
-            foreach (ref var part in MemoryMarshal.Cast<double, Vector256<double>>(values))
+            var (scale, low, inverse) = (Vector128.Create(_scale), Vector128.Create(_low), Vector128.Create(_inverse));
+            foreach (ref var part in MemoryMarshal.Cast<double, Vector128<double>>(values))
             {
                 part = ((part * scale) - low) * inverse;
             }
 
-            i = values.Length - (values.Length % Vector256<double>.Count);
+            i = values.Length - (values.Length % Vector128<double>.Count);
         }
 
         for (; i < values.Length; i++)

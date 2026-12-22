@@ -45,16 +45,16 @@ internal static class ElementDifferences
         // Zero times a finite value is zero, and times an infinity or NaN it is NaN, which stays in the sum.
         var sum = 0.0;
         var i = 0;
-        if (Vector256.IsHardwareAccelerated)
+        if (Vector128.IsHardwareAccelerated)
         {
-            var sums = Vector256<double>.Zero;
-            foreach (var part in MemoryMarshal.Cast<double, Vector256<double>>(values))
+            var sums = Vector128<double>.Zero;
+            foreach (var part in MemoryMarshal.Cast<double, Vector128<double>>(values))
             {
-                sums += part * Vector256<double>.Zero;
+                sums += part * Vector128<double>.Zero;
             }
 
-            sum = Vector256.Sum(sums);
-            i = values.Length - (values.Length % Vector256<double>.Count);
+            sum = Vector128.Sum(sums);
+            i = values.Length - (values.Length % Vector128<double>.Count);
         }
 
         for (; i < values.Length; i++)
@@ -68,17 +68,17 @@ internal static class ElementDifferences
     private static void Read(ReadOnlySpan<double> values, long origin, Span<double> destination)
     {
         var done = 0;
-        if (Vector256.IsHardwareAccelerated)
+        if (Vector128.IsHardwareAccelerated)
         {
-            var from = MemoryMarshal.Cast<double, Vector256<double>>(values);
-            var to = MemoryMarshal.Cast<double, Vector256<double>>(destination);
-            var subtracted = Vector256.Create((double)origin);
+            var from = MemoryMarshal.Cast<double, Vector128<double>>(values);
+            var to = MemoryMarshal.Cast<double, Vector128<double>>(destination);
+            var subtracted = Vector128.Create((double)origin);
             for (var i = 0; i < from.Length; i++)
             {
                 to[i] = from[i] - subtracted;
             }
 
-            done = from.Length * Vector256<double>.Count;
+            done = from.Length * Vector128<double>.Count;
         }
 
         OneByOne(values[done..], origin, destination[done..]);
@@ -87,19 +87,19 @@ internal static class ElementDifferences
     private static void Read(ReadOnlySpan<float> values, long origin, Span<double> destination)
     {
         var done = 0;
-        if (Vector256.IsHardwareAccelerated)
+        if (Vector128.IsHardwareAccelerated)
         {
-            var from = MemoryMarshal.Cast<float, Vector256<float>>(values);
-            var to = MemoryMarshal.Cast<double, Vector256<double>>(destination);
-            var subtracted = Vector256.Create((double)origin);
+            var from = MemoryMarshal.Cast<float, Vector128<float>>(values);
+            var to = MemoryMarshal.Cast<double, Vector128<double>>(destination);
+            var subtracted = Vector128.Create((double)origin);
             for (var i = 0; i < from.Length; i++)
             {
-                var (lower, upper) = Vector256.Widen(from[i]);
+                var (lower, upper) = Vector128.Widen(from[i]);
                 to[2 * i] = lower - subtracted;
                 to[(2 * i) + 1] = upper - subtracted;
             }
 
-            done = from.Length * Vector256<float>.Count;
+            done = from.Length * Vector128<float>.Count;
         }
 
         OneByOne(values[done..], origin, destination[done..]);
@@ -110,20 +110,20 @@ internal static class ElementDifferences
         // A whole number between −2^51 and 2^51 lies in the lower bits of its sum with this double.
         const double Shift = (1L << 52) + (1L << 51);
         var done = 0;
-        if (Vector256.IsHardwareAccelerated && origin is > -(1L << 50) and < 1L << 50)
+        if (Vector128.IsHardwareAccelerated && origin is > -(1L << 50) and < 1L << 50)
         {
-            var from = MemoryMarshal.Cast<int, Vector256<int>>(values);
-            var to = MemoryMarshal.Cast<double, Vector256<double>>(destination);
-            var moved = Vector256.Create(BitConverter.DoubleToInt64Bits(Shift) - origin);
-            var shift = Vector256.Create(Shift);
+            var from = MemoryMarshal.Cast<int, Vector128<int>>(values);
+            var to = MemoryMarshal.Cast<double, Vector128<double>>(destination);
+            var moved = Vector128.Create(BitConverter.DoubleToInt64Bits(Shift) - origin);
+            var shift = Vector128.Create(Shift);
             for (var i = 0; i < from.Length; i++)
             {
-                var (lower, upper) = Vector256.Widen(from[i]);
+                var (lower, upper) = Vector128.Widen(from[i]);
                 to[2 * i] = (lower + moved).AsDouble() - shift;
                 to[(2 * i) + 1] = (upper + moved).AsDouble() - shift;
             }
 
-            done = from.Length * Vector256<int>.Count;
+            done = from.Length * Vector128<int>.Count;
         }
 
         OneByOne(values[done..], origin, destination[done..]);

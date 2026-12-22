@@ -57,13 +57,13 @@ internal static class ElementKey
     public static void Fill(ReadOnlySpan<double> x0, ReadOnlySpan<double> y0, ReadOnlySpan<double> x1, ReadOnlySpan<double> y1, Span<ulong> keys)
     {
         var i = 0;
-        if (Vector256.IsHardwareAccelerated)
+        if (Vector128.IsHardwareAccelerated)
         {
-            var left = MemoryMarshal.Cast<double, Vector256<double>>(x0);
-            var low = MemoryMarshal.Cast<double, Vector256<double>>(y0);
-            var right = MemoryMarshal.Cast<double, Vector256<double>>(x1);
-            var high = MemoryMarshal.Cast<double, Vector256<double>>(y1);
-            var made = MemoryMarshal.Cast<ulong, Vector256<ulong>>(keys);
+            var left = MemoryMarshal.Cast<double, Vector128<double>>(x0);
+            var low = MemoryMarshal.Cast<double, Vector128<double>>(y0);
+            var right = MemoryMarshal.Cast<double, Vector128<double>>(x1);
+            var high = MemoryMarshal.Cast<double, Vector128<double>>(y1);
+            var made = MemoryMarshal.Cast<ulong, Vector128<ulong>>(keys);
             for (var n = 0; n < made.Length; n++)
             {
                 // The group of x times GroupsPerAxis, 14, as two shifts: there is no 64-bit product in AVX2.
@@ -72,7 +72,7 @@ internal static class ElementKey
                 made[n] = (group << GroupShift) | Spread(CenterOf(left[n], right[n])) | (Spread(CenterOf(low[n], high[n])) << 1);
             }
 
-            i = made.Length * Vector256<ulong>.Count;
+            i = made.Length * Vector128<ulong>.Count;
         }
 
         for (; i < keys.Length; i++)
@@ -135,35 +135,38 @@ internal static class ElementKey
             : 0;
     }
 
-    private static Vector256<ulong> GroupOf(Vector256<double> size)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ulong> GroupOf(Vector128<double> size)
     {
-        var least = Vector256.Create(LeastSize);
-        size = Vector256.Abs(size);
-        size = Vector256.ConditionalSelect(Vector256.GreaterThan(size, least), size, least);
-        var level = Vector256.Create(1022L) - ((size.AsInt64() - Vector256<long>.One) >> 52);
-        return (Vector256.ConditionalSelect(Vector256.GreaterThan(level, Vector256<long>.Zero), level, Vector256<long>.Zero) >> 1).AsUInt64();
+        var least = Vector128.Create(LeastSize);
+        size = Vector128.Abs(size);
+        size = Vector128.ConditionalSelect(Vector128.GreaterThan(size, least), size, least);
+        var level = Vector128.Create(1022L) - ((size.AsInt64() - Vector128<long>.One) >>> 52);
+        return (Vector128.ConditionalSelect(Vector128.GreaterThan(level, Vector128<long>.Zero), level, Vector128<long>.Zero) >>> 1).AsUInt64();
     }
 
-    private static Vector256<ulong> CenterOf(Vector256<double> a, Vector256<double> b)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ulong> CenterOf(Vector128<double> a, Vector128<double> b)
     {
-        var half = Vector256.Create(0.5);
-        var cell = ((a * half) + (b * half)) * Vector256.Create(Cells);
-        cell = Vector256.ConditionalSelect(Vector256.GreaterThan(cell, Vector256<double>.Zero), Vector256.Floor(cell), Vector256<double>.Zero);
-        cell = Vector256.ConditionalSelect(Vector256.LessThan(cell, Vector256.Create(Cells)), cell, Vector256.Create(Cells - 1));
+        var half = Vector128.Create(0.5);
+        var cell = ((a * half) + (b * half)) * Vector128.Create(Cells);
+        cell = Vector128.ConditionalSelect(Vector128.GreaterThan(cell, Vector128<double>.Zero), Vector128.Floor(cell), Vector128<double>.Zero);
+        cell = Vector128.ConditionalSelect(Vector128.LessThan(cell, Vector128.Create(Cells)), cell, Vector128.Create(Cells - 1));
 
         // A whole number below 2^52 lies in the lower bits of its sum with 2^52.
         const double Shift = 1L << 52;
-        return (cell + Vector256.Create(Shift)).AsUInt64() ^ Vector256.Create(Shift).AsUInt64();
+        return (cell + Vector128.Create(Shift)).AsUInt64() ^ Vector128.Create(Shift).AsUInt64();
     }
 
     // The bits of a center at the even places, as SpatialCode does for a uint.
-    private static Vector256<ulong> Spread(Vector256<ulong> v)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ulong> Spread(Vector128<ulong> v)
     {
-        v = (v | (v << 16)) & Vector256.Create(0x0000_FFFF_0000_FFFFUL);
-        v = (v | (v << 8)) & Vector256.Create(0x00FF_00FF_00FF_00FFUL);
-        v = (v | (v << 4)) & Vector256.Create(0x0F0F_0F0F_0F0F_0F0FUL);
-        v = (v | (v << 2)) & Vector256.Create(0x3333_3333_3333_3333UL);
-        return (v | (v << 1)) & Vector256.Create(0x5555_5555_5555_5555UL);
+        v = (v | (v << 16)) & Vector128.Create(0x0000_FFFF_0000_FFFFUL);
+        v = (v | (v << 8)) & Vector128.Create(0x00FF_00FF_00FF_00FFUL);
+        v = (v | (v << 4)) & Vector128.Create(0x0F0F_0F0F_0F0F_0F0FUL);
+        v = (v | (v << 2)) & Vector128.Create(0x3333_3333_3333_3333UL);
+        return (v | (v << 1)) & Vector128.Create(0x5555_5555_5555_5555UL);
     }
 
     private static double Reach(int group) => 0.5 / (1 << (2 * group));
