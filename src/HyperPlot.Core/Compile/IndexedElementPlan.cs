@@ -484,8 +484,8 @@ internal sealed class IndexedElementPlan : LayerPlan
         }
     }
 
-    // Whether an element's box touches the panel. The set holds the elements of a wider view than the panel's, and one that
-    // lies outside the panel is not seen, so it answers no hit (design §6.3).
+    // Whether an element's box touches the panel. The set holds the elements of a wider view than the panel's, and how much
+    // wider is not the reader's to see: one outside the panel, on either axis, is not drawn and answers no hit (design §6.3).
     private static bool Touches(RecordContext context, double x0, double y0, double x1, double y1) =>
         Math.Max(x0, x1) >= context.X.Offset
         && Math.Min(x0, x1) <= context.X.Offset + context.X.Size
@@ -563,8 +563,9 @@ internal sealed class IndexedElementPlan : LayerPlan
         var count = 0;
         for (var i = 0; i < elements.Count; i++)
         {
-            var a = new Vector2((float)((lines.SlopeX * elements.X0[i]) + lines.OffsetX), (float)((lines.SlopeY * elements.Y0[i]) + lines.OffsetY));
-            var b = new Vector2((float)((lines.SlopeX * elements.X1[i]) + lines.OffsetX), (float)((lines.SlopeY * elements.Y1[i]) + lines.OffsetY));
+            var (x0, y0) = ((lines.SlopeX * elements.X0[i]) + lines.OffsetX, (lines.SlopeY * elements.Y0[i]) + lines.OffsetY);
+            var (x1, y1) = ((lines.SlopeX * elements.X1[i]) + lines.OffsetX, (lines.SlopeY * elements.Y1[i]) + lines.OffsetY);
+            var (a, b) = (new Vector2((float)x0, (float)y0), new Vector2((float)x1, (float)y1));
             if (_form == ElementForm.RuleAtX)
             {
                 (a.Y, b.Y) = (context.Y.Offset, context.Y.Offset + context.Y.Size);
@@ -581,9 +582,9 @@ internal sealed class IndexedElementPlan : LayerPlan
             else if (!double.IsNaN(elements.Values[i]))
             {
                 space[count++] = new ElementLineRecord(a, b, cap, RenderList.PackPremultiplied(colors.Of(elements.Values[i])));
-                if (Spec is ErrorBarLayerSpec && Touches(context, a.X, a.Y, b.X, b.Y))
+                if (Spec is ErrorBarLayerSpec && Touches(context, x0, y0, x1, y1))
                 {
-                    _errorBars.Set(i, a.X, a.Y, b.Y);
+                    _errorBars.Set(i, x0, y0, y1);
                 }
             }
         }

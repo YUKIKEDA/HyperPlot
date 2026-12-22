@@ -34,6 +34,9 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     /// <summary>Gets the pictures. Tests only.</summary>
     internal ViewPictures Pictures => _pictures;
 
+    /// <summary>Gets the elements read last, which tests and measurements compare from frame to frame.</summary>
+    internal ElementSet? Set => _set;
+
     /// <summary>Gets a value indicating whether the last recording drew the elements, each one.</summary>
     public bool ShowsElements => _showsSet;
 

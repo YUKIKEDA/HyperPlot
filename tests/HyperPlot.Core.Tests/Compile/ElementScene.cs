@@ -35,7 +35,8 @@ public enum ElementGeom
 
 /// <summary>
 /// Seeded rows for every geom of <see cref="ElementGeom"/> over [0, 100]², where a value is a pixel of a 100 × 100 target:
-/// x sorted and in steps of a double, the far corner at most 0.3 away on x and 0.5 on y, v in [0, 1), the category i mod 5.
+/// x sorted and in steps of a double, the far corner at most 0.3 away on x and 0.5 on y, v in [0, 1), the category c i mod 5, and the category f
+/// the fifth of the rows that i lies in.
 /// With gaps, rows whose number ends in 77 have a NaN in v, and those that end in 78 one in y.
 /// </summary>
 internal sealed class ElementScene : IDisposable
@@ -64,14 +65,14 @@ internal sealed class ElementScene : IDisposable
         _x1 = [.. _x.Select(x => x + ((random.NextDouble() - 0.5) * 0.6))];
         _y1 = [.. _y.Select(y => y + ((random.NextDouble() - 0.5) * 1.0))];
         Values = [.. Enumerable.Range(0, rows).Select(i => gaps && i % 100 == 77 ? double.NaN : random.NextDouble())];
-        Table = Build(Enumerable.Range(0, rows).ToArray());
+        Table = Build(Enumerable.Range(0, rows).ToArray(), rows);
     }
 
     private ElementScene(ElementScene from, int[] rows)
     {
         Rows = rows.Length;
         (_x, _y, _x1, _y1, Values) = (Of(from._x), Of(from._y), Of(from._x1), Of(from._y1), Of(from.Values));
-        Table = Build(rows);
+        Table = Build(rows, from.Rows);
         double[] Of(double[] all) => [.. rows.Select(r => all[r])];
     }
 
@@ -93,7 +94,7 @@ internal sealed class ElementScene : IDisposable
     }
 
     /// <summary>Returns the layer of a geom, colored by v or in one color.</summary>
-    public LayerSpec Layer(ElementGeom geom, bool colored, ElementDraw draw = ElementDraw.Auto, Color? color = null)
+    public LayerSpec Layer(ElementGeom geom, bool colored, ElementDraw draw = ElementDraw.Auto, Color? color = null, double baseline = Baseline)
     {
         ColumnRef Ref(string name) => Table.Col<double>(name).ToColumnRef();
         var category = Table.Cat("c").ToColumnRef();
@@ -126,7 +127,7 @@ internal sealed class ElementScene : IDisposable
             {
                 X = x,
                 Y = y,
-                Baseline = Baseline,
+                Baseline = baseline,
                 Width = BarWidth,
                 ColorBy = by,
                 Draw = draw,
@@ -135,7 +136,7 @@ internal sealed class ElementScene : IDisposable
             {
                 X = category,
                 Y = y,
-                Baseline = Baseline,
+                Baseline = baseline,
                 ColorBy = by,
                 Draw = draw,
             },
@@ -205,27 +206,44 @@ internal sealed class ElementScene : IDisposable
 
     /// <summary>
     /// Returns the ends of an element in the 100 × 100 pixels, y down; NaN in one of them for an element that is not drawn.
-    /// Five bands of 16 pixels stand every 20, the first at 0.8: 5 − 0.2 + 2 · 0.1 = 5 steps of 20 pixels, and 0.2 of the
-    /// 0.2 steps left over before the first.
     /// </summary>
     public (double X0, double Y0, double X1, double Y1) Pixels(ElementGeom geom, int row)
     {
+        var (x0, y0, x1, y1) = Places(geom, row, static x => x, static y => y);
+        return (x0, 100 - y0, x1, 100 - y1);
+    }
+
+    /// <summary>
+    /// Returns the ends of an element on the two axes, each as the 0 to 100 that a function takes a value to, or the category's
+    /// band on the first: five bands of 16 stand every 20, the first at 0.8: 5 − 0.2 + 2 · 0.1 = 5 steps of 20, and 0.2 of the
+    /// 0.2 steps left over before the first. A baseline without a place is far below the axis.
+    /// </summary>
+    public (double X0, double Y0, double X1, double Y1) Places(
+        ElementGeom geom,
+        int row,
+        Func<double, double> alongOf,
+        Func<double, double> acrossOf,
+        double baseline = Baseline
+    )
+    {
         var band = 0.8 + (20 * (row % 5));
-        var (x, y, x1, y1) = (_x[row], 100 - _y[row], _x1[row], 100 - _y1[row]);
+        var start = acrossOf(baseline);
+        start = double.IsFinite(start) ? start : -1000;
+        var (x, y, x1, y1) = (alongOf(_x[row]), acrossOf(_y[row]), alongOf(_x1[row]), acrossOf(_y1[row]));
         return geom switch
         {
             ElementGeom.Rect or ElementGeom.Segment => (x, y, x1, y1),
-            ElementGeom.Bar => (x - (BarWidth / 2), 100 - Baseline, x + (BarWidth / 2), y),
-            ElementGeom.CategoryBar => (band, 100 - Baseline, band + 16, y),
+            ElementGeom.Bar => (alongOf(_x[row] - (BarWidth / 2)), start, alongOf(_x[row] + (BarWidth / 2)), y),
+            ElementGeom.CategoryBar => (band, start, band + 16, y),
             ElementGeom.Rule => (x, 0, x, 100),
-            ElementGeom.RuleY => (0, 100 - x, 100, 100 - x),
+            ElementGeom.RuleY => (0, acrossOf(_x[row]), 100, acrossOf(_x[row])),
             ElementGeom.CategoryRule => (band + 8, 0, band + 8, 100),
             ElementGeom.ErrorBar => (x, y, x, y1),
             _ => (band + 8, y, band + 8, y1),
         };
     }
 
-    private DataTable Build(int[] rows)
+    private DataTable Build(int[] rows, int all)
     {
         string[] names = ["a", "b", "c", "d", "e"];
         return DataTable
@@ -236,6 +254,7 @@ internal sealed class ElementScene : IDisposable
             .Add("y1", Wrapped(_y1))
             .Add("v", Wrapped(Values))
             .Add("c", Column.Categorical([.. rows.Select(r => names[r % 5])], names))
+            .Add("f", Column.Categorical([.. rows.Select(r => names[(int)((long)r * 5 / all)])], names))
             .Build();
 
         Column<double> Wrapped(double[] values)

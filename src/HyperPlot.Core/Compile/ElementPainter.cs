@@ -388,6 +388,13 @@ internal sealed class ElementPainter : PicturePainter
             var (c0, c1) = ((lines.SlopeY * y0[i]) + lines.OffsetY, (lines.SlopeY * y1[i]) + lines.OffsetY);
             (a0, a1) = form == ElementForm.RuleAtY ? (0, view.Along.Size) : (a0, a1);
             (c0, c1) = form == ElementForm.RuleAtX ? (0, view.Across.Size) : (c0, c1);
+            if (form != ElementForm.Rect)
+            {
+                // A line along an axis has no width to reach into the last pixel with.
+                (a0, a1) = a0 == a1 ? (OnPanel(a0, view.Along.Size), OnPanel(a1, view.Along.Size)) : (a0, a1);
+                (c0, c1) = c0 == c1 ? (OnPanel(c0, view.Across.Size), OnPanel(c1, view.Across.Size)) : (c0, c1);
+            }
+
             if (strip.Swapped)
             {
                 (a0, a1, c0, c1) = (c0, c1, a0, a1);
@@ -402,6 +409,16 @@ internal sealed class ElementPainter : PicturePainter
                 amounts.AddLine(a0 - strip.U, c0, a1 - strip.U, c1, weight, values[i]);
             }
         }
+    }
+
+    // The place of a line on the edge of the panel, where a learned domain has its least and its largest value: inside it,
+    // to whichever side of the edge the pixel was rounded.
+    private static double OnPanel(double pixel, int size)
+    {
+        const double Rounding = 1e-6;
+        return pixel < 0 && pixel > -Rounding ? 0
+            : pixel >= size && pixel < size + Rounding ? Math.BitDecrement((double)size)
+            : pixel;
     }
 
     // Colors the pixels of a strip by the amounts of a series, over the series before it.

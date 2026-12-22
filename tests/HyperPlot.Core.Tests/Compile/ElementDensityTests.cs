@@ -129,7 +129,7 @@ public sealed class ElementDensityTests
         var picture = ((IndexedElementPlan)plan.Layers[0]).Panel.Pictures.Shown!;
         Assert.Equal((Size, Size), (picture.Width, picture.Height));
 
-        var (amounts, weighted) = Sums(scene, geom, colored);
+        var (amounts, weighted) = Sums(scene, Size, Size, geom, colored, row => scene.Pixels(geom, row));
         var alpha = colored ? 1 : 40 / 255.0;
         for (var i = 0; i < amounts.Length; i++)
         {
@@ -233,23 +233,6 @@ public sealed class ElementDensityTests
         }
 
         Assert.Equal(geom is ElementGeom.Segment or ElementGeom.Rule or ElementGeom.RuleY, answers == 0);
-
-        // The elements a list holds in the panel, their ends clamped to it.
-        static (Vector4 Box, uint Color)[] Records(RenderList list, PlotPlan of) =>
-            [
-                .. list.Rects[1..^of.Guides.ColorBarLength]
-                    .ToArray()
-                    .Select(r => (Clamped(r.X, r.Y, r.X + r.Width, r.Y + r.Height), BitConverter.SingleToUInt32Bits(r.Color.X + (r.Color.Y * 7))))
-                    .Where(r => r.Item1.X < r.Item1.Z && r.Item1.Y < r.Item1.W),
-                .. list
-                    .ElementLines.ToArray()
-                    .Where(l =>
-                        Math.Max(l.A.X, l.B.X) > 0 && Math.Min(l.A.X, l.B.X) < Size && Math.Max(l.A.Y, l.B.Y) > 0 && Math.Min(l.A.Y, l.B.Y) < Size
-                    )
-                    .Select(l => (new Vector4(l.A, l.B.X, l.B.Y), l.Color)),
-            ];
-
-        static Vector4 Clamped(float x0, float y0, float x1, float y1) => Vector4.Clamp(new Vector4(x0, y0, x1, y1), Vector4.Zero, new Vector4(Size));
     }
 
     /// <summary>
@@ -552,21 +535,31 @@ public sealed class ElementDensityTests
         );
     }
 
-    // The amounts of every pixel and their sums with the values, by clipping each element to each pixel it may reach.
-    private static (double[] Amounts, double[] Weighted) Sums(ElementScene scene, ElementGeom geom, bool colored)
+    /// <summary>
+    /// Returns the amount in every pixel of a panel and its sum with the values, by clipping each element to each pixel it may
+    /// reach; an element with a NaN end or value adds nothing.
+    /// </summary>
+    internal static (double[] Amounts, double[] Weighted) Sums(
+        ElementScene scene,
+        int width,
+        int height,
+        ElementGeom geom,
+        bool colored,
+        Func<int, (double X0, double Y0, double X1, double Y1)> pixels
+    )
     {
-        var (amounts, weighted) = (new double[Size * Size], new double[Size * Size]);
+        var (amounts, weighted) = (new double[width * height], new double[width * height]);
         for (var row = 0; row < scene.Rows; row++)
         {
-            var (x0, y0, x1, y1) = scene.Pixels(geom, row);
+            var (x0, y0, x1, y1) = pixels(row);
             var value = colored ? scene.Values[row] : 0;
             if (double.IsNaN(x0 + y0 + x1 + y1 + value))
             {
                 continue;
             }
 
-            var (left, right) = (Math.Max(0, (int)Math.Floor(Math.Min(x0, x1))), Math.Min(Size - 1, (int)Math.Floor(Math.Max(x0, x1))));
-            var (top, bottom) = (Math.Max(0, (int)Math.Floor(Math.Min(y0, y1))), Math.Min(Size - 1, (int)Math.Floor(Math.Max(y0, y1))));
+            var (left, right) = (Math.Max(0, (int)Math.Floor(Math.Min(x0, x1))), Math.Min(width - 1, (int)Math.Floor(Math.Max(x0, x1))));
+            var (top, bottom) = (Math.Max(0, (int)Math.Floor(Math.Min(y0, y1))), Math.Min(height - 1, (int)Math.Floor(Math.Max(y0, y1))));
             for (var y = top; y <= bottom; y++)
             {
                 for (var x = left; x <= right; x++)
@@ -574,12 +567,30 @@ public sealed class ElementDensityTests
                     var amount = ElementScene.IsArea(geom)
                         ? AmountStripTests.Area((x0, y0, x1, y1, 0), x, y)
                         : 0.8 * AmountStripTests.Length((x0, y0, x1, y1, 0), x, y);
-                    amounts[(y * Size) + x] += amount;
-                    weighted[(y * Size) + x] += amount * value;
+                    amounts[(y * width) + x] += amount;
+                    weighted[(y * width) + x] += amount * value;
                 }
             }
         }
 
         return (amounts, weighted);
     }
+
+    /// <summary>Returns the elements that a list holds in the panel, their ends clamped to it.</summary>
+    internal static (Vector4 Box, uint Color)[] Records(RenderList list, PlotPlan of) =>
+        [
+            .. list.Rects[1..^of.Guides.ColorBarLength]
+                .ToArray()
+                .Select(r => (Clamped(r.X, r.Y, r.X + r.Width, r.Y + r.Height), BitConverter.SingleToUInt32Bits(r.Color.X + (r.Color.Y * 7))))
+                .Where(r => r.Item1.X < r.Item1.Z && r.Item1.Y < r.Item1.W),
+            .. list
+                .ElementLines.ToArray()
+                .Where(l =>
+                    Math.Max(l.A.X, l.B.X) > 0 && Math.Min(l.A.X, l.B.X) < Size && Math.Max(l.A.Y, l.B.Y) > 0 && Math.Min(l.A.Y, l.B.Y) < Size
+                )
+                .Select(l => (new Vector4(l.A, l.B.X, l.B.Y), l.Color)),
+        ];
+
+    private static Vector4 Clamped(float x0, float y0, float x1, float y1) =>
+        Vector4.Clamp(new Vector4(x0, y0, x1, y1), Vector4.Zero, new Vector4(Size));
 }
