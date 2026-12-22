@@ -345,9 +345,9 @@ internal static class LeadScene
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_frames")]
     private static extern ref long FramesField(D3D11Backend backend);
 
-    private static long Frames(D3D11Backend backend) => FramesField(backend);
+    internal static long Frames(D3D11Backend backend) => FramesField(backend);
 
-    private static string Stats(List<double> values) =>
+    internal static string Stats(List<double> values) =>
         values.Count == 0
             ? "none"
             : string.Create(
@@ -393,7 +393,7 @@ internal static class LeadScene
     /// signals a fence with the frame's number plus one on the immediate context, and a thread of its own waits on the
     /// fence's event and writes the time it woke for each frame the fence has passed.
     /// </summary>
-    private sealed unsafe class DoneWatch : IDisposable
+    internal sealed unsafe class DoneWatch : IDisposable
     {
         private readonly long[] _doneAt;
         private readonly ID3D11DeviceContext4* _context;
