@@ -919,7 +919,8 @@ float AlongTo(Element e, uint n, int first)
 
 // The segment's chord nearest p (with one dash and gap, nearest by its dashes), the earlier of equal ones, and its
 // distance, among the chords within the reach of p: a chord farther off is the owner only when none is within the reach,
-// and then the pixel is not drawn either way. Its length along is the closed form's.
+// and then the pixel is not drawn either way. The length along comes from the closed form up to the first chord of each run
+// of chords, and from the sum of the chords' own lengths after it.
 uint ChordOwner(Element e, uint n, float2 p, float reach, out float nearest)
 {
     nearest = 1e9;
