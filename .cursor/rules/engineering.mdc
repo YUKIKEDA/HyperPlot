@@ -44,7 +44,7 @@ The local check runs these steps in order and stops at the first that fails:
    - the Zero-Alloc tests of an allocation path the change touches (`.cursor/rules/bench.mdc`).
    When it is not clear which classes those are, run the whole test project of each changed assembly, in one configuration. The WPF tests are left to CI; an agent runs one locally only to look into a failure, under the limits of `.cursor/rules/testing.mdc`.
 
-The build and the tests are machine-bound, and go through `tools/queue-run.ps1` as one run (`.cursor/rules/bench.mdc`). They now take minutes, not the quarter of an hour of the whole script.
+The build and the tests are machine-bound, and go through `tools/queue-run.ps1 -Check` as one run (`.cursor/rules/bench.mdc`). They now take minutes, not the quarter of an hour of the whole script.
 
 The whole suite, both configurations, both OSes, and the WPF tests run on CI only. After the push, the agent does not wait for CI: it goes on with the next work, follows the run in the background, and fixes the cause at once when the run fails (`.cursor/rules/workflow.mdc`, item 6). A PR reported ready carries CI's finished result for the pushed head, or says that the run has not finished.
 
@@ -57,7 +57,7 @@ A change to files that the gate does not read gets no local check and no CI run:
 ```text
 # BAD — changes M4Batch, runs ./build.ps1 for 25 minutes, then waits on CI before the next work
 # GOOD — csharpier check, Release build, M4BatchTests and the other classes that use M4Batch, through
-#        tools/queue-run.ps1; push; the next work starts; CI's result is read when it comes
+#        tools/queue-run.ps1 -Check; push; the next work starts; CI's result is read when it comes
 ```
 
 A script calls an operating-system tool by its full path, not the first one on `PATH`: run from Git Bash, `tar` is GNU tar, which reads the `C:` of a path as a remote host (`System32/tar.exe` is the Windows one).
