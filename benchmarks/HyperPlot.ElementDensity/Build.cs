@@ -296,7 +296,7 @@ public static class BuildRun
     }
 
     // The 1-D deposits whose prefix sum is the overlap of [a, b] with each bin: +(1 - fa) at ⌊a⌋, +fa at ⌊a⌋ + 1, the same negated for b.
-    static void Weights(double a, double b, Span<int> i, Span<double> w)
+    public static void Weights(double a, double b, Span<int> i, Span<double> w)
     {
         var fa = Math.Floor(a);
         var fb = Math.Floor(b);

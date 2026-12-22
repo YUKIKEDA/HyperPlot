@@ -28,6 +28,12 @@ switch (mode)
     case "count":
         CountRun.Run(o, n, scenes, rounds);
         break;
+    case "view":
+        ViewRun.Time(o, n, scenes, rounds);
+        break;
+    case "coarse":
+        ViewRun.Coarse(o, n, scenes, Path.GetDirectoryName(Path.GetFullPath(outPath))!);
+        break;
     case "build":
         BuildRun.Run(o, n, scenes, rounds);
         o.Append(BuildRun.MemoryReport);
