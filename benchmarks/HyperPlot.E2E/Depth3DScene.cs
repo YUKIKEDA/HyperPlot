@@ -66,6 +66,7 @@ internal static class Depth3DScene
         }
 
         var positions = new Vector3[Rows];
+        var matrix = new double[16];
         Color[] colors = [new(31, 119, 180, 255), new(255, 127, 14, 255), new(44, 160, 44, 255), new(214, 39, 40, 255)];
         using var backend = D3D11Backend.Create();
         using var target = backend.CreateRenderTarget(new RenderTargetDescription(width, height, DepthFormat.Float32));
@@ -81,7 +82,7 @@ internal static class Depth3DScene
                 gpu[at] = time.Duration.TotalMilliseconds;
             }
         };
-        var (allocated, firstAt, lastAt) = (0L, int.MaxValue, -1);
+        long allocated = 0;
         var period = TimeSpan.FromMilliseconds(16.7);
         TickTimer.Begin();
         for (var f = 0; f < total; f++)
@@ -89,7 +90,7 @@ internal static class Depth3DScene
             var bytes = GC.GetAllocatedBytesForCurrentThread();
             var start = Stopwatch.GetTimestamp();
             list.Clear();
-            list.SetTransform(Camera(f, width, height, out _));
+            list.SetTransform(Camera(f, width, height, matrix));
             var converting = 0.0;
             for (var layer = 0; layer < layers; layer++)
             {
@@ -116,13 +117,7 @@ internal static class Depth3DScene
             draw[f] = Stopwatch.GetElapsedTime(recorded).TotalMilliseconds;
             convert[f] = converting;
             record[f] = Stopwatch.GetElapsedTime(start, recorded).TotalMilliseconds - converting;
-            bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
-            if (f >= Warmup && bytes > 0)
-            {
-                allocated += bytes;
-                (firstAt, lastAt) = (Math.Min(firstAt, f - Warmup), f - Warmup);
-            }
-
+            allocated += f < Warmup ? 0 : GC.GetAllocatedBytesForCurrentThread() - bytes;
             var left = period - Stopwatch.GetElapsedTime(start);
             if (left > TimeSpan.Zero)
             {
@@ -137,7 +132,7 @@ internal static class Depth3DScene
         backend.Timer.TestTimed = null;
         var timed = Enumerable.Range(Warmup, frames).Where(f => !double.IsNaN(gpu[f])).ToArray();
         Print(
-            $"{(line ? "line" : "point")} {data} {mode} {width}x{height} layers={layers} rows={Rows} warp={backend.IsWarp} frames={timed.Length}/{frames} allocated={allocated} bytes (frames {firstAt} to {lastAt}) segments={list.Segments3D.Length}"
+            $"{(line ? "line" : "point")} {data} {mode} {width}x{height} layers={layers} rows={Rows} warp={backend.IsWarp} frames={timed.Length}/{frames} allocated={allocated} bytes segments={list.Segments3D.Length}"
         );
         Show("convert", f => convert[f]);
         Show("record", f => record[f]);
@@ -177,6 +172,7 @@ internal static class Depth3DScene
         var (x, y, z) = Data(data, count, 1);
         count = Math.Min(x.Length, (1 << 24) - 2);
         var positions = new Vector3[count];
+        var matrix = new double[16];
         var colors = new Color[count];
         for (var i = 0; i < count; i++)
         {
@@ -194,7 +190,7 @@ internal static class Depth3DScene
         Print($"order {data} markers={count} size={size} {width}x{height} warp={backend.IsWarp}");
         for (var f = 0; f < frames; f++)
         {
-            var transform = Camera(f * Turn / frames, width, height, out var matrix);
+            var transform = Camera(f * Turn / frames, width, height, matrix);
             list.Clear();
             list.SetTransform(transform);
             list.DrawMarkers3D(positions, colors, default, default, new MarkerStyle(default, size, MarkerShape.Square), DepthMode.TestWrite);
@@ -331,7 +327,7 @@ internal static class Depth3DScene
 
     // The camera of the prototype (tag k1-depth-measurement): 30° above the horizon, a turn in 300 frames, a field of view of
     // 45°, at the distance where the box's sphere fits it; the faces touch the sphere (design §13.2).
-    private static Transform3D Camera(int frame, int width, int height, out double[] matrix)
+    private static Transform3D Camera(int frame, int width, int height, Span<double> matrix)
     {
         var (sinA, cosA) = Math.SinCos(2 * Math.PI * (frame % Turn) / Turn);
         var (sinE, cosE) = Math.SinCos(Math.PI / 6);
@@ -341,8 +337,8 @@ internal static class Depth3DScene
         var (near, far) = (distance - radius, distance + radius);
         var scale = cos / sin;
         var depth = far / (far - near);
-        double[] toward = [cosE * cosA, cosE * sinA, sinE];
-        matrix =
+        ReadOnlySpan<double> toward = [cosE * cosA, cosE * sinA, sinE];
+        ReadOnlySpan<double> rows =
         [
             -sinA * scale * height / width,
             cosA * scale * height / width,
@@ -361,6 +357,7 @@ internal static class Depth3DScene
             -toward[2],
             distance,
         ];
+        rows.CopyTo(matrix);
         return new Transform3D(matrix, [0, 0, 0], [0, 0, 0], 0, 0, width, height);
     }
 

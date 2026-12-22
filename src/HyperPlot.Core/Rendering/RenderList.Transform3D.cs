@@ -213,22 +213,22 @@ public sealed partial class RenderList
         var min = new Vector2(float.PositiveInfinity);
         var max = new Vector2(float.NegativeInfinity);
         var along = 0f;
-        var previous = default(ClipPoint3D);
-        var hasPrevious = false;
+        var previous = default(Vector3);
+        var previousInside = false;
 
         // The run being recorded: the end of its last segment, and the state of its joins.
         var run = default(RunState);
         var last = default(Vector3);
         var open = false;
         MakeRoom(ref _segments3D, _segment3DCount, points.Length);
-        foreach (var point in points)
+        for (var i = 0; i < points.Length; i++)
         {
-            var finite = transform.TryProject(point, out var current);
-            var drawn = false;
-            var cut = false;
-            if (finite && hasPrevious && ClipPoint3D.TryCut(previous, current, out var start, out var end, out cut))
+            var point = points[i];
+            var inside = transform.TryProject(point, out var pixel);
+            var (start, end, cut) = (previous, pixel, false);
+            var drawn = (inside && previousInside) || (i > 0 && transform.TryCut(points[i - 1], point, out start, out end, out cut));
+            if (drawn)
             {
-                drawn = true;
                 var (from, to) = (new Vector2(start.X, start.Y), new Vector2(end.X, end.Y));
                 _segments3D[_segment3DCount++] = new Segment3DRecord(start, along, end);
                 along += pieces ? AddPieces3D(ref run, start, end, along, stroke) : Vector2.Distance(from, to);
@@ -244,13 +244,13 @@ public sealed partial class RenderList
                 open = false;
             }
 
-            if (!finite)
+            if (!inside && !transform.IsFinite(point))
             {
                 along = 0;
             }
 
-            previous = current;
-            hasPrevious = finite;
+            previous = pixel;
+            previousInside = inside;
         }
 
         if (open)

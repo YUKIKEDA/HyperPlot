@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Runtime.Intrinsics;
 
 namespace HyperPlot.Rendering;
 
@@ -23,19 +22,20 @@ internal readonly struct PixelTransform3D
     /// </summary>
     private const double FaceTolerance = 1 / 1048576.0;
 
-    private readonly Vector256<double> _x;
-    private readonly Vector256<double> _y;
-    private readonly Vector256<double> _z;
-    private readonly Vector256<double> _one;
+    private readonly Row _x;
+    private readonly Row _y;
+    private readonly Row _z;
+    private readonly Row _w;
 
     /// <summary>Initializes a new instance of the <see cref="PixelTransform3D"/> struct.</summary>
     public PixelTransform3D(in Transform3D transform)
     {
         IsEmpty = transform.Width == 0 || transform.Height == 0;
-        _x = Column(transform, 0);
-        _y = Column(transform, 1);
-        _z = Column(transform, 2);
-        _one = Column(transform, 3);
+        var (halfWidth, halfHeight) = (transform.Width / 2.0, transform.Height / 2.0);
+        var (x, y) = (new Row(transform, 0), new Row(transform, 1));
+        (_z, _w) = (new Row(transform, 2), new Row(transform, 3));
+        _x = Row.Combine(x, halfWidth, _w, transform.Left + halfWidth);
+        _y = Row.Combine(y, -halfHeight, _w, transform.Top + halfHeight);
     }
 
     /// <summary>Gets a value indicating whether the panel has no pixel: nothing is drawn.</summary>
@@ -44,57 +44,87 @@ internal readonly struct PixelTransform3D
     /// <summary>Returns the matrix as the marker shader reads it: rounded to float once, for a column vector on the right.</summary>
     public Matrix4x4 ToSingle() =>
         new(
-            (float)_x[0],
-            (float)_y[0],
-            (float)_z[0],
-            (float)_one[0],
-            (float)_x[1],
-            (float)_y[1],
-            (float)_z[1],
-            (float)_one[1],
-            (float)_x[2],
-            (float)_y[2],
-            (float)_z[2],
-            (float)_one[2],
-            (float)_x[3],
-            (float)_y[3],
-            (float)_z[3],
-            (float)_one[3]
+            (float)_x.X,
+            (float)_x.Y,
+            (float)_x.Z,
+            (float)_x.One,
+            (float)_y.X,
+            (float)_y.Y,
+            (float)_y.Z,
+            (float)_y.One,
+            (float)_z.X,
+            (float)_z.Y,
+            (float)_z.Z,
+            (float)_z.One,
+            (float)_w.X,
+            (float)_w.Y,
+            (float)_w.Z,
+            (float)_w.One
         );
 
-    /// <summary>Projects a position; false when it, or its product with the matrix, is not finite.</summary>
-    public bool TryProject(Vector3 position, out ClipPoint3D point)
+    /// <summary>
+    /// Projects a position that lies between the two faces, as nearly every one does: the pixel in x and y and the depth in z.
+    /// False for the others, for <see cref="IsFinite"/> and <see cref="TryCut"/> to look at.
+    /// </summary>
+    public bool TryProject(Vector3 position, out Vector3 pixel)
     {
-        var x = _x * Vector256.Create((double)position.X);
-        var y = _y * Vector256.Create((double)position.Y);
-        var z = _z * Vector256.Create((double)position.Z);
-        var clip = x + y + z + _one;
-        var near = clip[2];
-        var far = clip[3] - clip[2];
-        if (!(near > 0 && far > 0))
+        var (z, w) = (_z.At(position), _w.At(position));
+        if (!(z > 0 && w > z))
         {
-            // Rare: the point is on a face, past one, or not finite.
-            var reach = Vector256.Abs(x) + Vector256.Abs(y) + Vector256.Abs(z) + Vector256.Abs(_one);
-            near = OnFace(near, reach[2]);
-            far = OnFace(far, reach[2] + reach[3]);
+            pixel = default;
+            return false;
         }
 
-        point = new ClipPoint3D(clip, near, far);
-        return Vector256.EqualsAll(clip - clip, Vector256<double>.Zero);
+        pixel = ClipPoint3D.Divide(_x.At(position), _y.At(position), z, w);
+        return ClipPoint3D.IsDrawable(pixel);
+    }
+
+    /// <summary>Returns whether a position and its product with the matrix are finite.</summary>
+    public bool IsFinite(Vector3 position) => double.IsFinite(_x.At(position) + _y.At(position) + _z.At(position) + _w.At(position));
+
+    /// <summary>
+    /// Projects a segment and cuts it to the space between the near and the far face; false when an end is not finite or when
+    /// nothing of the segment is inside. The ends are pixels in x and y and the depth in z, held in [0, <see cref="MaxDepth"/>].
+    /// </summary>
+    /// <param name="from">The segment's first end.</param>
+    /// <param name="to">The segment's other end.</param>
+    /// <param name="start">Where the part inside begins.</param>
+    /// <param name="end">Where the part inside ends.</param>
+    /// <param name="cut">Whether the part ends before <paramref name="to"/>.</param>
+    public bool TryCut(Vector3 from, Vector3 to, out Vector3 start, out Vector3 end, out bool cut)
+    {
+        (start, end, cut) = (default, default, false);
+        return IsFinite(from) && IsFinite(to) && ClipPoint3D.TryCut(Project(from), Project(to), out start, out end, out cut);
+    }
+
+    private ClipPoint3D Project(Vector3 position)
+    {
+        var (z, w) = (_z.At(position), _w.At(position));
+        var (reachZ, reachW) = (_z.Reach(position), _w.Reach(position));
+        return new ClipPoint3D(_x.At(position), _y.At(position), z, w, OnFace(z, reachZ), OnFace(w - z, reachZ + reachW));
     }
 
     /// <summary>0 for a distance past a face within the tolerance, else the distance.</summary>
     private static double OnFace(double distance, double reach) => distance < 0 && distance >= -reach * FaceTolerance ? 0 : distance;
 
-    private static Vector256<double> Column(in Transform3D transform, int column)
+    /// <summary>One row of the matrix: what each coordinate of a position is multiplied by, and the constant.</summary>
+    private readonly record struct Row(double X, double Y, double Z, double One)
     {
-        var (x, y, w) = (transform[0, column], transform[1, column], transform[3, column]);
-        return Vector256.Create(
-            (transform.Left * w) + (transform.Width / 2.0 * (w + x)),
-            (transform.Top * w) + (transform.Height / 2.0 * (w - y)),
-            transform[2, column],
-            w
-        );
+        public Row(in Transform3D transform, int row)
+            : this(transform[row, 0], transform[row, 1], transform[row, 2], transform[row, 3]) { }
+
+        public static Row Combine(in Row a, double scaleA, in Row b, double scaleB) =>
+            new(
+                (a.X * scaleA) + (b.X * scaleB),
+                (a.Y * scaleA) + (b.Y * scaleB),
+                (a.Z * scaleA) + (b.Z * scaleB),
+                (a.One * scaleA) + (b.One * scaleB)
+            );
+
+        public double At(Vector3 p) => (X * p.X) + (Y * p.Y) + (Z * p.Z) + One;
+
+        /// <summary>The sum of the sizes of the terms of <see cref="At"/>.</summary>
+        public double Reach(Vector3 p) => Math.Abs(X * p.X) + Math.Abs(Y * p.Y) + Math.Abs(Z * p.Z) + Math.Abs(One);
     }
 }
 
@@ -102,36 +132,14 @@ internal readonly struct PixelTransform3D
 /// A projected position before the division: (pixel x · w, pixel y · w, z, w), and how far inside the near and the far face
 /// it is, both at least 0 for a point that is drawn.
 /// </summary>
-internal readonly struct ClipPoint3D(Vector256<double> clip, double near, double far)
+internal readonly record struct ClipPoint3D(double X, double Y, double Z, double W, double Near, double Far)
 {
-    private readonly Vector256<double> _clip = clip;
-    private readonly double _near = near;
-    private readonly double _far = far;
-
-    // Divided once for a point between the faces, which is the end of one segment and the start of the next.
-    private readonly Vector3 _pixel = near >= 0 && far >= 0 ? Divide(clip) : new Vector3(float.NaN);
-
-    /// <summary>
-    /// Cuts the segment between two points to the space between the near and the far face; false when nothing of it is
-    /// inside. The ends are pixels in x and y and the depth in z, held in [0, <see cref="PixelTransform3D.MaxDepth"/>].
-    /// </summary>
-    /// <param name="from">The segment's first end.</param>
-    /// <param name="to">The segment's other end.</param>
-    /// <param name="start">Where the part inside begins.</param>
-    /// <param name="end">Where the part inside ends.</param>
-    /// <param name="cut">Whether the part ends before <paramref name="to"/>.</param>
+    /// <summary>Cuts the segment between two finite points (<see cref="PixelTransform3D.TryCut"/>).</summary>
     public static bool TryCut(in ClipPoint3D from, in ClipPoint3D to, out Vector3 start, out Vector3 end, out bool cut)
     {
-        if (from._near >= 0 && from._far >= 0 && to._near >= 0 && to._far >= 0)
-        {
-            // Nearly every segment: nothing to cut.
-            (start, end, cut) = (from._pixel, to._pixel, false);
-            return IsDrawable(start) && IsDrawable(end);
-        }
-
         var (first, last) = (0.0, 1.0);
-        Cut(from._near, to._near, ref first, ref last);
-        Cut(from._far, to._far, ref first, ref last);
+        Cut(from.Near, to.Near, ref first, ref last);
+        Cut(from.Far, to.Far, ref first, ref last);
         cut = last < 1;
 
         // A segment that only touches a face from outside has no length inside. A segment of no length keeps first 0, last 1.
@@ -141,13 +149,17 @@ internal readonly struct ClipPoint3D(Vector256<double> clip, double near, double
             return false;
         }
 
-        start = first == 0 ? from._pixel : Divide(from._clip + ((to._clip - from._clip) * first));
-        end = last == 1 ? to._pixel : Divide(from._clip + ((to._clip - from._clip) * last));
+        start = Between(from, to, first);
+        end = Between(from, to, last);
         return IsDrawable(start) && IsDrawable(end);
     }
 
     /// <summary>False for a w that is 0 and for a pixel past the range of a float.</summary>
-    private static bool IsDrawable(Vector3 pixel) => float.IsFinite(pixel.X + pixel.Y);
+    public static bool IsDrawable(Vector3 pixel) => float.IsFinite(pixel.X + pixel.Y);
+
+    /// <summary>The pixel and the depth of a projected position; NaN for one at or behind the camera.</summary>
+    public static Vector3 Divide(double x, double y, double z, double w) =>
+        w > 0 ? new Vector3((float)(x / w), (float)(y / w), Math.Clamp((float)(z / w), 0, PixelTransform3D.MaxDepth)) : new Vector3(float.NaN);
 
     private static void Cut(double from, double to, ref double first, ref double last)
     {
@@ -165,16 +177,9 @@ internal readonly struct ClipPoint3D(Vector256<double> clip, double near, double
         }
     }
 
-    private static Vector3 Divide(Vector256<double> clip)
-    {
-        var w = Vector256.Shuffle(clip, Vector256.Create(3L, 3, 3, 3));
-        if (!(w.ToScalar() > 0))
-        {
-            return new Vector3(float.NaN);
-        }
-
-        var divided = clip / w;
-        var pixel = Vector256.Narrow(divided, divided).GetLower();
-        return new Vector3(pixel[0], pixel[1], Math.Clamp(pixel[2], 0, PixelTransform3D.MaxDepth));
-    }
+    // The ends themselves at 0 and 1, so that a segment's end and the next one's start have the same bits.
+    private static Vector3 Between(in ClipPoint3D from, in ClipPoint3D to, double t) =>
+        t == 0 ? Divide(from.X, from.Y, from.Z, from.W)
+        : t == 1 ? Divide(to.X, to.Y, to.Z, to.W)
+        : Divide(from.X + ((to.X - from.X) * t), from.Y + ((to.Y - from.Y) * t), from.Z + ((to.Z - from.Z) * t), from.W + ((to.W - from.W) * t));
 }
