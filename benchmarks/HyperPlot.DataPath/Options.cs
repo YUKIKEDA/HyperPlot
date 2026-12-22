@@ -16,7 +16,8 @@ internal sealed record Options(
     int RowsPerUnit,
     long DensitySplit,
     int BucketTarget,
-    string? Temp
+    string? Temp,
+    int Builds
 )
 {
     internal static Options Parse(string[] args)
@@ -24,11 +25,11 @@ internal sealed record Options(
         if (args.Length == 0)
         {
             throw new ArgumentException(
-                "Name a scene: generate, hash, build, provisional, cold-frame, generate-points, hash-points, spatial, elements, octree, or allocate."
+                "Name a scene: generate, hash, build, provisional, cold-frame, generate-points, generate-places, hash-points, spatial, elements, octree, or allocate."
             );
         }
 
-        var options = new Options(args[0], string.Empty, 1_000_000_000, SeriesFile.DefaultSeed, 0, false, false, false, "uniform", 0, 0, 0, null);
+        var options = new Options(args[0], string.Empty, 1_000_000_000, SeriesFile.DefaultSeed, 0, false, false, false, "uniform", 0, 0, 0, null, 3);
         for (var i = 1; i < args.Length; i++)
         {
             options = args[i] switch
@@ -44,6 +45,7 @@ internal sealed record Options(
                 "--rows-per-unit" => options with { RowsPerUnit = int.Parse(args[++i], CultureInfo.InvariantCulture) },
                 "--density-split" => options with { DensitySplit = long.Parse(args[++i], CultureInfo.InvariantCulture) },
                 "--bucket-target" => options with { BucketTarget = int.Parse(args[++i], CultureInfo.InvariantCulture) },
+                "--builds" => options with { Builds = int.Parse(args[++i], CultureInfo.InvariantCulture) },
                 "--temp" => options with { Temp = args[++i] },
                 _ => throw new ArgumentException($"Unknown option '{args[i]}'."),
             };

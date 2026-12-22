@@ -14,8 +14,10 @@ using HyperPlot.DataPath;
 //   HyperPlot.DataPath allocate --file - [--points N] [--temp /mnt/c/...]
 //   HyperPlot.DataPath touch --file - [--points N] [--temp D:\...]
 //   HyperPlot.DataPath elements --file - [--distribution rect|bar|segment|rule] [--points N] [--workers 8] [--rows-per-unit N] [--bucket-target N]
-//   HyperPlot.DataPath octree --file - [--distribution uniform|clustered] [--points N] [--seed N] [--workers 8] [--bucket-target N]
-// The data files live outside the repository and are deleted after the run. The spatial scenes read <file>.x and <file>.y.
+//   HyperPlot.DataPath generate-places --file D:\...\places [--distribution uniform|clustered] [--points N] [--seed N]
+//   HyperPlot.DataPath octree --file -|D:\...\places [--distribution uniform|clustered] [--points N] [--seed N] [--workers 8] [--builds 3] [--bucket-target N] [--temp D:\...]
+// The data files live outside the repository and are deleted after the run. The spatial scenes read <file>.x and <file>.y, and the
+// octree scene <file>.z too; with "-" for the file, the element and octree scenes make the values in arrays.
 var options = Options.Parse(args);
 using var process = Process.GetCurrentProcess();
 if (OperatingSystem.IsWindows())
@@ -55,6 +57,10 @@ switch (options.Scene)
         break;
     case "elements":
         ElementScenes.Run(options);
+        break;
+    case "generate-places":
+        OctreeScenes.Write(options);
+        Console.WriteLine($"generate-places distribution={options.Distribution} points={options.Points} seed={options.Seed}");
         break;
     case "octree":
         OctreeScenes.Run(options);
