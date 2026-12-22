@@ -105,14 +105,14 @@ public sealed class DensityDrawingTests
 
     /// <summary>
     /// A cell of the view with no tile of its own reads its deepest ancestor's tile, and a cell with no ancestor's tile is
-    /// one fill of its points over its area on the screen, a rectangle over the cell (design §5.5.2 "水準の選び方", "祖先の
+    /// one fill of its points over its area on the screen, a record of no tile over the cell (design §5.5.2 "水準の選び方", "祖先の
     /// タイル", "広さで正規化する").
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - The lattice: the dense part's root and its quadrants at (0, 0) and (128, 128) have tiles, its other two quadrants
-    ///   and every deeper cell have none; the sparse and the third part have no tile. Density over the Viridis map; a panel
-    ///   of 512 × 384 beside the legend.
+    ///   and every deeper cell have none; the sparse and the third part have no tile. Density; a panel of 512 × 384 beside
+    ///   the legend.
     ///
     /// Steps:
     /// - Render 3 pixels a unit around (128, 128): the dense part's range spans 768 pixels (level 1), the sparse part's 192
@@ -123,10 +123,10 @@ public sealed class DensityDrawingTests
     /// Expected:
     /// - Level 1: four pieces, one a quadrant; the quadrants at (0, 0) and (128, 128) read their own tiles, the other two
     ///   read the root's. The sparse part is one fill of its root cell: 65,538 points over 192 × 192 pixels, recorded as
-    ///   one rectangle from (256, 192) to (448, 384). Four image records.
+    ///   one fill from (256, 192) to (448, 384). Four records of tiles.
     /// - Level 4: the dense pieces are cells of level 4; those in the quadrants with tiles read their quadrant's tile, the
     ///   others the root's, and both kinds are drawn. The sparse part's cell [128, 144) × [112, 128) is one fill of 4,096
-    ///   points over 384 × 384 pixels, 1/36, recorded as one rectangle from (256, 0) to (640, 384). The third part's cells
+    ///   points over 384 × 384 pixels, 1/36, recorded as one fill from (256, 0) to (640, 384). The third part's cells
     ///   are fills of level 3, its cell [124, 136) × [112, 124) of 2,304 points over 288 × 288 pixels, 1/36 too.
     /// </remarks>
     [Fact]
@@ -147,8 +147,8 @@ public sealed class DensityDrawingTests
         var root = Assert.Single(sparse.Pieces.ToArray());
         Assert.Equal((0UL, 0, 0UL, -1), (root.CellCode, root.CellLevel, root.TileCode, root.TileLevel));
         Near(65_538.0 / (192 * 192), root.Count);
-        Assert.Equal(4, coarse.Images.Length);
-        Assert.Contains(coarse.Rects.ToArray(), r => Near(r, 256, 192, 192, 192));
+        Assert.Equal(4, coarse.Images.ToArray().Count(image => !IsFill(image)));
+        Assert.Contains(coarse.Images.ToArray(), image => IsFill(image) && Covers(image, 256, 192, 192));
 
         var fine = plan.Render(View(data, point, perUnit: 24, centerX: 128, centerY: 120));
         (dense, sparse, var third) = Parts(plan);
@@ -175,79 +175,198 @@ public sealed class DensityDrawingTests
         Assert.True(ownQuadrant > 0 && rootTile > 0);
         Assert.Contains(pieces, p => Corner(dense, p.CellCode, p.CellLevel) == (112, 112));
         Assert.Contains(pieces, p => Corner(dense, p.CellCode, p.CellLevel) == (128, 112));
-        Assert.Equal(pieces.Length, fine.Images.Length);
+        Assert.Equal(pieces.Length, fine.Images.ToArray().Count(image => !IsFill(image)));
         var fill = Assert.Single(sparse.Pieces.ToArray());
         Assert.Equal((2, -1), (fill.CellLevel, fill.TileLevel));
         Near(1.0 / 36, fill.Count);
         Assert.Equal((128.0, 112.0), Corner(sparse, fill.CellCode, fill.CellLevel));
-        Assert.Contains(fine.Rects.ToArray(), r => Near(r, 256, 0, 384, 384));
+        Assert.Contains(fine.Images.ToArray(), image => IsFill(image) && Covers(image, 256, 0, 384));
         var thirds = third.Pieces.ToArray();
         Assert.All(thirds, p => Assert.Equal((3, -1), (p.CellLevel, p.TileLevel)));
         var cell = Assert.Single(thirds, p => Corner(third, p.CellCode, p.CellLevel) == (124, 112));
         Near(1.0 / 36, cell.Count);
-        Assert.Contains(fine.Rects.ToArray(), r => Near(r, 160, 96, 288, 288));
+        Assert.Contains(fine.Images.ToArray(), image => IsFill(image) && Covers(image, 160, 96, 288));
     }
 
     /// <summary>
-    /// The same density of points gives the same color whether a bin of the chosen level's tile, of an ancestor's tile, or
-    /// a fill draws it, and whatever the range of the part that draws it, for each norm (design §5.5.2 "広さで正規化する").
+    /// The same density of points adds the same points a square physical pixel whether a bin of the chosen level's tile, of an
+    /// ancestor's tile, or a fill draws it, and whatever the range of the part that draws it (design §5.5.2 "広さで正規化す
+    /// る", "行 R3d1 のカテゴリの密度の合成").
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - The lattice, 16 points a square unit wherever it has points, in three parts whose ranges are 256, 64, and 96 units
-    ///   wide (ratios of 4, 8/3, and 3/2). Density over the Viridis map at opacity 1 with the norm of the case; a panel of
-    ///   512 × 384 beside the legend.
+    ///   wide (ratios of 4, 8/3, and 3/2), colored by the part.
+    ///
+    /// Steps:
+    /// - Render 3 pixels a unit around (128, 128): 16/9 points a square pixel. The dense part draws its quadrants' own
+    ///   tiles (bins of 4 points over 1.5 × 1.5 pixels) and the root's (bins of 16 over 3 × 3).
+    /// - Render 24 pixels a unit around (128, 120): 1/36 points a square pixel, drawn from a quadrant's tile (bins of 4 over
+    ///   12 × 12 pixels), from the root's (bins of 16 over 24 × 24), as the sparse part's fill (4,096 points over 384 × 384)
+    ///   and as the third part's fills (2,304 points over 288 × 288; 2,305 in the one of its corner point (112, 112)).
+    ///
+    /// Expected:
+    /// - Every record's points a square pixel, its count (4, 16, or a fill's 1) times its Opacity, are 16/9 and 1/36, to within
+    ///   1e-6 of each, but the fills that hold a corner point: 65,538 / 36,864 and 147,458 / 82,944 (the whole sparse and third
+    ///   part, 192 and 288 pixels a side) and 2,305 / 82,944. Both tiles are drawn each time.
+    /// - Every record has the flag of an addition and no other but a fill's, and its part's color: Tab10's first three.
+    /// </remarks>
+    [Fact]
+    public void SameDensity_FromAnyTileOrFillOfAnyPart_AddsTheSame()
+    {
+        using var data = Lattice();
+        using var pool = new PlotWorkerPool(4);
+        using var plan = LatticePlan(pool);
+        var point = data.Point(DensityNorm.Log, opacity: 1);
+
+        var coarse = plan.Render(View(data, point, perUnit: 3, centerX: 128, centerY: 128)).Images.ToArray();
+        Check(coarse, 16.0 / 9, [65_538.0 / 36_864, 147_458.0 / 82_944], deepest: 0);
+        Assert.Equal([0, 1], coarse.Where(image => !IsFill(image)).Select(ShallowerOf).Distinct().Order());
+
+        var fine = plan.Render(View(data, point, perUnit: 24, centerX: 128, centerY: 120)).Images.ToArray();
+        Check(fine, 1.0 / 36, [2_305.0 / 82_944], deepest: 3);
+        Assert.Equal([3, 4], fine.Where(image => !IsFill(image)).Select(ShallowerOf).Distinct().Order());
+        var colors = fine.Select(image => new Vector3(image.Low, image.High, image.Middle) * 255).Distinct().ToArray();
+        Assert.Equal(3, colors.Length);
+        foreach (var k in Enumerable.Range(0, 3))
+        {
+            var expected = new Vector3(Palettes.Tab10[k].R, Palettes.Tab10[k].G, Palettes.Tab10[k].B);
+            Assert.Contains(colors, color => Vector3.Distance(color, expected) < 1e-3);
+        }
+
+        // An ancestor of the deepest tile holds 16 points a bin, and that tile 4.
+        static void Check(ImageInstance[] images, double density, double[] withCorner, int deepest)
+        {
+            Assert.All(images, image =>
+            {
+                var fill = IsFill(image);
+                Assert.Equal(ImageInstance.DensityAdd | (fill ? ImageInstance.NoTile : 0), image.Flags);
+                var added =
+                    image.Opacity
+                    * (
+                        fill ? 1.0
+                        : ShallowerOf(image) == deepest ? 4
+                        : 16
+                    );
+                Assert.True(
+                    Math.Abs(added - density) <= 1e-6 * density || (fill && withCorner.Any(corner => Math.Abs(added - corner) <= 1e-6 * corner)),
+                    $"The record adds {added}, not {density}."
+                );
+            });
+            Assert.Contains(images, IsFill);
+        }
+    }
+
+    /// <summary>
+    /// The same density of points gives the same color in a layer without a split whether a bin of the chosen level's tile or
+    /// of an ancestor's draws it, for each norm (design §5.5.2 "広さで正規化する").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The lattice's dense part alone, with 16 points more at (120.25, 120.25), a layer without a split. Density over the
+    ///   Viridis map at opacity 1 with the norm of the case; a panel of 512 × 384.
     /// - The shader's t of a texel value v, as Image.hlsl writes it: s(v) of the transform (none, symlog log10(1 + v / C),
     ///   pow v^C), then (s − low) / (high − low), held to [0, 1].
     /// - The design's t of a density d under a top m: log(1 + d) / log(1 + m), d / m, or ∛d / ∛m, with both in points a
     ///   square physical pixel.
     ///
     /// Steps:
-    /// - Render 3 pixels a unit around (128, 128): 16/9 points a square pixel. The dense part draws its quadrants' own
-    ///   tiles (bins of 4 points over 1.5 × 1.5 pixels) and the root's (bins of 16 over 3 × 3). The top is 65,538 / 36,864,
-    ///   the sparse part's one fill (its 65,536 points and its two corner points over 192 × 192 pixels): the dense part's
-    ///   corner points lie outside the view, so its bins in view hold 4 and 16 (design §5.5.2 "最大のビン", Issue #572).
-    /// - Render 24 pixels a unit around (128, 120): 1/36 points a square pixel, drawn from a quadrant's tile (bins of 4 over
-    ///   12 × 12 pixels), from the root's (bins of 16 over 24 × 24), as the sparse part's fill (4,096 points over 384 × 384)
-    ///   and as the third part's fill (2,304 points over 288 × 288). The top is 2,305 / 82,944, the third part's fill that
-    ///   holds its corner point (112, 112).
+    /// - Render 3 pixels a unit around (128, 128): 16/9 points a square pixel, from the quadrants' own tiles (bins of 4) and
+    ///   the root's (bins of 16). The top is 20 / 2.25, the quadrant's bin of the 16 points more.
+    /// - Render 24 pixels a unit around (128, 120): 1/36 points a square pixel, from a quadrant's tile and the root's. The top
+    ///   is 20 / 144.
     ///
     /// Expected:
-    /// - At 3 pixels a unit, every image record's t of its tile's bin (4 for its own tile, 16 for the root's) is the design's
-    ///   t of 16/9 under 65,538 / 36,864, to within 1e-6, and both kinds are drawn.
-    /// - At 24 pixels a unit, every image record's t of its tile's bin is the design's t of 1/36 under 2,305 / 82,944, to within
-    ///   1e-6, both tiles are drawn, and the sparse and the third part's fills have Viridis's color at that t, to within 1
-    ///   of 255 a channel.
+    /// - Every image record's t of its tile's bin (4 for a quadrant's, 16 for the root's) is the design's t, to within 1e-6, and
+    ///   both kinds are drawn each time. No density is added to the sums and none resolved.
     /// </remarks>
+    /// <param name="norm">The norm.</param>
     [Theory]
     [InlineData(DensityNorm.Log)]
     [InlineData(DensityNorm.Linear)]
     [InlineData(DensityNorm.Cbrt)]
-    public void SameDensity_FromAnyTileOrFillOfAnyPart_HasTheSameColor(DensityNorm norm)
+    public void SameDensity_FromAnyTileOfALayerWithoutASplit_HasTheSameColor(DensityNorm norm)
     {
-        using var data = Lattice();
+        using var data = Lattice(split: false);
         using var pool = new PlotWorkerPool(4);
-        using var plan = LatticePlan(pool);
-        var point = data.Point(norm, opacity: 1);
+        using var plan = TestPlans.Create(pool, Width, Height);
+        var point = data.Point(norm, opacity: 1) with { DensityMap = ColorMaps.Viridis };
 
         var coarse = plan.Render(View(data, point, perUnit: 3, centerX: 128, centerY: 128)).Images.ToArray();
-        var expected = Design(norm, 16.0 / 9, 65_538.0 / 36_864);
+        var expected = Design(norm, 16.0 / 9, 20 / 2.25);
         Assert.All(coarse, image => Assert.Equal(expected, ShaderT(image, ShallowerOf(image) == 0 ? 4 : 16), 6));
         Assert.Equal([0, 1], coarse.Select(ShallowerOf).Distinct().Order());
 
-        var fine = plan.Render(View(data, point, perUnit: 24, centerX: 128, centerY: 120));
-        expected = Design(norm, 1.0 / 36, 2_305.0 / 82_944);
-        var images = fine.Images.ToArray();
-        Assert.All(images, image => Assert.Equal(expected, ShaderT(image, ShallowerOf(image) == 3 ? 4 : 16), 6));
-        Assert.Equal([3, 4], images.Select(ShallowerOf).Distinct().Order());
-        var color = ColorMaps.Viridis.Map(expected);
-        foreach (var (x, y, side) in new[] { (256f, 0f, 384f), (160f, 96f, 288f) })
+        var list = plan.Render(View(data, point, perUnit: 24, centerX: 128, centerY: 120));
+        var fine = list.Images.ToArray();
+        expected = Design(norm, 1.0 / 36, 20.0 / 144);
+        Assert.All(fine, image => Assert.Equal(expected, ShaderT(image, ShallowerOf(image) == 3 ? 4 : 16), 6));
+        Assert.Equal([3, 4], fine.Select(ShallowerOf).Distinct().Order());
+        Assert.Equal(0, list.DensityResolves.Length);
+        Assert.DoesNotContain(list.Commands.ToArray(), command => command.Kind == RenderCommandKind.DensityAdd);
+    }
+
+    /// <summary>
+    /// The densities of a split layer are additions to the sums and one resolve after them all, and the parts' order leaves the
+    /// resolve and the set of the additions the same (design §5.5.2 "行 R3d1 のカテゴリの密度の合成").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The lattice colored by its parts, numbered d, s, t, and the same rows numbered t, s, d with the palette reversed, so
+    ///   that each part keeps its color; Cbrt at Opacity 0.75; 24 pixels a unit around (128, 120).
+    ///
+    /// Steps:
+    /// - Render both, and both again with no density in view.
+    ///
+    /// Expected:
+    /// - The commands of the density are all additions, then one resolve, of Cbrt, the opacity 0.75, no table, and no
+    ///   highlight, under the panel's clip; the backend's steps hold one resolve, after its additions.
+    /// - The two resolves are equal. The additions are equal as sets but for the slots of their tiles, in another order.
+    /// - Out of the data's range: no addition and no resolve.
+    /// </remarks>
+    [Fact]
+    public void SplitLayer_RecordsAdditionsAndOneResolve_WhateverThePartsOrder()
+    {
+        using var data = Lattice();
+        using var reversed = Lattice(names: ["t", "s", "d"]);
+        using var pool = new PlotWorkerPool(4);
+        var (red, green, blue) = (new Color(200, 10, 10, 255), new Color(10, 200, 10, 255), new Color(10, 10, 200, 255));
+
+        (ImageInstance[] Adds, DensityResolve Resolve) Record(LatticeData lattice, Palette palette)
         {
-            var rect = Assert.Single(fine.Rects.ToArray(), r => Near(r, x, y, side, side));
-            Assert.InRange((rect.Color.X * 255) - color.R, -1, 1);
-            Assert.InRange((rect.Color.Y * 255) - color.G, -1, 1);
-            Assert.InRange((rect.Color.Z * 255) - color.B, -1, 1);
+            using var plan = LatticePlan(pool);
+            var spec = View(lattice, lattice.Point(DensityNorm.Cbrt, opacity: 0.75), perUnit: 24, centerX: 128, centerY: 120);
+            var list = plan.Render(spec with { ScaleColor = Scale.Ordinal(palette) });
+            var kinds = list.Commands.ToArray().Select(c => c.Kind).Where(k => k is RenderCommandKind.DensityAdd or RenderCommandKind.DensityResolve);
+            Assert.Equal([.. Enumerable.Repeat(RenderCommandKind.DensityAdd, list.Images.Length), RenderCommandKind.DensityResolve], kinds);
+            var text = new TextEngine(new FakeTextBackend());
+            text.Prepare(list, 1024, Height);
+            var steps = text.Steps.ToArray().Select(step => step.Kind).ToArray();
+            var resolve = Assert.Single(steps, kind => kind == DrawStepKind.DensityResolve);
+            Assert.Equal(DrawStepKind.DensityAdds, steps[Array.IndexOf(steps, resolve) - 1]);
+            Assert.True(Array.LastIndexOf(steps, DrawStepKind.DensityAdds) < Array.IndexOf(steps, resolve));
+
+            var recorded = (
+                Adds: list.Images.ToArray().Select(image => image with { Slice = 0 }).ToArray(),
+                Resolve: Assert.Single(list.DensityResolves.ToArray())
+            );
+
+            // The plan records into the same list again.
+            var empty = plan.Render(View(lattice, lattice.Point(DensityNorm.Cbrt, opacity: 0.75), perUnit: 24, centerX: 900, centerY: 900));
+            Assert.Equal((0, 0), (empty.Images.Length, empty.DensityResolves.Length));
+            return recorded;
         }
+
+        var first = Record(data, new Palette(red, green, blue));
+        var second = Record(reversed, new Palette(blue, green, red));
+
+        Assert.Equal(new DensityResolve(DensityNorm.Cbrt, 0.75f, -1, 0, new ClipRect(0, 0, Width, Height)), first.Resolve);
+        Assert.Equal(first.Resolve, second.Resolve);
+        Assert.NotEqual(first.Adds, second.Adds);
+        Assert.Equal(Sorted(first.Adds), Sorted(second.Adds));
+
+        static ImageInstance[] Sorted(ImageInstance[] adds) =>
+            [.. adds.OrderBy(a => a.Low).ThenBy(a => a.High).ThenBy(a => a.Origin.X).ThenBy(a => a.Origin.Y)];
     }
 
     /// <summary>
@@ -259,8 +378,7 @@ public sealed class DensityDrawingTests
     /// - The lattice: the root tile's largest bin holds 17 points (16 and a corner point), each quadrant tile's 5 (4 and a
     ///   corner point), but no view below holds a corner point of the dense part, so its bins in view hold 4 (a quadrant's)
     ///   and 16 (the root's) (design §5.5.2 "最大のビン", Issue #572); the sparse part's fills hold 4,096 points a 16 × 16
-    ///   cell, and the third part's 2,304 a 12 × 12 cell, 2,305 the cell of its corner point (112, 112). Density with Linear
-    ///   over Viridis.
+    ///   cell, and the third part's 2,304 a 12 × 12 cell, 2,305 the cell of its corner point (112, 112). Density with Linear.
     ///
     /// Steps:
     /// - Render 3 pixels a unit around (128, 128): quadrant bins of 1.5 × 1.5 pixels, root bins of 3 × 3.
@@ -272,8 +390,7 @@ public sealed class DensityDrawingTests
     /// - Tops of 65,538 / 36,864 (the sparse part's one fill of 64 × 64 units, over the bins in view of 4 / 2.25 and 16 / 9);
     ///   2,305 / 82,944 (the third part's fill of its corner point, over 4 / 144, 16 / 576, and 1/36); and 1/36 (the
     ///   root's bins of 16 over 576 and the sparse part's fills), to within 1e-9 of each.
-    /// - The three parts read the same switch. At 24 pixels a unit the sparse part's fill of 1/36, its own largest, has the
-    ///   color of t = (1/36) / (2,305 / 82,944) = 2,304 / 2,305, not 1: it is drawn under the layer's top.
+    /// - The three parts read the same switch and the same panel's top.
     /// </remarks>
     [Fact]
     public void Top_IsTheLargestNormalizedBinDrawn_AndTheParts_ShareIt()
@@ -289,13 +406,11 @@ public sealed class DensityDrawingTests
         Assert.Same(dense.Switch, third.Switch);
         Near(65_538.0 / 36_864, dense.Panel.Top);
 
-        var fine = plan.Render(View(data, point, perUnit: 24, centerX: 128, centerY: 120));
+        Assert.Same(dense.Panel, sparse.Panel);
+        Assert.Same(dense.Panel, third.Panel);
+
+        _ = plan.Render(View(data, point, perUnit: 24, centerX: 128, centerY: 120));
         Near(2_305.0 / 82_944, dense.Panel.Top);
-        var color = ColorMaps.Viridis.Map(2_304.0 / 2_305);
-        var rect = Assert.Single(fine.Rects.ToArray(), r => Near(r, 256, 0, 384, 384));
-        Assert.InRange((rect.Color.X * 255) - color.R, -0.5, 0.5);
-        Assert.InRange((rect.Color.Y * 255) - color.G, -0.5, 0.5);
-        Assert.InRange((rect.Color.Z * 255) - color.B, -0.5, 0.5);
 
         _ = plan.Render(View(data, point, perUnit: 24, centerX: 160, centerY: 100));
         Assert.All(dense.Pieces.ToArray(), p => Assert.Equal(0, p.TileLevel));
@@ -310,7 +425,7 @@ public sealed class DensityDrawingTests
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - The lattice, drawn with Auto at 1 DIP (raw points: its predicted time is far under 14.1 ms), Linear over Viridis.
+    /// - The lattice, drawn with Auto at 1 DIP (raw points: its predicted time is far under 14.1 ms), Linear.
     ///
     /// Steps:
     /// - Render 3 pixels a unit around (128, 128), 24 around (128, 120), and 24 around (160, 100).
@@ -448,13 +563,13 @@ public sealed class DensityDrawingTests
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - The lattice; Density over Viridis with the norm of the case at opacity 0.75; a panel of 512 × 384 beside the legend
-    ///   (y up, so a texel row runs toward lower pixels).
+    /// - The lattice's dense part alone, with 16 points more at (120.25, 120.25), a layer without a split; Density over Viridis
+    ///   with the norm of the case at opacity 0.75; a panel of 512 × 384 (y up, so a texel row runs toward lower pixels).
     ///
     /// Steps:
-    /// - Render 3 pixels a unit around (128, 128) (top 65,538 / 36,864): read the record whose corner is the quadrant
+    /// - Render 3 pixels a unit around (128, 128) (top 20 / 2.25, the bin of the 16 points more): read the record whose corner is the quadrant
     ///   [0, 128)² (its own tile, bins of 1.5 × 1.5 pixels).
-    /// - Render 24 pixels a unit around (128, 120) (top 2,305 / 82,944): read the records of the cells [112, 128)² (the quadrant's
+    /// - Render 24 pixels a unit around (128, 120) (top 20 / 144): read the records of the cells [112, 128)² (the quadrant's
     ///   tile, bins of 12 × 12 pixels) and [128, 144) × [112, 128) (the root's tile, bins of 24 × 24 pixels).
     ///
     /// Expected, for each record:
@@ -472,17 +587,17 @@ public sealed class DensityDrawingTests
     [InlineData(DensityNorm.Cbrt)]
     public void ImageRecord_HoldsTheFaceTheTilesPartAndThePaint(DensityNorm norm)
     {
-        using var data = Lattice();
+        using var data = Lattice(split: false);
         using var pool = new PlotWorkerPool(4);
-        using var plan = LatticePlan(pool);
-        var point = data.Point(norm, opacity: 0.75);
+        using var plan = TestPlans.Create(pool, Width, Height);
+        var point = data.Point(norm, opacity: 0.75) with { DensityMap = ColorMaps.Viridis };
 
         var coarse = plan.Render(View(data, point, perUnit: 3, centerX: 128, centerY: 128)).Images.ToArray();
-        Check(At(coarse, -128, 576), shallower: 0, area: 2.25, top: 65_538.0 / 36_864, sampleOrigin: Vector2.Zero);
+        Check(At(coarse, -128, 576), shallower: 0, area: 2.25, top: 20 / 2.25, sampleOrigin: Vector2.Zero);
 
         var fine = plan.Render(View(data, point, perUnit: 24, centerX: 128, centerY: 120)).Images.ToArray();
-        Check(At(fine, -128, 384), shallower: 3, area: 144, top: 2_305.0 / 82_944, sampleOrigin: new Vector2(224, 224));
-        Check(At(fine, 256, 384), shallower: 4, area: 576, top: 2_305.0 / 82_944, sampleOrigin: new Vector2(128, 112));
+        Check(At(fine, -128, 384), shallower: 3, area: 144, top: 20.0 / 144, sampleOrigin: new Vector2(224, 224));
+        Check(At(fine, 256, 384), shallower: 4, area: 576, top: 20.0 / 144, sampleOrigin: new Vector2(128, 112));
 
         static ImageInstance At(ImageInstance[] images, float x, float y) =>
             Assert.Single(images, i => Math.Abs(i.Origin.X - x) < 1e-3 && Math.Abs(i.Origin.Y - y) < 1e-3);
@@ -539,8 +654,16 @@ public sealed class DensityDrawingTests
     /// <summary>Returns k, the levels between the chosen level and the tile a record reads: its SampleScale is 2^-k.</summary>
     private static int ShallowerOf(ImageInstance image) => (int)Math.Round(-Math.Log2(image.SampleScale));
 
-    private static bool Near(RectInstance rect, float x, float y, float width, float height) =>
-        Math.Abs(rect.X - x) < 1e-3 && Math.Abs(rect.Y - y) < 1e-3 && Math.Abs(rect.Width - width) < 1e-3 && Math.Abs(rect.Height - height) < 1e-3;
+    /// <summary>Returns whether a record adds a fill to the density sums.</summary>
+    private static bool IsFill(ImageInstance image) => (image.Flags & ImageInstance.NoTile) != 0;
+
+    /// <summary>Returns whether a record covers a square of the target: its corners are the origin and the range's end along both vectors.</summary>
+    private static bool Covers(ImageInstance image, float left, float top, float side)
+    {
+        var end = image.Origin + (image.Range.Z * image.AlongU) + (image.Range.W * image.AlongV);
+        var (low, high) = (Vector2.Min(image.Origin, end), Vector2.Max(image.Origin, end));
+        return Vector2.Distance(low, new Vector2(left, top)) < 1e-2 && Vector2.Distance(high, new Vector2(left + side, top + side)) < 1e-2;
+    }
 
     /// <summary>Returns a cell's lower-left corner in data units, from its snapshot's box and origins.</summary>
     private static (double X, double Y) Corner(IndexedPointPlan part, ulong code, int level)
@@ -619,11 +742,13 @@ public sealed class DensityDrawingTests
     /// Makes the lattice, 16 points a square unit in each part: part "d", 1,024 × 1,024 points at ((i + 0.5) / 4,
     /// (j + 0.5) / 4) and two at (0, 0) and (256, 256); part "s", 256 × 256 points at (128 + (i + 0.5) / 4,
     /// 64 + (j + 0.5) / 4) and two at (128, 64) and (192, 128); part "t", 384 × 384 points at (112 + (i + 0.5) / 4,
-    /// 112 + (j + 0.5) / 4) and two at (112, 112) and (208, 208).
+    /// 112 + (j + 0.5) / 4) and two at (112, 112) and (208, 208). Without a split, part "d" alone and 16 points more at
+    /// (120.25, 120.25), in a table without categories. <paramref name="names"/> sets the order the parts are numbered in.
     /// </summary>
-    private static LatticeData Lattice()
+    private static LatticeData Lattice(bool split = true, string[]? names = null)
     {
-        var length = DenseCount + SparseCount + ThirdCount;
+        const int More = 16;
+        var length = split ? DenseCount + SparseCount + ThirdCount : DenseCount + More;
         var x = new double[length];
         var y = new double[length];
         var k = new string?[length];
@@ -645,15 +770,25 @@ public sealed class DensityDrawingTests
         }
 
         Part(1024, 0, 0, "d");
-        Part(256, 128, 64, "s");
-        Part(384, 112, 112, "t");
+        if (split)
+        {
+            Part(256, 128, 64, "s");
+            Part(384, 112, 112, "t");
+        }
+        else
+        {
+            x.AsSpan(n, More).Fill(120.25);
+            y.AsSpan(n, More).Fill(120.25);
+            n += More;
+        }
+
         Assert.Equal(length, n);
 
         // The quadrants of the dense part: two hold 262,145 points, past the density split, and two 262,144, at it.
         Assert.Equal(DensityTiles.BinCount * 4L, (long)SpatialIndexTuning.Default.DensitySplit);
         Assert.Equal(262_145, Enumerable.Range(0, DenseCount).Count(i => x[i] < 128 && y[i] < 128));
         Assert.Equal(262_144, Enumerable.Range(0, DenseCount).Count(i => x[i] >= 128 && y[i] < 128));
-        return new LatticeData(x, y, k);
+        return new LatticeData(x, y, split ? k : null, names);
     }
 
     /// <summary>
@@ -692,26 +827,26 @@ public sealed class DensityDrawingTests
     {
         private readonly Column<double> _x;
         private readonly Column<double> _y;
+        private readonly bool _split;
 
-        public LatticeData(double[] x, double[] y, string?[]? k)
+        public LatticeData(double[] x, double[] y, string?[]? k, string[]? names = null)
         {
-            (_x, _y) = (Column.Wrap(x), Column.Wrap(y));
+            (_x, _y, _split) = (Column.Wrap(x), Column.Wrap(y), k is not null);
             var table = DataTable.Create().Add("x", _x).Add("y", _y);
-            Table = (k is null ? table : table.Add("k", Column.Categorical(k))).Build();
+            Table = (k is null ? table : table.Add("k", names is null ? Column.Categorical(k) : Column.Categorical(k, names))).Build();
         }
 
         public DataTable Table { get; }
 
-        /// <summary>Returns the lattice's point layer: split by part, drawn as a density over Viridis.</summary>
+        /// <summary>Returns the lattice's point layer: split by part when it has categories, drawn as a density.</summary>
         public PointLayerSpec Point(DensityNorm norm, double opacity) =>
             new()
             {
                 X = Table.Col<double>("x"),
                 Y = Table.Col<double>("y"),
-                ColorBy = Table.Cat("k").ToColumnRef(),
+                ColorBy = _split ? Table.Cat("k").ToColumnRef() : null,
                 Draw = PointDraw.Density,
                 DensityNorm = norm,
-                DensityMap = ColorMaps.Viridis,
                 Opacity = opacity,
             };
 
