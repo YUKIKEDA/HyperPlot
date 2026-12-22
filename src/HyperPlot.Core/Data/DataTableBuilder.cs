@@ -11,10 +11,10 @@ public sealed class DataTableBuilder
 
     /// <summary>Adds a column.</summary>
     /// <param name="name">The column's name: not empty, and not a name already added (compared ordinally).</param>
-    /// <param name="column">The column. The table does not own it.</param>
+    /// <param name="column">The column: not one of an <see cref="AppendableTable"/>. The table does not own it.</param>
     /// <returns>This builder.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="name"/> or <paramref name="column"/> is null.</exception>
-    /// <exception cref="ArgumentException"><paramref name="name"/> is empty or already added.</exception>
+    /// <exception cref="ArgumentException"><paramref name="name"/> is empty or already added, or <paramref name="column"/> is of a table that grows.</exception>
     /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
     public DataTableBuilder Add(string name, Column column)
     {
@@ -22,6 +22,13 @@ public sealed class DataTableBuilder
         ArgumentNullException.ThrowIfNull(column);
         ThrowIfBuilt();
         CheckName(_names, name);
+
+        // The table would keep the length it has now, and nothing would pin the rows for a frame.
+        if (column.Grows)
+        {
+            throw new ArgumentException($"The column \"{name}\" is of a table that grows; draw the AppendableTable's own table.", nameof(column));
+        }
+
         _names.Add(name);
         _columns.Add(column);
         return this;
