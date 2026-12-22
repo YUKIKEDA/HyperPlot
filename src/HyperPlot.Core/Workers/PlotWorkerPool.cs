@@ -24,7 +24,7 @@ public sealed class PlotWorkerPool : IDisposable
 
     private PoolWork[] _works = [];
     private M4Batch? _batches;
-    private SpatialSnapshot? _freeList;
+    private IndexSnapshot? _freeList;
     private volatile bool _disposed;
 
     /// <summary>Initializes a new instance of the <see cref="PlotWorkerPool"/> class and starts its threads.</summary>
@@ -134,7 +134,7 @@ public sealed class PlotWorkerPool : IDisposable
 
     /// <summary>
     /// Starts building a spatial tile index over an x and a y column and returns it at once (design §3.4). Until the
-    /// build ends, <see cref="SpatialIndex.Acquire"/> lends what there is: nothing, then the counts of levels 0 to 8, then
+    /// build ends, <see cref="WorkerIndex{TSnapshot, TBuild, TJob}.Acquire"/> lends what there is: nothing, then the counts of levels 0 to 8, then
     /// the table and the copy.
     /// </summary>
     /// <typeparam name="TX">The element type of the x column.</typeparam>
@@ -142,7 +142,7 @@ public sealed class PlotWorkerPool : IDisposable
     /// <param name="x">The x column. Dispose the index before it.</param>
     /// <param name="y">The y column: as long as <paramref name="x"/>. Dispose the index before it.</param>
     /// <param name="input">The rows, the transforms, and the ranges.</param>
-    /// <returns>The index, which the pool builds in the background. A build that throws sets <see cref="SpatialIndex.Fault"/>.</returns>
+    /// <returns>The index, which the pool builds in the background. A build that throws sets <see cref="WorkerIndex{TSnapshot, TBuild, TJob}.Fault"/>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="x"/> or <paramref name="y"/> is null.</exception>
     /// <exception cref="ArgumentException">
     /// The columns differ in length; the first row is negative or after the row past the last; or a passed range has an
@@ -669,11 +669,11 @@ public sealed class PlotWorkerPool : IDisposable
     }
 
     /// <summary>
-    /// Hands a spatial snapshot that nothing reads any more to a worker, which frees its table and its copy (design §3.4
+    /// Hands an index's snapshot that nothing reads any more to a worker, which frees its table and its copy (design §3.4
     /// "参照の数"). Neither allocates nor waits. Once the pool is disposed, the call frees them itself.
     /// </summary>
     /// <param name="snapshot">The snapshot, whose last reference was given back.</param>
-    internal void QueueFree(SpatialSnapshot snapshot)
+    internal void QueueFree(IndexSnapshot snapshot)
     {
         if (_disposed)
         {
