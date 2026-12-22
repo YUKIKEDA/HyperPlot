@@ -69,6 +69,14 @@ if (args.Length > 0 && args[0] == "points")
     return HyperPlot.E2E.PointsScene.Run(args.AsSpan(1));
 }
 
+if (args.Length > 0 && args[0] == "encoded")
+{
+    // Spike #517 (row R3d2): the resident markers with 4 bytes a point.
+    using var self = Process.GetCurrentProcess();
+    self.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.EncodedScene.Run(args.AsSpan(1));
+}
+
 if (args.Length > 0 && args[0] == "categorical")
 {
     using var own = Process.GetCurrentProcess();

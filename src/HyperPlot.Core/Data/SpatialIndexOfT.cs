@@ -292,6 +292,30 @@ internal sealed class SpatialIndex<TX, TY> : SpatialIndex
         var positions = copy.GetRegion<TPosition>(2);
         ys = ys[..xs.Length];
         var taken = 0;
+        if (EncodingSpike.Values is { } column)
+        {
+            // Spike #517, form (a): the same loop with a fourth scattered write.
+            var encoded = EncodingSpike.Made!.GetRegion<float>(0);
+            var values = column.GetChunk((int)(offset >> Column.ChunkShift)).Slice((int)(offset & (Column.ChunkLength - 1)), xs.Length);
+            for (var i = 0; i < xs.Length && taken < places.Length; i++)
+            {
+                if (!TXRead.IsFinite(xs[i]) || !TYRead.IsFinite(ys[i]))
+                {
+                    continue;
+                }
+
+                var place = places[taken++];
+                if (xRegion.TryWrite(place, TXStored.CreateTruncating(xs[i])))
+                {
+                    yRegion.TryWrite(place, TYStored.CreateTruncating(ys[i]));
+                    positions.TryWrite(place, TPosition.CreateTruncating(offset + i));
+                    encoded.TryWrite(place, values[i]);
+                }
+            }
+
+            return;
+        }
+
 
         // The places are in the order of the finite points. A column that changes under the build may show more finite
         // points here than the unit had codes: the loop ends with the places.

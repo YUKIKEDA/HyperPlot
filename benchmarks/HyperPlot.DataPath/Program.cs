@@ -13,6 +13,8 @@ using HyperPlot.DataPath;
 //   HyperPlot.DataPath spatial --file ... [--distribution ...] [--workers 8] [--cold] [--rows-per-unit N] [--density-split N] [--temp D:\...]
 //   HyperPlot.DataPath allocate --file - [--points N] [--temp /mnt/c/...]
 //   HyperPlot.DataPath touch --file - [--points N] [--temp D:\...]
+//   HyperPlot.DataPath encode --file -|D:\...\points [--points N] [--distribution ...] [--rounds 3] [--density-split N] [--temp D:\...]: spike #517
+//   HyperPlot.DataPath exact --file -: spike #517, the packed color index
 // The data files live outside the repository and are deleted after the run. The spatial scenes read <file>.x and <file>.y.
 var options = Options.Parse(args);
 using var process = Process.GetCurrentProcess();
@@ -56,6 +58,12 @@ switch (options.Scene)
         break;
     case "allocate":
         SpatialScenes.Allocate(options);
+        break;
+    case "encode":
+        EncodeScene.Run(options);
+        break;
+    case "exact":
+        EncodeScene.Exactness();
         break;
     case "touch":
         SpatialScenes.Touch(options);

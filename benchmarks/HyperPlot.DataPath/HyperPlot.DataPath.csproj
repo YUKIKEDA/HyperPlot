@@ -13,5 +13,6 @@
   <ItemGroup>
     <!-- The timer of the scenes that query a frame every 16.7 ms, and the watch of their intervals (Issue #702). -->
     <Compile Include="..\Shared\TickTimer.cs" Link="TickTimer.cs" />
+    <Compile Include="..\HyperPlot.E2E\MachineLoad.cs" Link="MachineLoad.cs" />
   </ItemGroup>
 </Project>

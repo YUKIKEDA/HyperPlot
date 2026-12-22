@@ -138,6 +138,7 @@ cbuffer ResidentMarkers : register(b1)
     uint PolarLength;             // L
     uint PolarThetaIsY;           // not 0 when y is the angle
     uint PolarTurns;              // where the part's cells' turns begin in Turns
+    float2 SpikeSize;             // spike #517: the least diameter and the pixels of one size code
 };
 
 struct ResidentPoint
@@ -369,4 +370,116 @@ float4 ResidentMarkerPS(ResidentVertex input) : SV_Target
 float4 ResidentHighlightPS(ResidentVertex input) : SV_Target
 {
     return ResidentColor * (ResidentCoverage(input) * input.Position.z);
+}
+
+// Spike #517 (row R3d2), throwaway: a resident marker with a look of its own, 4 bytes a point beside its page.
+//   layout A: the color's index in bits 0 to 7, bit 8 free, the shape in 9 to 15, the size in 16 to 31 (0: not drawn)
+//   layout B: a position t cut to 16 bits in bits 0 to 15, the shape in 16 to 23, the size in 24 to 31 (0: not drawn)
+StructuredBuffer<uint> Encodings : register(t7);
+StructuredBuffer<float4> EncodedColors : register(t8);   // 256 colors, premultiplied
+
+float SizeA(uint look) { return SpikeSize.x + ((look >> 16) - 1) * SpikeSize.y; }
+float SizeB(uint look) { return SpikeSize.x + ((look >> 24) - 1) * SpikeSize.y; }
+
+void PlaceEncoded(uint vertex, uint instance, float size, bool drawn, out float4 position, out float2 center)
+{
+    ResidentPoint p = Points[ResidentFirst + instance];
+    ResidentCell cell = Cells[ResidentCells + p.Cell];
+    float2 along = cell.Pixel + float2(UnitsFrom(p.X, cell.Base.x), UnitsFrom(p.Y, cell.Base.y)) * cell.Scale;
+    along = clamp(along, ResidentClampLow, ResidentClampHigh);
+    center = ResidentSwap != 0 ? along.yx : along;
+    float reach = size * 0.5 + 0.5;
+    float2 low = floor(center - reach);
+    float2 high = ceil(center + reach);
+    float2 corner = float2((vertex & 2) != 0 ? high.x : low.x, (vertex & 1) != 0 ? high.y : low.y);
+    float share = Holds(ResidentHighlight, center) ? 1 : Faded;
+    position = drawn
+        ? float4(corner.x * ResidentInverseSize.x * 2 - 1, 1 - corner.y * ResidentInverseSize.y * 2, share, 1)
+        : float4(-2, -2, 1, 1);
+}
+
+float EncodedCoverage(float2 position, float2 center, float size)
+{
+    return ShapeCoverage(ResidentKind & 0xFF, position, center, size * 0.5, (ResidentKind >> 8) * (0.5 / 16.0));
+}
+
+// The size alone: the color stays the run's.
+struct EncodedSizeVertex
+{
+    float4 Position : SV_Position;
+    nointerpolation float3 Disc : CENTER;
+};
+
+EncodedSizeVertex EncodedSizeVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    uint look = Encodings[ResidentFirst + instance];
+    EncodedSizeVertex output;
+    output.Disc.z = SizeA(look);
+    PlaceEncoded(vertex, instance, output.Disc.z, (look >> 16) != 0, output.Position, output.Disc.xy);
+    return output;
+}
+
+float4 EncodedSizePS(EncodedSizeVertex input) : SV_Target
+{
+    return ResidentColor * EncodedCoverage(input.Position.xy, input.Disc.xy, input.Disc.z);
+}
+
+// Layout A, the color read in the vertex shader and carried to the pixels.
+struct EncodedWideVertex
+{
+    float4 Position : SV_Position;
+    nointerpolation float3 Disc : CENTER;
+    nointerpolation float4 Color : COLOR;
+};
+
+EncodedWideVertex EncodedWideVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    uint look = Encodings[ResidentFirst + instance];
+    EncodedWideVertex output;
+    output.Disc.z = SizeA(look);
+    output.Color = EncodedColors[look & 0xFF];
+    PlaceEncoded(vertex, instance, output.Disc.z, (look >> 16) != 0, output.Position, output.Disc.xy);
+    return output;
+}
+
+float4 EncodedWidePS(EncodedWideVertex input) : SV_Target
+{
+    return input.Color * EncodedCoverage(input.Position.xy, input.Disc.xy, input.Disc.z);
+}
+
+// The 4 bytes carried as they are, decoded in the pixel shader: three scalars a vertex.
+struct EncodedPackedVertex
+{
+    float4 Position : SV_Position;
+    nointerpolation uint3 Look : CENTER;
+};
+
+EncodedPackedVertex EncodedPackedVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    uint look = Encodings[ResidentFirst + instance];
+    float2 center;
+    EncodedPackedVertex output;
+    PlaceEncoded(vertex, instance, SizeA(look), (look >> 16) != 0, output.Position, center);
+    output.Look = uint3(asuint(center), look);
+    return output;
+}
+
+float4 EncodedPackedPS(EncodedPackedVertex input) : SV_Target
+{
+    return EncodedColors[input.Look.z & 0xFF] * EncodedCoverage(input.Position.xy, asfloat(input.Look.xy), SizeA(input.Look.z));
+}
+
+EncodedPackedVertex EncodedPackedBVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    uint look = Encodings[ResidentFirst + instance];
+    float2 center;
+    EncodedPackedVertex output;
+    PlaceEncoded(vertex, instance, SizeB(look), (look >> 24) != 0, output.Position, center);
+    output.Look = uint3(asuint(center), look);
+    return output;
+}
+
+float4 EncodedPackedBPS(EncodedPackedVertex input) : SV_Target
+{
+    return EncodedColors[(input.Look.z & 0xFFFF) >> 8] * EncodedCoverage(input.Position.xy, asfloat(input.Look.xy), SizeB(input.Look.z));
 }

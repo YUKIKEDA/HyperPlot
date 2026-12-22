@@ -55,6 +55,9 @@ internal abstract unsafe class SpatialSnapshot
     private readonly SpatialAxis _yAxis;
     private readonly long[]? _coarse;
     private readonly SpatialCopy? _copy;
+
+    /// <summary>Gets the copy, for spike #517.</summary>
+    internal SpatialCopy? SpikeCopy => _copy;
     private readonly long _rowsRead;
     private readonly long _xVersion;
     private readonly long _yVersion;

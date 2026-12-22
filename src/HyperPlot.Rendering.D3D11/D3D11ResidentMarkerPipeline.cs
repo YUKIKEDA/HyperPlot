@@ -14,7 +14,7 @@ namespace HyperPlot.Rendering.D3D11;
 /// reads a table of the directions the pipeline keeps for each (L, Start, σ) (design §5.5.2 "索引の道の polar" "持ち主",
 /// row R3e2, Issue #806 Decision 4).
 /// </summary>
-internal sealed unsafe class D3D11ResidentMarkerPipeline
+internal sealed unsafe partial class D3D11ResidentMarkerPipeline
 {
     private readonly D3D11Backend _backend;
 
@@ -101,6 +101,8 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
             _backend.Check(device->CreatePixelShader(code, (nuint)Shaders.ResidentHighlightPS.Length, null, &shader), "CreatePixelShader");
             _highlightPixelShader = shader;
         }
+
+        MakeEncoded();
 
         // Color over the target, premultiplied, as the other markers (design §5.3).
         var blend = default(D3D11_BLEND_DESC);
@@ -201,6 +203,7 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
 
             ReleasePage(upload.Slot);
             var points = pages.Staged(upload);
+            KeepEncoded(upload.Slot, points);
             var description = new D3D11_BUFFER_DESC
             {
                 ByteWidth = (uint)(points.Length * sizeof(ResidentPoint)),
@@ -362,7 +365,7 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
 
         // The runs of a panel share their highlight, so a list switches at most once a panel (design §6.4).
         var pixelShader = run.Highlight == 0 ? _pixelShader : _highlightPixelShader;
-        if (pixelShader != _boundPixelShader)
+        if (EncodedForm == EncodedMarkers.None && pixelShader != _boundPixelShader)
         {
             context->PSSetShader(pixelShader, null, 0);
             _boundPixelShader = pixelShader;
@@ -372,7 +375,7 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         // A polar run maps its centers on its circle, through the table of its (L, Start, σ).
         var polar = run.Polar.Length > 0;
         var vertexShader = polar ? _polarVertexShader : _vertexShader;
-        if (vertexShader != _boundVertexShader)
+        if (EncodedForm == EncodedMarkers.None && vertexShader != _boundVertexShader)
         {
             context->VSSetShader(vertexShader, null, 0);
             _boundVertexShader = vertexShader;
@@ -412,6 +415,13 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
             values.PolarLength = (uint)circle.Length;
             values.PolarThetaIsY = circle.ThetaIsY ? 1u : 0u;
             values.PolarTurns = (uint)circle.Turns;
+        }
+
+        // Spike #517: the encoded look replaces the shaders and binds the page's 4 bytes a point.
+        if (EncodedForm != EncodedMarkers.None)
+        {
+            BindEncoded(run.Slot);
+            values.Padding = EncodedSize;
         }
 
         D3D11_MAPPED_SUBRESOURCE mapped;

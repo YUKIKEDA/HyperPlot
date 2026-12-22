@@ -594,7 +594,7 @@ internal static class SpatialScenes
         Scenes.Report(options, run, [("figure", figure), .. figures]);
 
     /// <summary>The allocator of the engine, which keeps the copies it made so that a scene can wait until their files are closed.</summary>
-    private sealed class Copies : SpatialCopyAllocator
+    internal sealed class Copies : SpatialCopyAllocator
     {
         private readonly List<SpatialCopy> _made = [];
 
@@ -632,7 +632,7 @@ internal static class SpatialScenes
     }
 
     /// <summary>The jobs of one build: what each was, how long it ran, and when it ended, kept without a lock.</summary>
-    private sealed class JobRecorder
+    internal sealed class JobRecorder
     {
         private const int Capacity = 1 << 21;
         private readonly SpatialJob[] _jobs = new SpatialJob[Capacity];

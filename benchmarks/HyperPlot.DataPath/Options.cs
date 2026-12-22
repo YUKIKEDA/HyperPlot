@@ -15,7 +15,8 @@ internal sealed record Options(
     string Distribution,
     int RowsPerUnit,
     long DensitySplit,
-    string? Temp
+    string? Temp,
+    int Rounds = 3
 )
 {
     internal static Options Parse(string[] args)
@@ -42,6 +43,7 @@ internal sealed record Options(
                 "--distribution" => options with { Distribution = args[++i] },
                 "--rows-per-unit" => options with { RowsPerUnit = int.Parse(args[++i], CultureInfo.InvariantCulture) },
                 "--density-split" => options with { DensitySplit = long.Parse(args[++i], CultureInfo.InvariantCulture) },
+                "--rounds" => options with { Rounds = int.Parse(args[++i], CultureInfo.InvariantCulture) },
                 "--temp" => options with { Temp = args[++i] },
                 _ => throw new ArgumentException($"Unknown option '{args[i]}'."),
             };

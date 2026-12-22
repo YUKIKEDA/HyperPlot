@@ -452,6 +452,11 @@ internal abstract class SpatialIndex : IDisposable
         {
             build.Copy = _allocator.Allocate(rows, [_shape.XStored, _shape.YStored], _shape.Mapped, Input.TempFolder, () => build.IsStopped);
             build.AllocateScratch(Input.XTransform is not null, Input.YTransform is not null);
+            if (EncodingSpike.Values is not null)
+            {
+                // Spike #517: no axis, so the one region of 4 bytes a point is the encoding.
+                EncodingSpike.Made = _allocator.Allocate(rows, [], _shape.Mapped, Input.TempFolder, () => build.IsStopped);
+            }
         }
 
         if (Input.XRange is { } x && Input.YRange is { } y)
