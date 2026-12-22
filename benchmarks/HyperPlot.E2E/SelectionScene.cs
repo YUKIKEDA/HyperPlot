@@ -171,7 +171,7 @@ internal static class SelectionScene
     }
 
     /// <summary>Draws the frames and gives each GPU time to the frame it timed.</summary>
-    private sealed class Runner(PlotEngine engine, D3D11Backend backend)
+    internal sealed class Runner(PlotEngine engine, D3D11Backend backend)
     {
         // The frames with no input after a sequence, whose closes read the times of its last frames.
         private const int Flush = 4;
