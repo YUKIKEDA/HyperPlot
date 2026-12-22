@@ -61,7 +61,7 @@ using HyperPlot.Samples;
 //   <dir>/HyperPlot.E2E.exe segment-colors <rule|errorbar|segment|polar-circle|polar-radial|polar-errorbar|polar-mixed|
 //     polar-segment> <number|one> [count] [frames]: the lines colored one by one of row R3e4 instead, with no data file
 //     (SegmentColorsScene).
-//   <dir>/HyperPlot.E2E.exe elements <rect|segment|bar|rule|errorbar> <count> [frames] [auto|elements|density] [rounds]: the
+//   <dir>/HyperPlot.E2E.exe elements <rect|segment|bar|rule|errorbar> <count> [frames] [auto|elements|density|steps] [rounds|stroke]: the
 //     layer of many elements colored by a number of row R3e3 instead, with no data file (ElementsScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")

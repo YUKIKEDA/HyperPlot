@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Numerics;
 using HyperPlot.Benchmarks.Shared;
 using HyperPlot.Interaction;
+using HyperPlot.Rendering;
 using HyperPlot.Rendering.D3D11;
 
 namespace HyperPlot.E2E;
@@ -23,18 +24,23 @@ internal static class ElementsScene
     private static readonly PanelId Panel = new(0, 0);
 
     /// <summary>Runs the scene and prints its figures; returns the exit code.</summary>
-    /// <param name="args">The geom, the count, the frames of a sequence (300 by default), the way of drawing ("auto" by default), and the rounds after the warm-up one (3 by default).</param>
+    /// <param name="args">The geom, the count, the frames of a sequence (300 by default), the way of drawing ("auto" by default), and the rounds after the warm-up one (3 by default); or "steps" for the way, and the width of the error bars' lines.</param>
     public static int Run(ReadOnlySpan<string> args)
     {
         if (args.Length < 2 || args[0] is not ("rect" or "segment" or "bar" or "rule" or "errorbar"))
         {
-            Console.Error.WriteLine("elements <rect|segment|bar|rule|errorbar> <count> [frames] [auto|elements|density] [rounds]");
+            Console.Error.WriteLine("elements <rect|segment|bar|rule|errorbar> <count> [frames] [auto|elements|density|steps] [rounds|stroke]");
             return 2;
         }
 
         var geom = args[0];
         var count = checked((int)double.Parse(args[1], CultureInfo.InvariantCulture));
         var frames = args.Length > 2 ? int.Parse(args[2], CultureInfo.InvariantCulture) : 300;
+        if (args.Length > 3 && args[3] == "steps")
+        {
+            return Steps(geom, count, frames, args.Length > 4 ? float.Parse(args[4], CultureInfo.InvariantCulture) : null);
+        }
+
         var draw = args.Length > 3 ? Enum.Parse<ElementDraw>(args[3], ignoreCase: true) : ElementDraw.Auto;
         var rounds = args.Length > 4 ? int.Parse(args[4], CultureInfo.InvariantCulture) : 3;
         var plot = Make(geom, count, draw);
@@ -91,6 +97,175 @@ internal static class ElementsScene
             _ = TickTimer.Report();
             TickTimer.End();
         }
+    }
+
+    /// <summary>
+    /// Times the stages of the frames that draw single elements at fixed zooms, beside the elements and the pixels their
+    /// quads shade: frames whose elements were read before ("held"), and the first frame of a view the workers read them for
+    /// ("read"). Then it prints the frames of the script "zoom" one by one. The clock of the lines matches a log of the GPU's clock to them.
+    /// </summary>
+    private static int Steps(string geom, int count, int frames, float? stroke)
+    {
+        var plot = Make(geom, count, ElementDraw.Auto, stroke);
+        using var inner = D3D11Backend.Create();
+        var backend = new PointsScene.CountingBackend(inner);
+        using var engine = new PlotEngine(backend, 1920, 1080);
+        var gpu = new Dictionary<long, double>();
+        inner.Timer.TestTimed = time => gpu[time.Frame] = time.Duration.TotalMilliseconds;
+        TickTimer.Begin();
+        try
+        {
+            engine.SetPlot(plot);
+            engine.RenderFrame();
+            _ = Settle(engine, View(0, 0));
+            Print($"steps geom={geom} count={count} frames={frames} stroke={stroke?.ToString(CultureInfo.InvariantCulture) ?? "default"}");
+            for (var zoom = 3.0; zoom <= 9; zoom += 0.5)
+            {
+                _ = Settle(engine, View(zoom, 0));
+                if (!((IndexedElementPlan)engine.Plan!.Layers[0]).Panel.ShowsElements)
+                {
+                    Print($"step zoom=2^{zoom:F1} density");
+                    continue;
+                }
+
+                var width = Math.Pow(2, -zoom);
+                foreach (var isRead in (bool[])[false, true])
+                {
+                    var rows = new List<(long Frame, double[] Stages)>();
+                    var (from, mark) = (DateTime.Now, MachineLoad.Now());
+                    var began = Stopwatch.GetTimestamp();
+                    for (var f = 0; f < (isRead ? frames / 4 : frames); f++)
+                    {
+                        // A thousandth of the view lies in the elements held; a view beside it does not.
+                        engine.Views.SetView(Panel, View(zoom, width * (isRead ? (f + 1) % 2 : 0.001 * (f % 50))));
+                        var row = Timed(engine, backend, ref began);
+                        while (isRead && engine.IsProvisional)
+                        {
+                            row = Timed(engine, backend, ref began);
+                        }
+
+                        rows.Add(row);
+                    }
+
+                    var (elements, shaded) = Shaded(engine.Plan!.List);
+                    var (others, _) = MachineLoad.CoresSince(mark);
+                    var to = DateTime.Now;
+                    for (var f = 0; f < 4; f++)
+                    {
+                        _ = Timed(engine, backend, ref began);
+                    }
+
+                    var times = rows.Select(row => gpu.GetValueOrDefault(row.Frame, double.NaN)).Where(double.IsFinite).ToArray();
+                    string Of(int stage) => Pair([.. rows.Select(row => row.Stages[stage])]);
+                    Print(
+                        $"step zoom=2^{zoom:F1} {(isRead ? "read" : "held")} n={rows.Count} {from:HH:mm:ss.fff}-{to:HH:mm:ss.fff} elements={elements} shaded_mpx={shaded / 1e6:F1} cpu={Of(0)} scan={Of(1)} record={Of(2)} draw={Of(3)} end={Of(4)} rest={Of(5)} gc_pause={Of(6)} gpu={Pair(times)} other={others:F1}"
+                    );
+                }
+            }
+
+            Zoom(engine, backend, gpu);
+            return 0;
+        }
+        finally
+        {
+            inner.Timer.TestTimed = null;
+            TickTimer.End();
+        }
+
+        static string Pair(double[] values) =>
+            string.Create(CultureInfo.InvariantCulture, $"{PointsScene.Percentile(values, 0.5):F2}/{PointsScene.Percentile(values, 0.95):F2}");
+    }
+
+    // The script "zoom" of the sequences frame by frame, twice there and back after one to warm up: what each frame drew, its
+    // stages, its elements, the pixels shaded, and the GPU's time.
+    private static void Zoom(PlotEngine engine, PointsScene.CountingBackend backend, Dictionary<long, double> gpu)
+    {
+        var rows = new List<(DateTime At, double Zoom, string Kind, int Elements, double Shaded, long Frame, double[] Stages)>();
+        var (began, last) = (Stopwatch.GetTimestamp(), (ElementSet?)null);
+        for (var f = 0; f < 360; f++)
+        {
+            var zoom = 14.0 * Math.Abs((f % 120) - 60) / 60;
+            engine.Views.SetView(Panel, View(zoom, 0));
+            var (frame, stages) = Timed(engine, backend, ref began);
+            var at = DateTime.Now;
+            var panel = ((IndexedElementPlan)engine.Plan!.Layers[0]).Panel;
+            var kind =
+                !panel.ShowsElements ? "density"
+                : ReferenceEquals(panel.Set, last) ? "held"
+                : "first";
+            last = panel.ShowsElements ? panel.Set : last;
+            var (elements, shaded) = Shaded(engine.Plan.List);
+            if (f >= 120)
+            {
+                rows.Add((at, zoom, kind, elements, shaded, frame, stages));
+            }
+        }
+
+        for (var f = 0; f < 4; f++)
+        {
+            _ = Timed(engine, backend, ref began);
+        }
+
+        Print($"frame,at,zoom,kind,elements,shaded_mpx,cpu,scan,record,draw,end,rest,gc_pause,gpu");
+        foreach (var row in rows)
+        {
+            Print(
+                $"frame,{row.At:HH:mm:ss.fff},{row.Zoom:F2},{row.Kind},{row.Elements},{row.Shaded / 1e6:F1},{string.Join(',', row.Stages.Select(static s => s.ToString("F2", CultureInfo.InvariantCulture)))},{gpu.GetValueOrDefault(row.Frame, double.NaN):F2}"
+            );
+        }
+    }
+
+    // Draws a frame a period after the last one: its number, and its milliseconds in all, in the choice of the drawing, the
+    // recording, the sending and the draw calls, the closing, the rest, and the collector's pauses.
+    private static (long Frame, double[] Stages) Timed(PlotEngine engine, PointsScene.CountingBackend backend, ref long began)
+    {
+        var left = TimeSpan.FromMilliseconds(16.7) - Stopwatch.GetElapsedTime(began);
+        if (left > TimeSpan.Zero)
+        {
+            TickTimer.Sleep(left);
+        }
+
+        var (number, pause) = (backend.Inner.FramesBegun, GC.GetTotalPauseDuration());
+        began = Stopwatch.GetTimestamp();
+        engine.RenderFrame();
+        var all = Stopwatch.GetElapsedTime(began).TotalMilliseconds;
+        static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+        var (scan, record, draw, end) = (Ms(engine.Plan!.ScanTicks), Ms(engine.Plan.RecordTicks), Ms(backend.DrawTicks), Ms(backend.EndTicks));
+        return (number, [all, scan, record, draw, end, all - scan - record - draw - end, (GC.GetTotalPauseDuration() - pause).TotalMilliseconds]);
+    }
+
+    // The elements of a list and the pixels in the target that the quads of their shader cover: the whole pixels that a rectangle
+    // touches, and those in a line's reach on each side of it, half of its width and a pixel.
+    private static (int Elements, double Pixels) Shaded(RenderList list)
+    {
+        var pixels = 0.0;
+        foreach (ref readonly var rect in list.Rects)
+        {
+            pixels += Area(MathF.Floor(rect.X), MathF.Ceiling(rect.X + rect.Width), MathF.Floor(rect.Y), MathF.Ceiling(rect.Y + rect.Height));
+        }
+
+        foreach (ref readonly var call in list.ElementLineCalls)
+        {
+            var reach = (call.Style.Width / 2) + 1;
+            foreach (ref readonly var line in list.ElementLines.Slice(call.Start, call.Count))
+            {
+                var (dx, dy) = (Math.Abs(line.B.X - line.A.X), Math.Abs(line.B.Y - line.A.Y));
+                pixels += dx == 0 || dy == 0 ? Around(line.A, line.B, reach) : ((new Vector2(dx, dy).Length() + (2 * reach)) * 2 * reach);
+                if (call.Parts == 3)
+                {
+                    var cap = new Vector2(line.Cap, 0);
+                    pixels += Around(line.A - cap, line.A + cap, reach) + Around(line.B - cap, line.B + cap, reach);
+                }
+            }
+        }
+
+        return (list.Rects.Length + list.ElementLines.Length, pixels);
+
+        static double Around(Vector2 a, Vector2 b, double reach) =>
+            Area(Math.Min(a.X, b.X) - reach, Math.Max(a.X, b.X) + reach, Math.Min(a.Y, b.Y) - reach, Math.Max(a.Y, b.Y) + reach);
+
+        static double Area(double x0, double x1, double y0, double y1) =>
+            Math.Max(0, Math.Min(1920, x1) - Math.Max(0, x0)) * Math.Max(0, Math.Min(1080, y1) - Math.Max(0, y0));
     }
 
     // The time of the picture on the workers alone, and from a new view to the frame that shows it settled, at zooms of both axes.
@@ -177,7 +352,7 @@ internal static class ElementsScene
     }
 
     // The shapes of HyperPlot.DataPath's element scene, over [0, 1]², x of the bars, rules, and error bars in order.
-    private static PlotSpec Make(string geom, int count, ElementDraw draw)
+    private static PlotSpec Make(string geom, int count, ElementDraw draw, float? stroke = null)
     {
         var (a, b, c, d, v) = (new float[count], new float[count], new float[count], new float[count], new float[count]);
         Parallel.For(0, (count + BlockLength - 1) / BlockLength, block =>
@@ -219,7 +394,14 @@ internal static class ElementsScene
             "segment" => plot.Segment(x0, y0, x1, y1, s => s.ColorBy(by).Draw(draw)),
             "bar" => plot.Bar(x0, y0, width: 0.8 / count, configure: r => r.ColorBy(by).Draw(draw)),
             "rule" => plot.VRule(x0, s => s.ColorBy(by).Draw(draw)),
-            _ => plot.ErrorBar(x0, y0, y1, configure: s => s.ColorBy(by).Draw(draw)),
+            _ => plot.ErrorBar(x0, y0, y1, configure: s =>
+            {
+                _ = s.ColorBy(by).Draw(draw);
+                if (stroke is { } width)
+                {
+                    _ = s.Width(width);
+                }
+            }),
         };
         return plot.ScaleX(Scale.Linear().WithDomain(0, 1)).ScaleY(Scale.Linear().WithDomain(0, 1)).Build();
     }
