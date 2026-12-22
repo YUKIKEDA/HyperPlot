@@ -226,7 +226,6 @@ public sealed class BoxTransform3DTests
     /// Expected:
     /// - The pixels agree within 1e-9.
     /// - The start point is each range's origin and low end, and the panel is the one given.
-    /// - A range of the width 0 throws <see cref="ArgumentException"/>.
     /// </remarks>
     [Fact]
     public void Create_RangesAndADescendingAxis_FillTheBox()
@@ -259,8 +258,40 @@ public sealed class BoxTransform3DTests
         Assert.Equal((1000L, 0L, -3L), (transform.OriginX, transform.OriginY, transform.OriginZ));
         Assert.Equal((0.25, 5.0, 0.0), (transform.OffsetX, transform.OffsetY, transform.OffsetZ));
         Assert.Equal((30, 40, 640, 480), (transform.Left, transform.Top, transform.Width, transform.Height));
-        var empty = new BoxTransform3D.Axis(new ScaleRange(0, 1, 1), Descending: false);
-        Assert.Throws<ArgumentException>(() => BoxTransform3D.Create(camera, box, x, y, empty, 0, 0, 1, 1));
+    }
+
+    /// <summary>
+    /// A range the box cannot be divided by is refused on every axis.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The range [0, 1] on two axes. On the third, in turn: a width of 0, a width of 5e-324, whose reciprocal overflows,
+    ///   finite ends whose width overflows, an infinite end, and NaN ends; ascending and descending.
+    ///
+    /// Steps:
+    /// - Make the transform with the range on x, on y, and on z.
+    ///
+    /// Expected:
+    /// - Each throws <see cref="ArgumentException"/>.
+    /// </remarks>
+    /// <param name="lower">The range's lower difference.</param>
+    /// <param name="upper">The range's upper difference.</param>
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(0, double.Epsilon)]
+    [InlineData(-1e308, 1e308)]
+    [InlineData(0, double.PositiveInfinity)]
+    [InlineData(double.NaN, double.NaN)]
+    public void Create_RangeWithoutAUsableWidth_Throws(double lower, double upper)
+    {
+        var good = new BoxTransform3D.Axis(new ScaleRange(0, 0, 1), Descending: false);
+        foreach (var descending in (bool[])[false, true])
+        {
+            var bad = new BoxTransform3D.Axis(new ScaleRange(0, lower, upper), descending);
+            Assert.Throws<ArgumentException>(() => BoxTransform3D.Create(Camera3D.Default, BoxExtent3D.Cube, bad, good, good, 0, 0, 1, 1));
+            Assert.Throws<ArgumentException>(() => BoxTransform3D.Create(Camera3D.Default, BoxExtent3D.Cube, good, bad, good, 0, 0, 1, 1));
+            Assert.Throws<ArgumentException>(() => BoxTransform3D.Create(Camera3D.Default, BoxExtent3D.Cube, good, good, bad, 0, 0, 1, 1));
+        }
     }
 
     /// <summary>

@@ -10,7 +10,7 @@ namespace HyperPlot;
 /// </summary>
 /// <remarks>
 /// The tiles are blocks of native memory that the snapshot frees with its table and its copy: a tile is read only
-/// between <see cref="SpatialIndex.Acquire"/> and <see cref="SpatialSnapshot.Release"/> of its snapshot.
+/// between <see cref="WorkerIndex{TSnapshot, TBuild, TJob}.Acquire"/> and <see cref="IndexSnapshot.Release"/> of its snapshot.
 /// </remarks>
 internal sealed unsafe class DensityTiles : IDisposable
 {
