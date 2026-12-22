@@ -95,6 +95,7 @@ internal static class AppendScene
         var (cpu, interval, still, labelled) = (new List<double>(total), new List<double>(total), new List<double>(total), new List<double>(total));
         var (labels, texts, skipped, missed, idle, unsteady, late) = (0, 0, 0, 0, 0, 0, 0);
         var tried = new List<double>(total);
+        var grew = new List<(int Tick, long Bytes)>(total);
         var load = MachineLoad.Now();
         var collections = GC.CollectionCount(0);
         long previous = 0;
@@ -149,6 +150,10 @@ internal static class AppendScene
                                 : backend.Text.CacheCount != texts ? tried
                                 : still
                             ).Add(allocated);
+                            if (now == labels && backend.Text.CacheCount == texts && allocated > 0)
+                            {
+                                grew.Add((f, allocated));
+                            }
                         }
 
                         (labels, texts) = (now, backend.Text.CacheCount);
@@ -255,6 +260,9 @@ internal static class AppendScene
         Console.WriteLine($"cpu_plus_gpu_of_a_frame_ms: {LeadScene.Stats(sum)}");
         Console.WriteLine($"skipped_ticks={skipped} missed_ticks={missed} late_ticks={late} ticks_without_rows={idle} provisional_frames={unsteady}");
         Console.WriteLine($"bytes_same_labels: {LeadScene.Stats(still)} frames_that_allocated={still.Count(b => b > 0)}");
+        Console.WriteLine(
+            $"ticks_of_same_labels_that_allocated (warm-up {Warmup}): {string.Join(' ', grew.Take(40).Select(g => $"{g.Tick}:{g.Bytes}"))}"
+        );
         Console.WriteLine($"bytes_same_labels_but_a_new_text_tried: {LeadScene.Stats(tried)}");
         Console.WriteLine($"bytes_new_labels: {LeadScene.Stats(labelled)}");
         Console.WriteLine(
