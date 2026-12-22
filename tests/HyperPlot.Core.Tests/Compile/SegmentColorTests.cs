@@ -90,7 +90,8 @@ public sealed class SegmentColorTests
         foreach (var layer in refused)
         {
             using var plan = TestPlans.Create(pool, Size, Size);
-            Assert.Throws<ArgumentException>(() => plan.Render(Colored(t, layer)));
+            var e = Assert.Throws<ArgumentException>(() => plan.Render(Colored(t, layer)));
+            Assert.Contains("colored by categories only", e.Message, StringComparison.Ordinal);
         }
     }
 
@@ -615,7 +616,8 @@ public sealed class SegmentColorTests
     /// - Render a line, a step, a density, a moving average, and a summary's range whose builder colors by v.
     ///
     /// Expected:
-    /// - Each pair records the same calls and the same 30 elements. Each of the other five throws ArgumentException.
+    /// - Each pair records the same calls and the same 30 elements. Each of the other five throws ArgumentException, whose message names the
+    ///   color column of numbers as the reason.
     /// </remarks>
     [Fact]
     public void Builders_ColorByNumbers_RecordAsTheSpecs()
@@ -689,19 +691,22 @@ public sealed class SegmentColorTests
             Assert.Equal(30, got.ElementLines.Length);
         }
 
-        Func<PlotBuilder, PlotBuilder>[] refused =
+        const string NoElements = "colored by categories only";
+        const string NoRows = "a stat's output has no row to color";
+        (Func<PlotBuilder, PlotBuilder> Add, string Reason)[] refused =
         [
-            b => b.Line(x, y, ByNumber),
-            b => b.Step(x, y, configure: ByNumber),
-            b => b.Density(x, configure: ByNumber),
-            b => b.Smooth(x, y, 6, configure: ByNumber),
-            b => b.SummaryRange(c, y, configure: ByNumber),
+            (b => b.Line(x, y, ByNumber), NoElements),
+            (b => b.Step(x, y, configure: ByNumber), NoElements),
+            (b => b.Density(x, configure: ByNumber), NoElements),
+            (b => b.Smooth(x, y, 6, configure: ByNumber), NoElements),
+            (b => b.ScaleX(Scale.Band()).SummaryRange(c, y, configure: ByNumber), NoRows),
         ];
-        foreach (var add in refused)
+        foreach (var (add, reason) in refused)
         {
             using var plan = TestPlans.Create(pool, Size, Size);
             var spec = add(Plot.Create(t)).Build();
-            _ = Assert.Throws<ArgumentException>(() => plan.Render(spec));
+            var e = Assert.Throws<ArgumentException>(() => plan.Render(spec));
+            Assert.Contains(reason, e.Message, StringComparison.Ordinal);
         }
     }
 
