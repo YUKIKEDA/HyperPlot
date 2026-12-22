@@ -249,7 +249,7 @@ internal static class Depth3DScene
             }
 
             // The gap of the two nearest in float steps, and of what shows in place of the nearest.
-            var (judged, wrong, close, larger, strange) = (0, 0, new int[4], 0L, 0);
+            var (judged, wrong, close, mixed, unexplained) = (0, 0, new int[4], 0, 0);
             var wrongAt = new int[4];
             var least = new float[count];
             var most = new float[count];
@@ -278,18 +278,18 @@ internal static class Depth3DScene
                 }
 
                 wrong++;
-                if (shown < 0 || shown >= count || Vector2.Distance(centers[shown], new Vector2((at % width) + 0.5f, (at / width) + 0.5f)) > size)
-                {
-                    // A color that no marker here has: a marker behind the nearest by less than a step covered the pixel in part.
-                    strange++;
-                }
-                else if (Steps(exact[expected], exact[shown]) is >= 0 and < 4 and var step)
+                if (IsMarkerAt(shown, at) && Steps(exact[expected], exact[shown]) is >= 0 and < 4 and var step)
                 {
                     wrongAt[step]++;
                 }
+                else if (next[at] >= 0 && IsBlend(at, next[at], expected))
+                {
+                    // The next marker covers the pixel in part and was taken as the nearer one: its edge is blended over the nearest.
+                    mixed++;
+                }
                 else
                 {
-                    larger++;
+                    unexplained++;
                 }
             }
 
@@ -308,11 +308,33 @@ internal static class Depth3DScene
             }
 
             Print(
-                $"  frame {frame}: judged={judged} wrong={wrong} [shown farther by 0: {wrongAt[0]}, 1: {wrongAt[1]}, 2: {wrongAt[2]}, 3: {wrongAt[3]}, more: {larger} float steps; mixed colors: {strange}] pixels whose two nearest differ by 0: {close[0]}, 1: {close[1]}, 2: {close[2]}, 3: {close[3]}"
+                $"  frame {frame}: judged={judged} wrong={wrong} [shown farther by 0: {wrongAt[0]}, 1: {wrongAt[1]}, 2: {wrongAt[2]}, 3: {wrongAt[3]} float steps; mixed colors: {mixed}, unexplained: {unexplained}] pixels whose two nearest differ by 0: {close[0]}, 1: {close[1]}, 2: {close[2]}, 3: {close[3]}"
             );
             Print(
                 $"    stored depth: markers={seen} varying inside one marker={varies}; steps from the CPU's: {string.Join(" ", offsets.Select(o => $"{o.Key}:{o.Value}"))}"
             );
+        }
+
+        bool IsMarkerAt(int marker, int at) =>
+            marker >= 0 && marker < count && Vector2.Distance(centers[marker], new Vector2((at % width) + 0.5f, (at / width) + 0.5f)) <= size;
+
+        // Whether the pixel is the color of the marker over, by the share of the pixel it covers, on the color of the marker under.
+        bool IsBlend(int at, int over, int under)
+        {
+            var pixel = new Vector2(at % width, at / width);
+            var overlap =
+                Vector2.Min(pixel + Vector2.One, centers[over] + new Vector2(size / 2f)) - Vector2.Max(pixel, centers[over] - new Vector2(size / 2f));
+            var share = Math.Clamp(overlap.X, 0, 1) * Math.Clamp(overlap.Y, 0, 1);
+            for (var channel = 0; channel < 3; channel++)
+            {
+                var (a, b) = ((byte)((over + 1) >> (8 * channel)), (byte)((under + 1) >> (8 * channel)));
+                if (Math.Abs(pixels[(at * 4) + channel] - (b + ((a - b) * share))) > 1)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         static int Steps(double near, double far) => BitConverter.SingleToInt32Bits((float)far) - BitConverter.SingleToInt32Bits((float)near);
