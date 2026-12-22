@@ -196,20 +196,21 @@ public sealed class PlotGrowthTests
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - An engine that does not wait and a pool of 1 thread; a line, and beside it points or a moving average, of 100,000 or
-    ///   200,000 rows, drawn until the frame is not provisional.
+    /// - An engine that does not wait and a pool of 1 thread; a line, and beside it points, points drawn as a density in a
+    ///   color map, or a moving average, of 100,000 or 200,000 rows, drawn until the frame is not provisional.
     ///
     /// Steps:
     /// - Append 50,000 rows; draw one frame; append 1,000 more; draw until a frame is not provisional.
     ///
     /// Expected:
     /// - The first frame is provisional, its line has the new rows, and the other layer the old. The last has all the rows in
-    ///   both layers, on the index path for points past the limit, and equals a table built whole where the layer is not on the
-    ///   index path.
+    ///   both layers, on the index path for points past the limit. It equals a table built whole where the layer is not on the
+    ///   index path; a density has the rows and the top of the scale of one built whole.
     /// </remarks>
     [Theory]
     [InlineData("point", 100_000)]
     [InlineData("point", 200_000)]
+    [InlineData("density", 200_000)]
     [InlineData("smooth", 100_000)]
     public void RenderFrame_LayerOverAllRows_DrawsTheOldOnesUntilTheNewAreReady(string geom, int start)
     {
@@ -233,6 +234,17 @@ public sealed class PlotGrowthTests
         if (geom == "point")
         {
             Assert.True(engine.Plan!.Layers[1] is IndexedPointPlan, "points past the limit are on the index path");
+        }
+        else if (geom == "density")
+        {
+            using var whole = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+            whole.SetPlot(Beside(data.Whole(data.Length, stored: true), geom));
+            Settle(whole);
+            var (grown, expected) = ((IndexedPointPlan)engine.Plan!.Layers[1], (IndexedPointPlan)whole.Plan!.Layers[1]);
+            Assert.Equal(data.Length, grown.Panel.Rows);
+            Assert.True(grown.Panel.Top > 0, "the density is drawn");
+            Assert.Equal(expected.Panel.Top, grown.Panel.Top);
+            Assert.Equal(whole.Plan.List.Images.Length, engine.Plan.List.Images.Length);
         }
         else
         {
@@ -559,6 +571,7 @@ public sealed class PlotGrowthTests
                 "bar" => plot.Bar(x, a),
                 "error" => plot.ErrorBar(x, a, b),
                 "point" => plot.Point(x, a),
+                "density" => plot.Point(x, a, p => p.Draw(PointDraw.Density).Density(map: ColorMaps.Viridis)),
                 "uniform point" => plot.Point(table.Col<double>("x"), a),
                 "rule" => plot.VRule(x),
                 "rect" => plot.Rect(x, x, a, b),

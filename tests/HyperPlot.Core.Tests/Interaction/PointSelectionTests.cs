@@ -463,6 +463,46 @@ public sealed class PointSelectionTests
     }
 
     /// <summary>
+    /// The highlight of a layer split by a category fades its composited density once, in the resolve: the additions, which
+    /// the mean color and the top of the scale come from, name no region (design §5.5.2 "行 R3d1 のカテゴリの密度の合成").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 400,000 seeded points over [0, 100]², alternately of two categories, drawn as a density split by them at the view
+    ///   [0, 100]².
+    ///
+    /// Steps:
+    /// - Read the plan's resolve; select the notched lasso over [20, 80] × [15, 85], draw, and read the additions and the
+    ///   resolve.
+    ///
+    /// Expected:
+    /// - The resolve names no region before and region 1 after, and is otherwise the same; every addition names none.
+    /// </remarks>
+    [Fact]
+    public void SplitDensity_IsFadedInTheResolveAlone()
+    {
+        var (xs, ys, _) = Uniform(Dense, seed: 38);
+        var kinds = Enumerable.Range(0, Dense).Select(i => i % 2 == 0 ? "a" : "b").ToArray();
+        var table = DataTable.Create().Add("x", Column.Wrap(xs)).Add("y", Column.Wrap(ys)).Add("kind", Column.Categorical(kinds)).Build();
+        using var engine = Drawn(
+            new NullBackend(),
+            Plot.Create(table).Point(table.Col<double>("x"), table.Col<double>("y"), p => p.Draw(PointDraw.Density).ColorBy(table.Cat("kind")))
+        );
+        var before = Assert.Single(engine.Plan!.List.DensityResolves.ToArray());
+        Assert.Equal(0, before.Highlight);
+
+        engine.Select(Selection2D.Lasso(Panel, ViewRange.FromValues(20.0, 80.0), ViewRange.FromValues(15.0, 85.0), Notched));
+        engine.RenderFrame();
+
+        var list = engine.Plan!.List;
+        Assert.Equal(before with { Highlight = 1 }, Assert.Single(list.DensityResolves.ToArray()));
+        Assert.NotEmpty(list.Images.ToArray());
+        Assert.All(list.Images.ToArray(), image =>
+            Assert.Equal((ImageInstance.DensityAdd, 0u), (image.Flags & ImageInstance.DensityAdd, image.Highlight))
+        );
+    }
+
+    /// <summary>
     /// The frames of the mouse alone over a plot whose points are highlighted allocate nothing: they copy the kept layer and
     /// draw the hover over it (invariant 3, design §6.4 "生の点の強調").
     /// </summary>

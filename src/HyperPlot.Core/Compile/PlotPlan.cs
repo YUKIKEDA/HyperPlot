@@ -3058,8 +3058,14 @@ internal sealed partial class PlotPlan : IDisposable
         {
             for (var i = 0; i < images.Length; i++)
             {
+                // A density's fill reads no tile, and an addition to the density sums no table (row R3d1).
+                if ((images[i].Flags & ImageInstance.NoTile) != 0)
+                {
+                    continue;
+                }
+
                 var (format, slot) = ImagePlan.SlotOf(calls[i].Page, images[i].Slice);
-                var table = (images[i].Flags & ImageInstance.Rgba) == 0 ? (int)images[i].Table : -1;
+                var table = (images[i].Flags & (ImageInstance.Rgba | ImageInstance.DensityAdd)) == 0 ? (int)images[i].Table : -1;
                 if (pass == 0 && (!cache.Holds(format, slot, _keptRelease) || (table >= 0 && !cache.HoldsTable(table, _keptRelease))))
                 {
                     return false;
@@ -3072,6 +3078,24 @@ internal sealed partial class PlotPlan : IDisposable
                     {
                         cache.KeepTable(table);
                     }
+                }
+            }
+
+            foreach (ref readonly var resolve in _list.DensityResolves)
+            {
+                if (resolve.Table < 0)
+                {
+                    continue;
+                }
+
+                if (pass == 0 && !cache.HoldsTable(resolve.Table, _keptRelease))
+                {
+                    return false;
+                }
+
+                if (pass == 1)
+                {
+                    cache.KeepTable(resolve.Table);
                 }
             }
 

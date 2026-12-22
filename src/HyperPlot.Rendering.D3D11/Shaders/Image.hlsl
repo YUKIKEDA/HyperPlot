@@ -197,3 +197,85 @@ float4 ImagePS(ImageVertex input) : SV_Target
     // A density's highlight cuts the tile by the region at each pixel's center (design §6.4 "密度の強調").
     return color * (image.Opacity * (Holds(image.Highlight, input.Position.xy) ? 1 : Faded));
 }
+
+// The densities of a layer's parts, composited whatever their order (design §5.3, §5.5.2 "行 R3d1 のカテゴリの密度の合成", row
+// R3d1). The parts add their counts, normalized to points a square pixel, times their colors to a target of float32; one
+// pass finds the largest sum in the panel (DensityLargest.hlsl); one draws the panel: the mean of the colors by the counts, at the opacity of
+// the sum's place under the largest; and one writes 0 back.
+
+cbuffer Resolve : register(b1)
+{
+    uint2 ResolveOrigin;    // the panel's part in the target, in whole pixels
+    uint2 ResolveSize;
+    uint ResolveNorm;       // DensityNorm: 0 Log, 1 Linear, 2 Cbrt
+    uint ResolveHighlight;  // as Image.Highlight
+    int ResolveTable;       // the row of the color table the place is read in, or -1 for the mean color
+    float ResolveOpacity;
+};
+
+Texture2D<float4> Sums : register(t6);
+StructuredBuffer<uint> LargestSum : register(t7);  // the bits of the float DensityLargest.hlsl wrote
+
+// A tile's bin or a fill's one count: Low, High, and Middle are the part's color, and Opacity the points a square pixel of a
+// count (ImageInstance.OfDensity).
+float4 DensityAddPS(ImageVertex input) : SV_Target
+{
+    Image image = Instances[input.Instance];
+    float count = 1;
+    if ((image.Flags & 256) == 0)
+    {
+        count = Values.Load(Face(int2(floor(image.SampleOrigin + input.Texel * image.SampleScale)), image.Slice));
+    }
+
+    return float4(image.Low, image.High, image.Middle, 1) * (count * image.Opacity);
+}
+
+// One triangle over the whole target, which the scissor cuts to the panel.
+float4 DensityPanelVS(uint vertex : SV_VertexID) : SV_Position
+{
+    return float4((vertex & 1) != 0 ? 3 : -1, (vertex & 2) != 0 ? -3 : 1, 0, 1);
+}
+
+// The norm of a sum before the top divides it. log(1 + v) of a small v is its series: 1 + v rounds v's digits away.
+float Normed(float value)
+{
+    if (ResolveNorm == 1)
+    {
+        return value;
+    }
+
+    if (ResolveNorm == 2)
+    {
+        return pow(abs(value), 1.0 / 3);
+    }
+
+    return value < 0.01 ? value * (1 - value * (0.5 - value * (1.0 / 3 - value * 0.25))) : log(1 + value);
+}
+
+float4 DensityResolvePS(float4 position : SV_Position) : SV_Target
+{
+    float4 sum = Sums.Load(int3(position.xy, 0));
+    if (!(sum.a > 0))
+    {
+        return 0;
+    }
+
+    float t = saturate(Normed(sum.a) / Normed(asfloat(LargestSum[0])));
+    float4 color;
+    if (ResolveTable < 0)
+    {
+        color = float4(saturate(sum.rgb / sum.a) * t, t);
+    }
+    else
+    {
+        color = Tables.Load(int3((int)min(floor(t * 256), 255), ResolveTable, 0));
+        color = float4(color.rgb * color.a, color.a);
+    }
+
+    return color * (ResolveOpacity * (Holds(ResolveHighlight, position.xy) ? 1 : Faded));
+}
+
+float4 DensityZeroPS() : SV_Target
+{
+    return 0;
+}

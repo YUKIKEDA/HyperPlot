@@ -59,7 +59,7 @@ internal sealed class SpatialIndex<TX, TY> : SpatialIndex
     }
 
     /// <inheritdoc />
-    private protected override void RunUnit(SpatialBuild build, int group, long unit)
+    private protected override void RunRows(SpatialBuild build, int group, long unit)
     {
         // A unit lies in one chunk: its ends are multiples of the rows of a unit, which divide the length of a chunk.
         var (first, count) = build.RowsOf(unit);

@@ -1,3 +1,4 @@
+using System.Numerics;
 using HyperPlot.Rendering;
 
 namespace HyperPlot;
@@ -27,7 +28,7 @@ public sealed class LineBuilder
     /// <summary>Gets the stroke set so far: by default the layer's series color (design §4.1), 1 wide, solid.</summary>
     internal StrokeSpec Style { get; private set; } = new(null);
 
-    /// <summary>Gets the column set so far to split the layer by (row G7c).</summary>
+    /// <summary>Gets the column set so far that colors the layer (rows G7c and R3e6).</summary>
     internal ColumnRef? ColorByRef { get; private set; }
 
     /// <summary>Splits the layer into a series a category, each in the color scale's color (design §4.1, row G7c).</summary>
@@ -36,6 +37,24 @@ public sealed class LineBuilder
     public LineBuilder ColorBy(CategoryRef category)
     {
         ColorByRef = category.ToColumnRef();
+        return this;
+    }
+
+    /// <summary>
+    /// Colors each rule, segment, or error bar by a number, through a sequential or a diverging color scale (design §4.1,
+    /// row R3e6). At most 131,072 elements are drawn so.
+    /// </summary>
+    /// <typeparam name="T">The element type of the column.</typeparam>
+    /// <param name="values">The numeric column of the plot's table, as long as the layer's elements.</param>
+    /// <returns>This builder.</returns>
+    /// <remarks>
+    /// Lines, steps, and the layers of a stat (a density, a moving average, a summary's range) have no element to color one
+    /// by one: the compile refuses a numeric column on them with an <see cref="ArgumentException"/>.
+    /// </remarks>
+    public LineBuilder ColorBy<T>(ColumnRef<T> values)
+        where T : unmanaged, INumber<T>
+    {
+        ColorByRef = values;
         return this;
     }
 

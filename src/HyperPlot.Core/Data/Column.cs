@@ -238,6 +238,12 @@ public abstract class Column
     /// <summary>Gets what kind of column this is, for messages: <c>UniformColumn</c> or <c>Column&lt;Single&gt;</c>.</summary>
     internal abstract string KindName { get; }
 
+    /// <summary>Gets a value indicating whether the values are read from a mapped file, so that a copy of them goes to one too.</summary>
+    internal virtual bool IsMapped => false;
+
+    /// <summary>Gets the type of the values that <see cref="GetChunkBytes"/> returns.</summary>
+    internal virtual StoredKind StoredKind => StoredKind.None;
+
     /// <summary>
     /// Returns the range of the values that are not NaN, from statistics a worker computed (design §4.2): false when there is
     /// none. Computes the statistics of a chunk that has none yet. An integer column's ends are exact.
@@ -340,6 +346,11 @@ public abstract class Column
     /// radix select. Only a <see cref="Column{T}"/> has keys.
     /// </summary>
     internal virtual int KeyBytes => 0;
+
+    /// <summary>Returns the stored values of a chunk as bytes, for a copy that keeps the column's type.</summary>
+    /// <param name="chunk">The chunk.</param>
+    /// <returns>The bytes. The column has a <see cref="StoredKind"/>.</returns>
+    internal virtual ReadOnlySpan<byte> GetChunkBytes(int chunk) => throw new InvalidOperationException($"A {KindName} stores no values.");
 
     /// <summary>
     /// Writes the keys of a chunk's elements from <paramref name="offset"/> into <paramref name="destination"/> (row G5b):

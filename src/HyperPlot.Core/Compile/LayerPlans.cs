@@ -1507,6 +1507,14 @@ internal abstract class LayerPlan
             );
         }
 
+        // A map would paint every category in the same colors (design §4.8 "検査（行 R3d1）").
+        if (point.DensityMap is not null && point.ColorBy is { Column: CategoricalColumn })
+        {
+            throw new ArgumentException(
+                $"Layer {index} has a DensityMap and a ColorBy of categories, whose densities are drawn in the categories' colors; a DensityMap is for a layer without them."
+            );
+        }
+
         ValidateMarkerChannels(data, point, index, point.X.Column.Length);
     }
 

@@ -190,6 +190,16 @@ public sealed class TextEngine
                 var (page, clip) = list.ImageCalls[command.Index];
                 AddRun(DrawStepKind.Images, command.Index, clip, page);
             }
+            else if (command.Kind == RenderCommandKind.DensityAdd)
+            {
+                // The additions of a layer's parts, whose order does not matter, by page as the tiles (row R3d1).
+                var (page, clip) = list.ImageCalls[command.Index];
+                AddRun(DrawStepKind.DensityAdds, command.Index, clip, page);
+            }
+            else if (command.Kind == RenderCommandKind.DensityResolve)
+            {
+                AddStep(new DrawStep(DrawStepKind.DensityResolve, command.Index, 1, 0, list.DensityResolves[command.Index].Clip));
+            }
             else if (!TryPlace(texts[command.Index], width, height))
             {
                 ThrowAtlasFull(list, i);
@@ -535,6 +545,12 @@ internal enum DrawStepKind : byte
 
     /// <summary>One call of element lines: the index is into <see cref="RenderList.ElementLineCalls"/> (row R3e4).</summary>
     ElementLines,
+
+    /// <summary>Additions to the density sums of one page under one clip: a range of <see cref="RenderList.Images"/> (row R3d1).</summary>
+    DensityAdds,
+
+    /// <summary>One resolve of the density sums: the index is into <see cref="RenderList.DensityResolves"/> (row R3d1).</summary>
+    DensityResolve,
 }
 
 /// <summary>One step of a backend's <c>Draw</c>, in the order of the list's commands.</summary>

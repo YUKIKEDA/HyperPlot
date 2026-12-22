@@ -23,6 +23,7 @@ if (fxc is null)
 [
     ("Columns.hlsl", "ColumnsPS", "ps_5_0"),
     ("Columns.hlsl", "ColumnsVS", "vs_5_0"),
+    ("DensityLargest.hlsl", "DensityLargestCS", "cs_5_0"),
     ("ElementLines.hlsl", "ElementDashMaskPS", "ps_5_0"),
     ("ElementLines.hlsl", "ElementMaskPS", "ps_5_0"),
     ("ElementLines.hlsl", "ElementPS", "ps_5_0"),
@@ -36,6 +37,10 @@ if (fxc is null)
     ("ElementLines.hlsl", "SpiralLineVS", "vs_5_0"),
     ("Glyph.hlsl", "GlyphPS", "ps_5_0"),
     ("Glyph.hlsl", "GlyphVS", "vs_5_0"),
+    ("Image.hlsl", "DensityAddPS", "ps_5_0"),
+    ("Image.hlsl", "DensityPanelVS", "vs_5_0"),
+    ("Image.hlsl", "DensityResolvePS", "ps_5_0"),
+    ("Image.hlsl", "DensityZeroPS", "ps_5_0"),
     ("Image.hlsl", "ImagePS", "ps_5_0"),
     ("Image.hlsl", "ImageVS", "vs_5_0"),
     ("Line.hlsl", "BoundsVS", "vs_5_0"),
