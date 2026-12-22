@@ -1424,7 +1424,8 @@ public sealed class PlotBuilder
 
 public sealed class LineBuilder
 {
-    public LineBuilder ColorBy(CategoryRef category);   // 行 G7c。線の Geom はカテゴリだけ（数の列は拒む）
+    public LineBuilder ColorBy(CategoryRef category);   // 行 G7c。カテゴリで系列に分ける
+    public LineBuilder ColorBy<T>(ColumnRef<T> values) where T : unmanaged, INumber<T>;   // 行 R3e6。rule・segment・errorbar の要素ごとの連続の色。line・step と Stat の層はコンパイルが拒む
     public LineBuilder Color(Color color);
     public LineBuilder Width(float width);              // DIP（行 G3）
     public LineBuilder Dash(LineDash? dash);            // DIP（行 G3）。8 区間は LineDash.Of で（行 R4）。null で破線なし
@@ -1532,7 +1533,7 @@ public sealed class ImageBuilder                         // 行 G9。Image
   - **列の長さ**: 色の列は、層の要素の列（X、rect は XMin）と同じ表の、同じ長さの列で、違えば `ArgumentException`
   - **独自 Geom**: `CustomLayerSpec` に `ColorBy`・`FillBy` を与えたら `ArgumentException`。`IGeom` は自分で列を読み、系列に分ける口を持たない。`GeomFrame` から色のスケールを引く口は、使い手が出てから足す
   - **重なり**: 分けた bar と area は、同じ x の棒や塗りが重なり、カテゴリの番号の順に描く（ggplot2 の `position = "identity"`）。行 G5a から、分けた bar と area の既定は積み上げで、この重ね描きは `Position.Identity` を与えたときになる（下の「行 G5a の Position」）
-  - **ビルダ**: `LineBuilder.ColorBy(CategoryRef)`、`AreaBuilder.ColorBy`・`FillBy(CategoryRef)`、`FillBuilder.ColorBy(CategoryRef)` と `ColorBy<T>(ColumnRef<T>)`。列が `Create` に渡した表の列でない、`default` の参照なら `ArgumentException`（ほかのチャネルと同じ）。線と area のビルダに数の列の口を作らないのは、取らないものを型で書けるからである
+  - **ビルダ**: `LineBuilder.ColorBy(CategoryRef)`、`AreaBuilder.ColorBy`・`FillBy(CategoryRef)`、`FillBuilder.ColorBy(CategoryRef)` と `ColorBy<T>(ColumnRef<T>)`。列が `Create` に渡した表の列でない、`default` の参照なら `ArgumentException`（ほかのチャネルと同じ）。area のビルダに数の列の口を作らないのは、取らないものを型で書けるからである。`LineBuilder` は、数の列を取る rule・segment・errorbar と、取らない line・step・Stat の層（密度、移動平均、要約の範囲）が同じ型を使うので、行 R3e6 で `ColorBy<T>(ColumnRef<T>)` を持ち、取らない層はコンパイルが `ArgumentException` で断る（Issue #810 の決定 18。`LineBuilder.Position` を line にも置けるのと同じ）
   - **色の写像の値**（Grill の決定）: 12 の写像はすべて matplotlib から取る。viridis・plasma・inferno・magma・cividis は `lib/matplotlib/_cm_listed.py` の `_viridis_data` などの 256 色の表（0〜1 の実数）をそのまま 256 段にする。Blues・Greens・Oranges・Reds・RdBu・BrBG・PuOr は `lib/matplotlib/_cm.py` の `_Blues_data` などの色の並び（9 色か 11 色）を、`LinearSegmentedColormap.from_list` と同じく 0〜1 に等間隔に置いて 256 段（`image.lut` の既定 256、`lib/matplotlib/cm.py`）に線形に補間する。バイトへは matplotlib の `bytes=True` と同じく ⌊v · 255⌋（`colors.py` の `(lut * 255).astype(np.uint8)`）。値 t から位置へは `Colormap.__call__` と同じく ⌊t · 256⌋ で、t = 1 は 255、範囲の外は端の色、NaN は透明（`colors.py` の `_get_rgba_and_mask`）。d3-scale-chromatic の ColorBrewer の写像は B スプラインで補間するので値が違い、使わない（`design-decisions.md`）。`ColorMap` のコンストラクタも、与えた色を同じ形で 256 段にする。コードの中では、viridis など 5 つの数を 10^6 倍した `int` の表（matplotlib は小数 6 桁で書くので、n / 10^6 が解析と同じ double になる）、ColorBrewer の数を書かれたままの `double` の表で持つ。文字列で持って起動のときに解析すると、NativeAOT の実行ファイルが約 70 KB 大きくなった（行 G7c の実装、`docs/benchmarks/g7c-color.md`）。表は CPU の色の写しに使い、行 R3b1 の密度タイル（画像と同じ `DrawImage` で描く、§5.5.2）が同じ表を 256 × 1 のテクスチャにする（§4.2）
   - **スクラッチのコンパイル**: この形（3 つのスケールの型と `Scale` の 3 つの口、`ColorMap(params ReadOnlySpan<Color>)`、`LayerSpec.ColorBy`・`FillBy`、`PlotSpec.ScaleColor`、ビルダの口、§4.9 の例）を Core の中のスクラッチと、それを使うスクラッチの実行ファイルでコンパイルし、NativeAOT の発行でも警告 0 だった。`OrdinalScaleSpec` は、汎用の `WithTitle<T>` の制約（`ContinuousScaleSpec`）を満たさないので、band と同じく専用の多重定義が要る（CS0311）。`UniformColumn` は破棄する型でない（`using` は CS1674）
 - **行 G8 の text**（Issue #184）: データの行ごとに、文字列のラベルを 1 つ置く Geom（要件 G-3）
