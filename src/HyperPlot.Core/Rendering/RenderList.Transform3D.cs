@@ -105,8 +105,10 @@ public sealed partial class RenderList
     /// <summary>
     /// Records markers at centers in three dimensions, each with its own color, size, and shape (design §13.2 "行 K1"). An empty
     /// span takes the style's value for every marker. A center that is not finite or that lies outside the near or the
-    /// far face of the transform, or a size that is not finite and above 0, draws nothing. Of opaque markers of one call
-    /// at different depths, the nearest shows, whatever their order. When the call throws, it has recorded nothing.
+    /// far face of the transform, or a size that is not finite and above 0, draws nothing. With
+    /// <see cref="DepthMode.TestWrite"/>, the nearest of opaque markers of one call shows, whatever their order, unless their
+    /// depths differ by a few steps of a <see cref="float"/> only; with the other modes, which write no depth, they lie
+    /// over one another in the order of the centers. When the call throws, it has recorded nothing.
     /// </summary>
     /// <param name="centers">The centers, as differences from the transform's start point.</param>
     /// <param name="colors">The color of each marker, or empty for the style's color.</param>
