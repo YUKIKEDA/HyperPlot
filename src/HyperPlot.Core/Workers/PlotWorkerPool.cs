@@ -399,8 +399,12 @@ public sealed class PlotWorkerPool : IDisposable
         return work.Completion;
     }
 
-    /// <summary>Runs a pass over chunks on the workers (row G7c) and returns the task of its end; no chunks end at once.</summary>
-    internal Task RunChunks(int chunks, Action<int> build)
+    /// <summary>
+    /// Runs a pass over chunks on the workers (row G7c) and returns the task of its end; no chunks end at once. With
+    /// <paramref name="first"/>, the workers take its chunks before those of a build that runs (design §5.5.3 "1 つの画面の密度"), and at
+    /// most <paramref name="most"/> of them run at once.
+    /// </summary>
+    internal Task RunChunks(int chunks, Action<int> build, bool first = false, int most = int.MaxValue)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (chunks == 0)
@@ -408,7 +412,7 @@ public sealed class PlotWorkerPool : IDisposable
             return Task.CompletedTask;
         }
 
-        var work = new ChunkWork(this, chunks, build);
+        var work = new ChunkWork(this, chunks, build, first, most);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);

@@ -186,6 +186,20 @@ internal ref struct HitScan
     }
 
     /// <summary>
+    /// Writes a hit of a pixel of a density of elements (design §6.3 "密度で描いている層", Issue #504 Decision 23): a row of −1, a
+    /// count of 0, and the mean of the elements' color values there, or null for a layer in one color.
+    /// </summary>
+    public void AddBin(int series, double x, double y, bool provisional, double? mean)
+    {
+        var at = Found;
+        Add(series, -1, x, y, 0, derived: false, provisional, count: 0);
+        if (at < _results.Length)
+        {
+            _results[at] = _results[at] with { MeanValue = mean };
+        }
+    }
+
+    /// <summary>
     /// Takes the rows of the hits written from <paramref name="from"/> back through a gather (row I2a, Issue #337 Decision 3):
     /// a split's or a facet's gathered rows to the rows they were gathered from. A derived row stays, and so does a density's
     /// bin, which has no row (−1, row R3c).
@@ -488,7 +502,7 @@ internal ref struct HitScan
             return;
         }
 
-        var row = drawn.First + answer;
+        var row = drawn.RowOf(answer);
         var answerX = x is CategoricalColumn categories ? categories.GetCode(row) : ValueOf(X, x, row);
         var (lowValue, highValue) = (low.DifferenceAt(row, 0), high.DifferenceAt(row, 0));
         var (lowDistance, highDistance) =
@@ -546,7 +560,7 @@ internal ref struct HitScan
             return;
         }
 
-        var row = drawn.First + answer;
+        var row = drawn.RowOf(answer);
         var answerX = x is CategoricalColumn categories ? categories.GetCode(row) : ValueOf(X, x, row);
         var distanceToBar = Box(lefts[answer], rights[answer], bases[answer], tops[answer]);
         Add(0, row, answerX, y.DifferenceAt(row, 0), distanceToBar, derived: false, provisional: false);
@@ -564,13 +578,15 @@ internal ref struct HitScan
     /// <param name="y1">The high corners' pixels, as <paramref name="x0"/>.</param>
     /// <param name="first">The row of the buffers' first element (Issue #459).</param>
     /// <param name="columns">The four corner columns, read for the answer's x and y.</param>
+    /// <param name="rows">The rows of the buffers' elements, for elements that lie in no run (row R3e3), or empty.</param>
     public void Rects(
         ReadOnlySpan<double> x0,
         ReadOnlySpan<double> x1,
         ReadOnlySpan<double> y0,
         ReadOnlySpan<double> y1,
         long first,
-        Column[] columns
+        Column[] columns,
+        ReadOnlySpan<long> rows = default
     )
     {
         if (_summing)
@@ -648,7 +664,7 @@ internal ref struct HitScan
 
         if (bestRow >= 0)
         {
-            bestRow += first;
+            bestRow = rows.IsEmpty ? bestRow + first : rows[(int)bestRow];
             var x = (ValueOf(X, columns[0], bestRow) + ValueOf(X, columns[1], bestRow)) / 2;
             var y = (columns[2].DifferenceAt(bestRow, 0) + columns[3].DifferenceAt(bestRow, 0)) / 2;
             Add(0, bestRow, x, y, Math.Sqrt(best), derived: false, provisional: false);

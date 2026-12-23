@@ -11,8 +11,9 @@ internal sealed class ErrorBarPixels
     private double[] _xs = [];
     private double[] _lows = [];
     private double[] _highs = [];
+    private long[]? _rows;
 
-    /// <summary>Gets the row of element 0.</summary>
+    /// <summary>Gets the row of element 0, when the elements' rows are a run.</summary>
     public long First { get; private set; }
 
     /// <summary>Gets the number of elements of the last recording.</summary>
@@ -42,11 +43,21 @@ internal sealed class ErrorBarPixels
             (_xs, _lows, _highs) = (new double[size], new double[size], new double[size]);
         }
 
-        (First, Count, Cap, Sorted) = (first, count, cap, sorted);
+        (First, Count, Cap, Sorted, _rows) = (first, count, cap, sorted, null);
         _lows.AsSpan(0, count).Fill(double.NaN);
         _highs.AsSpan(0, count).Fill(double.NaN);
         _xs.AsSpan(0, count).Fill(double.NaN);
     }
+
+    /// <summary>Starts a recording of elements that lie in no run of rows (row R3e3), whose rows are read and not copied.</summary>
+    public void Start(long[] rows, int count, double cap)
+    {
+        Start(0, count, cap, sorted: false);
+        _rows = rows;
+    }
+
+    /// <summary>Returns the row of an element.</summary>
+    public long RowOf(int index) => _rows is { } rows ? rows[index] : First + index;
 
     /// <summary>Keeps the pixels of element <paramref name="index"/>, which is drawn.</summary>
     public void Set(int index, double x, double low, double high) => (_xs[index], _lows[index], _highs[index]) = (x, low, high);
@@ -69,8 +80,9 @@ internal sealed class BarPixels
     private double[] _rights = [];
     private double[] _tops = [];
     private double[] _bases = [];
+    private long[]? _rows;
 
-    /// <summary>Gets the row of element 0.</summary>
+    /// <summary>Gets the row of element 0, when the elements' rows are a run.</summary>
     public long First { get; private set; }
 
     /// <summary>Gets the number of elements of the last recording.</summary>
@@ -97,9 +109,19 @@ internal sealed class BarPixels
             (_lefts, _rights, _tops, _bases) = (new double[size], new double[size], new double[size], new double[size]);
         }
 
-        (First, Count) = (first, count);
+        (First, Count, _rows) = (first, count, null);
         _lefts.AsSpan(0, count).Fill(double.NaN);
     }
+
+    /// <summary>Starts a recording of elements that lie in no run of rows (row R3e3), whose rows are read and not copied.</summary>
+    public void Start(long[] rows, int count)
+    {
+        Start(0, count);
+        _rows = rows;
+    }
+
+    /// <summary>Returns the row of an element.</summary>
+    public long RowOf(int index) => _rows is { } rows ? rows[index] : First + index;
 
     /// <summary>Keeps the pixels of element <paramref name="index"/>, which is drawn.</summary>
     public void Set(int index, double left, double right, double top, double baseline) =>

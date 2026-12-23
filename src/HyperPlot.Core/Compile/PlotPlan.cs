@@ -690,7 +690,8 @@ internal sealed partial class PlotPlan : IDisposable
             || (previous is not null && !SameSpace(previous.ScaleX, spec.ScaleX) && SpaceLayers(spec, ofX: true, secondary: false))
             || (previous is not null && !SameSpace(previous.ScaleY, spec.ScaleY) && SpaceLayers(spec, ofX: false, secondary: false))
             || (previous is not null && !SameSpace(previous.ScaleX2, spec.ScaleX2) && SpaceLayers(spec, ofX: true, secondary: true))
-            || (previous is not null && !SameSpace(previous.ScaleY2, spec.ScaleY2) && SpaceLayers(spec, ofX: false, secondary: true));
+            || (previous is not null && !SameSpace(previous.ScaleY2, spec.ScaleY2) && SpaceLayers(spec, ofX: false, secondary: true))
+            || (previous is not null && ElementsMoved(previous, spec));
         if (whole && offFrame)
         {
             // A layer whose making waits for the workers is made off the frame (row W1b2); the frames draw the background and
@@ -1419,6 +1420,11 @@ internal sealed partial class PlotPlan : IDisposable
                     $"Layer {i} has {point.X.Column.Length} points in polar coordinates; a polar point layer has at most {MaxPolarPoints} (requirement G-7, design §5.5.2)."
                 );
             }
+
+            if (plot.Coord is PolarCoordSpec)
+            {
+                LayerPlan.CheckPolarElements(layer, i);
+            }
         }
 
         CheckTextRows(plot);
@@ -1922,8 +1928,8 @@ internal sealed partial class PlotPlan : IDisposable
     }
 
     /// <summary>
-    /// Returns whether a layer's stat is made in an axis's scale space (rows G5b and G5c): bins, densities, moving averages,
-    /// and 2D bins on x; 2D bins on y.
+    /// Returns whether something of a layer is made in an axis's scale space: a stat (rows G5b and G5c), bins, densities,
+    /// moving averages, and 2D bins on x and 2D bins on y; or the index of many elements (row R3e3), on both.
     /// </summary>
     private static bool SpaceLayers(PlotSpec spec, bool ofX, bool secondary)
     {
@@ -1931,7 +1937,39 @@ internal sealed partial class PlotPlan : IDisposable
         {
             var layer = spec.Layers[i];
             var on = (ofX ? layer.SecondaryX : layer.SecondaryY) == secondary;
-            if (on && (layer.Stat is Bin2DStatSpec || (ofX && layer.Stat is BinStatSpec or DensityStatSpec or SmoothStatSpec)))
+            if (
+                on
+                && (
+                    LayerPlan.IndexesElements(layer)
+                    || layer.Stat is Bin2DStatSpec
+                    || (ofX && layer.Stat is BinStatSpec or DensityStatSpec or SmoothStatSpec)
+                )
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns whether a layer of many elements (row R3e3) takes another path or another index: polar coordinates come or go,
+    /// or the bands that its bars are as wide as change their width.
+    /// </summary>
+    private static bool ElementsMoved(PlotSpec previous, PlotSpec spec)
+    {
+        if (
+            previous.Coord is PolarCoordSpec == spec.Coord is PolarCoordSpec
+            && (previous.ScaleX as BandScaleSpec)?.PaddingInner == (spec.ScaleX as BandScaleSpec)?.PaddingInner
+        )
+        {
+            return false;
+        }
+
+        for (var i = 0; i < spec.Layers.Count; i++)
+        {
+            if (LayerPlan.IndexesElements(spec.Layers[i]))
             {
                 return true;
             }
@@ -2367,7 +2405,7 @@ internal sealed partial class PlotPlan : IDisposable
         }
 
         // The path of a point layer is chosen by the layer's rows, not by the panel's gathered ones (design §5.5.2).
-        var mapped = data.Map is { } map ? FacetData.Remap(LayerPlan.Marked(layer), map) : layer;
+        var mapped = data.Map is { } map ? FacetData.Remap(LayerPlan.Marked(layer, build.IsPolar), map) : layer;
         StatSource? source = null;
         if (layer.Stat is not null)
         {
@@ -2533,6 +2571,7 @@ internal sealed partial class PlotPlan : IDisposable
             )
             {
                 Indexing = indexing,
+                IsPolar = spec.Coord is PolarCoordSpec,
             };
             var layers = new LayerPlan[spec.Layers.Count];
             for (var i = 0; i < layers.Length; i++)

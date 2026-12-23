@@ -34,7 +34,8 @@ public enum HitMode
 /// <param name="Count">
 /// The number of points the hit stands for (row R3c, Issue #471 Decision 2): 1 for a hit of a row; for a bin of a scatter
 /// drawn as a density, the points of the bin under the cursor as drawn, before their normalization by the bin's area, and
-/// then <paramref name="Row"/> is −1 and <paramref name="X"/> and <paramref name="Y"/> are the bin's center.
+/// then <paramref name="Row"/> is −1 and <paramref name="X"/> and <paramref name="Y"/> are the bin's center. 0 for a pixel of
+/// a density of rects, segments, bars, rules, or error bars (row R3e3), which counts no elements, with the same row and center.
 /// </param>
 public readonly record struct SeriesHit(
     int Plot,
@@ -48,4 +49,11 @@ public readonly record struct SeriesHit(
     bool Derived,
     bool Provisional,
     long Count
-);
+)
+{
+    /// <summary>
+    /// Gets the mean of the color values of the elements drawn in a pixel of a density of elements (row R3e3), each weighted by
+    /// the area or the length it has there, or <see langword="null"/> for any other hit and for a layer in one color.
+    /// </summary>
+    public double? MeanValue { get; init; }
+}

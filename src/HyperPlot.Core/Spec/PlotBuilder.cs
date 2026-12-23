@@ -216,6 +216,7 @@ public sealed class PlotBuilder
                 Label = fill.LabelText,
                 ColorBy = Channel(fill.ColorByRef),
                 Position = fill.PositionValue,
+                Draw = fill.DrawValue,
             }
         );
         Secondary(fill.SecondaryXValue, fill.SecondaryYValue);
@@ -262,6 +263,7 @@ public sealed class PlotBuilder
                 Label = fill.LabelText,
                 ColorBy = Channel(fill.ColorByRef),
                 Position = fill.PositionValue,
+                Draw = fill.DrawValue,
             }
         );
         Secondary(fill.SecondaryXValue, fill.SecondaryYValue);
@@ -365,6 +367,7 @@ public sealed class PlotBuilder
                 Label = fill.LabelText,
                 ColorBy = Channel(fill.ColorByRef),
                 Position = fill.PositionValue,
+                Draw = fill.DrawValue,
             }
         );
         Secondary(fill.SecondaryXValue, fill.SecondaryYValue);
@@ -392,6 +395,7 @@ public sealed class PlotBuilder
                 Label = style.LabelText,
                 ColorBy = Channel(style.ColorByRef),
                 Position = style.PositionValue,
+                Draw = style.DrawValue,
             }
         );
         Secondary(style.SecondaryXValue, style.SecondaryYValue);
@@ -419,6 +423,7 @@ public sealed class PlotBuilder
                 Label = style.LabelText,
                 ColorBy = Channel(style.ColorByRef),
                 Position = style.PositionValue,
+                Draw = style.DrawValue,
             }
         );
         Secondary(style.SecondaryXValue, style.SecondaryYValue);
@@ -463,6 +468,7 @@ public sealed class PlotBuilder
                 Label = style.LabelText,
                 ColorBy = Channel(style.ColorByRef),
                 Position = style.PositionValue,
+                Draw = style.DrawValue,
             }
         );
         Secondary(style.SecondaryXValue, style.SecondaryYValue);
@@ -515,6 +521,7 @@ public sealed class PlotBuilder
                 Label = style.LabelText,
                 ColorBy = Channel(style.ColorByRef),
                 Position = style.PositionValue,
+                Draw = style.DrawValue,
             }
         );
         Secondary(style.SecondaryXValue, style.SecondaryYValue);
@@ -562,6 +569,7 @@ public sealed class PlotBuilder
                 Label = style.LabelText,
                 ColorBy = Channel(style.ColorByRef),
                 Position = style.PositionValue,
+                Draw = style.DrawValue,
             }
         );
         Secondary(style.SecondaryXValue, style.SecondaryYValue);
@@ -589,6 +597,7 @@ public sealed class PlotBuilder
                 Label = style.LabelText,
                 ColorBy = Channel(style.ColorByRef),
                 Position = style.PositionValue,
+                Draw = style.DrawValue,
             }
         );
         Secondary(style.SecondaryXValue, style.SecondaryYValue);

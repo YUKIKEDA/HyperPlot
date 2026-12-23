@@ -678,4 +678,61 @@ public sealed class PlotWorkerPoolTests
         Assert.True(range.IsProvisional);
         pyramid.TestBlockWritten = null;
     }
+
+    /// <summary>A pass over chunks with a limit never runs more calls at once, and still runs each of them once.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A pool of 8 workers; limits of 1, 3, and 8.
+    ///
+    /// Steps:
+    /// - Run 200 passes of 40 short calls for each limit, one after another, and wait for each at most 60 s.
+    ///
+    /// Expected:
+    /// - Every pass ends, each call has run once, and the most calls at once are within the limit.
+    /// </remarks>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(8)]
+    public async Task RunChunks_WithALimit_RunsNoMoreAtOnce(int most)
+    {
+        using var pool = new PlotWorkerPool(8);
+        var (running, highest) = (0, 0);
+        for (var pass = 0; pass < 200; pass++)
+        {
+            var calls = new int[40];
+            await pool.RunChunks(
+                    calls.Length,
+                    at =>
+                    {
+                        var now = Interlocked.Increment(ref running);
+                        InterlockedMax(ref highest, now);
+                        Thread.SpinWait(50);
+                        _ = Interlocked.Increment(ref calls[at]);
+                        _ = Interlocked.Decrement(ref running);
+                    },
+                    first: true,
+                    most: most
+                )
+                .WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+            Assert.All(calls, static count => Assert.Equal(1, count));
+        }
+
+        Assert.InRange(highest, 1, most);
+
+        static void InterlockedMax(ref int target, int value)
+        {
+            var seen = Volatile.Read(ref target);
+            while (seen < value)
+            {
+                var before = Interlocked.CompareExchange(ref target, value, seen);
+                if (before == seen)
+                {
+                    return;
+                }
+
+                seen = before;
+            }
+        }
+    }
 }

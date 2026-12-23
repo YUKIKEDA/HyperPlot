@@ -586,6 +586,7 @@ internal sealed partial class PlotPlan
                 )
                 {
                     Indexing = indexing,
+                    IsPolar = spec.Coord is PolarCoordSpec,
                 };
                 var layers = new LayerPlan[spec.Layers.Count];
                 for (var i = 0; i < layers.Length; i++)
