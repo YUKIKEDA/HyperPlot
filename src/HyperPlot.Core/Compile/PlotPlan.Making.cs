@@ -17,6 +17,10 @@ internal sealed partial class PlotPlan
     private long[] _standbyVersions = [];
     private Trial[] _trials = [];
 
+    // The scales each layer that stands by was polled with last, and what they are found in, made for the first at a position.
+    private (ColorScale? Color, SizeScale? Size)[] _looks = [];
+    private AheadScales?[] _ahead = [];
+
     // What the layers that stand by record into, which no frame draws; made for the first of them.
     private RenderList? _aside;
 
@@ -28,6 +32,12 @@ internal sealed partial class PlotPlan
 
     /// <summary>Returns whether new plans of the layer at a position stand by beside the drawn ones. Tests only.</summary>
     internal bool StandsBy(int layer) => layer < _standby.Length && _standby[layer] is not null;
+
+    /// <summary>
+    /// Gets the timestamp ticks the last frame took to find the scales the layers that stand by will be drawn with (design
+    /// §4.8 "伸びる表"); 0 for a frame with none. Measurements only.
+    /// </summary>
+    internal long AheadTicks { get; private set; }
 
     /// <summary>Gets a value indicating whether a making runs or stands by: the frame is provisional.</summary>
     private bool Making
@@ -129,6 +139,7 @@ internal sealed partial class PlotPlan
     private bool TakeMade(PlotSpec spec)
     {
         var changed = false;
+        AheadTicks = 0;
         if (_whole is { IsDone: true } whole)
         {
             _whole = null;
@@ -136,6 +147,7 @@ internal sealed partial class PlotPlan
             changed = true;
         }
 
+        FindGroups();
         for (var i = 0; i < _remakes.Length; i++)
         {
             if (_remakes[i] is { IsDone: true } remake)
@@ -154,12 +166,36 @@ internal sealed partial class PlotPlan
                 _trials[i] = default;
                 Hold(remake);
             }
+        }
 
-            if (_standby[i] is { } standby && Ready(i, standby) && Shows(i, standby))
+        // Which can be swapped in, then which wait for their group, before any is: a swap changes what the others see.
+        for (var i = 0; i < _standby.Length; i++)
+        {
+            if (_standby[i] is { } standby)
+            {
+                var now = Ready(i, standby) && Shows(i, standby);
+                _trials[i] = _trials[i] with { IsNow = now, Since = _trials[i].Since ?? (now ? _context.Images.Tick.Now : null) };
+            }
+        }
+
+        for (var i = 0; i < _standby.Length; i++)
+        {
+            if (_standby[i] is not null && _trials[i].IsNow && WaitsForGroup(i))
+            {
+                // Recorded aside again while it waits, so that what it draws stays in the cache.
+                _trials[i] = _trials[i] with { IsHeld = true, Shows = false };
+            }
+        }
+
+        for (var i = 0; i < _standby.Length; i++)
+        {
+            if (_standby[i] is { } standby && _trials[i] is { IsNow: true, IsHeld: false })
             {
                 Swap(i, standby);
                 changed = true;
             }
+
+            _trials[i] = _trials[i] with { IsNow = false, IsHeld = false };
         }
 
         if (changed)
@@ -179,30 +215,80 @@ internal sealed partial class PlotPlan
     private bool Ready(int position, LayerPlan[] standby)
     {
         var ready = true;
-        foreach (var layer in standby)
+        try
         {
-            try
+            var (color, size) = _looks[position] = LookAhead(position, standby);
+            foreach (var layer in standby)
             {
                 ThrowFault(layer);
                 ready &= layer.Poll(_indexes) == LayerReadiness.Ready;
 
-                // The colors and the sizes of its points too, with the scales the frame before drew with (row R3d2): else the
-                // points would lose them for the time their encodings are made, which can be longer than Trial.Longest.
-                ready &= layer.PollEncodings(Color, Size);
+                // The colors and the sizes of its points too, with the scales it will be drawn with (row R3d2): else the points
+                // would lose them for the time their encodings are made, which can be longer than Trial.Longest. Codes made
+                // again for other scales are recorded aside again: their pages are not there yet.
+                if (!layer.PollEncodings(color, size))
+                {
+                    ready = false;
+                    _trials[position] = default;
+                }
+
                 foreach (var column in layer.PyramidColumns)
                 {
                     ready &= _store.Find(column)?.RequestStale() ?? true;
                 }
             }
-            catch (Exception)
-            {
-                // A failure shows once it is swapped in, when the frame polls the drawn layers.
-                _trials[position] = _trials[position] with { Shows = true };
-                return true;
-            }
+        }
+        catch (Exception)
+        {
+            // A failure shows once it is swapped in, when the frame polls the drawn layers.
+            _trials[position] = _trials[position] with { Shows = true, Fails = true };
+            return true;
         }
 
         return ready;
+    }
+
+    /// <summary>
+    /// Returns the scales a layer that stands by will be drawn with once it is swapped in (design §4.8 "伸びる表", Issue #876):
+    /// the plot's, with the domains learned from its rows, and those of its group, in place of the drawn layers', by the steps
+    /// the frame of the swap runs: the columns' ranges, the color bar's nice, and the middle of a diverging scale. The plot's
+    /// own for a layer that was not made for more rows, or that reads no scale before it is drawn.
+    /// </summary>
+    private (ColorScale? Color, SizeScale? Size) LookAhead(int position, LayerPlan[] standby)
+    {
+        if (
+            (Color is not { Inner: not null } && Size is null)
+            || position >= _pins.Length
+            || _pins[position]?.Next is null
+            || !Array.Exists(standby, static l => l.Scans)
+        )
+        {
+            return (Color, Size);
+        }
+
+        var started = TimeProvider.System.GetTimestamp();
+
+        var spec = _pinned!;
+        var ahead = _ahead[position] ??= new AheadScales();
+        var (color, size) = (Color, Size);
+        if (color is { Inner: { } inner })
+        {
+            var domain = ColorDomain(spec, position);
+            ahead.Color.Take(color);
+            ahead.Color.Domain = _guides.WidenColor(ahead.ColorBar, inner, color.Transform, domain, spec.Theme);
+            ahead.Color.CheckMiddle();
+            color = ahead.Color;
+        }
+
+        if (size is not null)
+        {
+            ahead.Size.Take(size);
+            ahead.Size.Domain = SizeDomain(spec, position);
+            size = ahead.Size;
+        }
+
+        AheadTicks += TimeProvider.System.GetTimestamp() - started;
+        return (color, size);
     }
 
     /// <summary>
@@ -220,7 +306,7 @@ internal sealed partial class PlotPlan
 
         if (!trial.IsDue)
         {
-            trial = new Trial(IsDue: true, Shows: false, _context.Images.Tick.Now);
+            trial = new Trial { IsDue = true, Since = _context.Images.Tick.Now };
         }
 
         return false;
@@ -263,6 +349,9 @@ internal sealed partial class PlotPlan
                     _context.PanelNumber = p;
                     BeginAside(spec, p, standby[p], flipped);
                     SetLooks(standby[p], i, spec.Theme.Palette);
+
+                    // Colored and sized as it will be: the scales its encodings were polled with at the start of the frame.
+                    (standby[p].Colors, standby[p].Sizes) = _looks[i];
                     standby[p].Scan(_context);
                 }
 
@@ -283,7 +372,10 @@ internal sealed partial class PlotPlan
             }
 
             var isFull = images.IsFull(PointPages.PagePoints * PointPages.PointBytes);
-            _trials[i] = trial with { Shows = whole || isFull || images.Tick.Time.GetElapsedTime(trial.Since, images.Tick.Now) > Trial.Longest };
+            _trials[i] = trial with
+            {
+                Shows = whole || isFull || images.Tick.Time.GetElapsedTime(trial.Since!.Value, images.Tick.Now) > Trial.Longest,
+            };
         }
 
         return any;
@@ -546,11 +638,13 @@ internal sealed partial class PlotPlan
         if (_remakes.Length != spec.Layers.Count)
         {
             AbandonRemakes();
-            (_remakes, _standby, _standbyVersions, _trials) = (
+            (_remakes, _standby, _standbyVersions, _trials, _looks, _ahead) = (
                 new LayersMaking?[spec.Layers.Count],
                 new LayerPlan[]?[spec.Layers.Count],
                 new long[spec.Layers.Count],
-                new Trial[spec.Layers.Count]
+                new Trial[spec.Layers.Count],
+                new (ColorScale?, SizeScale?)[spec.Layers.Count],
+                new AheadScales?[spec.Layers.Count]
             );
         }
     }
@@ -579,11 +673,24 @@ internal sealed partial class PlotPlan
     /// <summary>The recordings aside of a layer that stands by (design §4.8 "伸びる表").</summary>
     /// <param name="IsDue">Whether the layer is ready, and the next recordings make what it draws.</param>
     /// <param name="Shows">Whether it has something to draw.</param>
-    /// <param name="Since">The time on the tick's clock from which it was due.</param>
-    private readonly record struct Trial(bool IsDue, bool Shows, long Since)
+    /// <param name="Since">The time on the tick's clock from which it was due, or could be swapped in; null before.</param>
+    /// <param name="Fails">Whether its work failed: it is swapped in at once, for the frame to report it.</param>
+    /// <param name="IsNow">Whether it can be swapped in in this frame; false between frames.</param>
+    /// <param name="IsHeld">Whether it waits for its group in this frame; false between frames.</param>
+    private readonly record struct Trial(bool IsDue, bool Shows, long? Since, bool Fails, bool IsNow, bool IsHeld)
     {
         // Far above the time of a picture, and short enough that a view that never stands still does not keep old rows.
         public static readonly TimeSpan Longest = TimeSpan.FromSeconds(5);
+    }
+
+    /// <summary>The scales a layer that stands by will be drawn with, and the axis their color bar's ticks are chosen on.</summary>
+    private sealed class AheadScales
+    {
+        public ColorScale Color { get; } = new();
+
+        public SizeScale Size { get; } = new();
+
+        public TickAxis ColorBar { get; } = new();
     }
 
     /// <summary>A facet's gather into its own columns on the store's queue (row W1b2); it holds the facet while it runs.</summary>

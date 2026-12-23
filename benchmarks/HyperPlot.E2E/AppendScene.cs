@@ -13,9 +13,11 @@ namespace HyperPlot.E2E;
 /// with no view set, one tick every 16.7 ms as a host draws them. It prints the time from each commit to the return of the
 /// Present of the first frame that holds its rows, and to that frame's end on the GPU; each frame's CPU and GPU time and their
 /// sum; the ticks that were skipped; the frames' intervals; the time the appends took of the appending thread; and the bytes the frames allocated, apart for the frames with no new tick label.
-/// <c>append &lt;uniform|stored|points&gt; [seconds] [rows an append] [full|width|rows]</c>; <c>width</c> and <c>rows</c> show the
+/// <c>append &lt;uniform|stored|points|numbers&gt; [seconds] [rows an append] [full|width|rows]</c>; <c>width</c> and <c>rows</c> show the
 /// latest 10 s of x, or as many rows, with y fitted to them (row C4b); <c>points</c> draws one point layer of 1,000,000 rows at
 /// the start instead, whose index is made again as it grows, and notes its delay without a target (Issue #835 decision 4).
+/// <c>numbers</c> draws it as raw points colored, with nice, and sized by the x that every append widens (Issue #876): it also prints
+/// the frames that lacked points of the layer, those that lacked more than the rows of the last replacement, and the time to find the scales of the layer that stands by, a stage of the frame.
 /// </summary>
 internal static class AppendScene
 {
@@ -29,12 +31,13 @@ internal static class AppendScene
 
     internal static int Run(ReadOnlySpan<string> args)
     {
-        var points = args[0] == "points";
+        var numbers = args[0] == "numbers";
+        var points = numbers || args[0] == "points";
         var stored = args[0] switch
         {
-            "stored" or "points" => true,
+            "stored" or "points" or "numbers" => true,
             "uniform" => false,
-            _ => throw new ArgumentException("append takes uniform, stored, or points."),
+            _ => throw new ArgumentException("append takes uniform, stored, points, or numbers."),
         };
         var lines = points ? 1 : LineCount;
         var seconds = args.Length > 1 ? int.Parse(args[1], CultureInfo.InvariantCulture) : 60;
@@ -58,8 +61,12 @@ internal static class AppendScene
         var plot = Plot.Create(table.Table);
         for (var i = 0; i < lines; i++)
         {
-            _ = points
-                ? plot.Point(table.Table.Col<double>("x"), table.Table.Col<float>($"y{i}"))
+            _ =
+                numbers
+                    ? plot.Point(table.Table.Col<double>("x"), table.Table.Col<float>($"y{i}"), p =>
+                        p.Draw(PointDraw.Points).ColorBy(table.Table.Col<double>("x")).SizeBy(table.Table.Col<double>("x"))
+                    )
+                : points ? plot.Point(table.Table.Col<double>("x"), table.Table.Col<float>($"y{i}"))
                 : plot.Line(table.Table.Col<double>("x"), table.Table.Col<float>($"y{i}"));
         }
 
@@ -69,7 +76,8 @@ internal static class AppendScene
         _ = DensityScene.Warm(backend);
         using var engine = new PlotEngine(backend, 1920, 1080, 1, pool);
         using var surface = new D3D11SharedSurface(backend, engine.Width, engine.Height);
-        engine.SetPlot(plot.Build());
+        var spec = plot.Build();
+        engine.SetPlot(numbers ? spec with { ScaleColor = Scale.Sequential(ColorMaps.Viridis, Scale.Linear() with { Nice = true }) } : spec);
         engine.Views.SetFollow(follow);
         var changes = 0;
         engine.FullRangeChanged += () => changes++;
@@ -95,6 +103,9 @@ internal static class AppendScene
         var (cpu, interval, still, labelled) = (new List<double>(total), new List<double>(total), new List<double>(total), new List<double>(total));
         var (labels, texts, skipped, missed, idle, unsteady, late) = (0, 0, 0, 0, 0, 0, 0);
         var tried = new List<double>(total);
+        var (ahead, lacking, lackingFrom, lackingOld, replaced) = (new List<double>(total), 0, 0L, 0, 0);
+        var (drawn, before, views) = (0L, 0L, new List<string>());
+        var seenTo = 0.0;
         var grew = new List<(int Tick, long Bytes)>(total);
         var load = MachineLoad.Now();
         var collections = GC.CollectionCount(0);
@@ -144,6 +155,30 @@ internal static class AppendScene
                         var now = Labels(engine);
                         if (f >= Warmup)
                         {
+                            if (engine.Plan!.AheadTicks > 0)
+                            {
+                                ahead.Add(engine.Plan.AheadTicks * 1e6 / Stopwatch.Frequency);
+                            }
+
+                            if (frames[^1].Rows != drawn)
+                            {
+                                (replaced, before, drawn) = (replaced + (drawn != 0 ? 1 : 0), drawn, frames[^1].Rows);
+                            }
+
+                            var there = numbers ? PointsThere(engine.Plan) : drawn;
+                            var axis = engine.Plan.Guides.PanelAt(0).X.FinalDomain;
+                            if (there < drawn && views.Count < 8)
+                            {
+                                views.Add($"rows {before} -> {drawn}, there {there}, x to {seenTo:F3} -> {axis.Origin + axis.Upper:F3}");
+                            }
+
+                            seenTo = axis.Origin + axis.Upper;
+                            lackingOld += there < before ? 1 : 0;
+                            if (there < drawn)
+                            {
+                                (lacking, lackingFrom) = (lacking + 1, lackingFrom == 0 ? drawn : lackingFrom);
+                            }
+
                             cpu.Add(frames[^1].Cpu);
                             (
                                 now != labels ? labelled
@@ -256,6 +291,15 @@ internal static class AppendScene
         Console.WriteLine($"commit_to_gpu_done_ms: {LeadScene.Stats(gpuDelay)}");
         Console.WriteLine($"frame_interval_ms: {LeadScene.Stats(interval)}");
         Console.WriteLine($"cpu_frame_ms: {LeadScene.Stats(cpu)}");
+        if (numbers)
+        {
+            Console.WriteLine($"scales_ahead_us: {LeadScene.Stats(ahead)} frames={ahead.Count}");
+            Console.WriteLine(
+                $"frames_lacking_points={lacking} of {cpu.Count} first_at_rows={lackingFrom} lacking_old_rows={lackingOld} replacements={replaced}"
+            );
+            views.ForEach(Console.WriteLine);
+        }
+
         Console.WriteLine($"gpu_frame_ms: {LeadScene.Stats(gpu)} timed={timed.Length} of {frames.Count - Warmup}");
         Console.WriteLine($"cpu_plus_gpu_of_a_frame_ms: {LeadScene.Stats(sum)}");
         Console.WriteLine($"skipped_ticks={skipped} missed_ticks={missed} late_ticks={late} ticks_without_rows={idle} provisional_frames={unsteady}");
@@ -307,6 +351,18 @@ internal static class AppendScene
     {
         var spec = Pinned(plan)!;
         return spec.Layers[0] is PointLayerSpec point ? point.X.Column.Length : spec.Data.Length;
+    }
+
+    /// <summary>Returns the points of the pages on the GPU, those of their codes too, that the last frame drew.</summary>
+    private static long PointsThere(PlotPlan plan)
+    {
+        var there = 0L;
+        foreach (ref readonly var run in plan.List.ResidentRuns)
+        {
+            there += run.Slot < 0 || run.Codes is { Drawn: true, Slot: < 0 } ? 0 : run.Count;
+        }
+
+        return there;
     }
 
     /// <summary>A frame shown: its number, the rows it drew, when its Present returned, and its CPU time in milliseconds.</summary>

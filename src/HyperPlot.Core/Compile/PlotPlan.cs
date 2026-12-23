@@ -1619,27 +1619,33 @@ internal sealed partial class PlotPlan : IDisposable
     /// Learns the size domain (design §4.2, row R3f): the inner scale's given one, or the union of the ranges of the point
     /// layers' size columns, by the rules of a position scale.
     /// </summary>
-    private void LearnSize(PlotSpec spec)
+    private void LearnSize(PlotSpec spec) => _size.Domain = SizeDomain(spec, -1);
+
+    /// <summary>
+    /// Returns the size domain: the one now for -1, or the one once the layer standing by at <paramref name="ahead"/> is
+    /// swapped in, with those that are swapped in with it (design §4.8 "伸びる表"). A layer whose range gives no domain fails,
+    /// but fails nothing while a domain is only looked at ahead.
+    /// </summary>
+    private ScaleRange SizeDomain(PlotSpec spec, int ahead)
     {
         var inner = _size.Inner;
         if (inner is TimeScaleSpec { Domain: { } time })
         {
-            _size.Domain = ScaleRange.FromInteger(time.Min, time.Max);
-            return;
+            return ScaleRange.FromInteger(time.Min, time.Max);
         }
 
         if (inner.GivenDomain is { } domain)
         {
-            _size.Domain = _size.Transform is null
+            return _size.Transform is null
                 ? ScaleRange.FromDouble(domain.Min, domain.Max)
                 : Mapped(_size.Transform, domain.Min, domain.Max, string.Empty, string.Empty);
-            return;
         }
 
         _sink.Reset();
         for (var i = 0; i < spec.Layers.Count; i++)
         {
-            if (Failed(i) || spec.Layers[i] is not PointLayerSpec { SizeBy: { } reference })
+            var next = LayerAhead(i, ahead);
+            if ((next is null && Failed(i)) || (next ?? spec.Layers[i]) is not PointLayerSpec { SizeBy: { } reference })
             {
                 continue;
             }
@@ -1653,12 +1659,15 @@ internal sealed partial class PlotPlan : IDisposable
             catch (Exception exception) when (!Waits)
             {
                 _sink.Restore(before);
-                Fail(i, exception);
+                if (ahead < 0)
+                {
+                    Fail(i, exception);
+                }
             }
         }
 
         // The layers left in the sink each passed CheckDomain, so this throws only while the plan waits.
-        _size.Domain = FromSink(inner, _size.Transform);
+        return FromSink(inner, _size.Transform);
     }
 
     /// <summary>
@@ -1794,21 +1803,22 @@ internal sealed partial class PlotPlan : IDisposable
     /// Learns the color domain (design §4.2, row G7c): the inner scale's given one, or the union of the ranges of the layers'
     /// numeric color columns, by the rules of a position scale.
     /// </summary>
-    private void LearnColor(PlotSpec spec)
+    private void LearnColor(PlotSpec spec) => _color.Domain = ColorDomain(spec, -1);
+
+    /// <summary>Returns the color domain before nice, now or ahead of a swap as <see cref="SizeDomain"/> does.</summary>
+    private ScaleRange ColorDomain(PlotSpec spec, int ahead)
     {
         var inner = _color.Inner!;
         if (inner is TimeScaleSpec { Domain: { } time })
         {
-            _color.Domain = ScaleRange.FromInteger(time.Min, time.Max);
-            return;
+            return ScaleRange.FromInteger(time.Min, time.Max);
         }
 
         if (inner.GivenDomain is { } domain)
         {
-            _color.Domain = _color.Transform is null
+            return _color.Transform is null
                 ? ScaleRange.FromDouble(domain.Min, domain.Max)
                 : Mapped(_color.Transform, domain.Min, domain.Max, string.Empty, string.Empty);
-            return;
         }
 
         _sink.Reset();
@@ -1816,7 +1826,8 @@ internal sealed partial class PlotPlan : IDisposable
         // An index, not foreach: the interface's enumerator would be boxed on every layout.
         for (var i = 0; i < spec.Layers.Count; i++)
         {
-            if (Failed(i))
+            var next = LayerAhead(i, ahead);
+            if (next is null && Failed(i))
             {
                 continue;
             }
@@ -1824,25 +1835,30 @@ internal sealed partial class PlotPlan : IDisposable
             var before = _sink.Save();
             try
             {
-                LearnColor(spec, i);
+                LearnColor(spec, next ?? spec.Layers[i], i, next is null ? null : _standby[i]);
                 CheckDomain(inner, _color.Transform);
             }
             catch (Exception exception) when (!Waits)
             {
                 _sink.Restore(before);
-                Fail(i, exception);
+                if (ahead < 0)
+                {
+                    Fail(i, exception);
+                }
             }
         }
 
         // The layers left in the sink each passed CheckDomain, so this throws only while the plan waits.
-        _color.Domain = FromSink(inner, _color.Transform);
+        return FromSink(inner, _color.Transform);
     }
 
-    /// <summary>Adds a layer's ranges to the color domain: its color channels, its raster of numbers, its 2D bins' cells.</summary>
-    private void LearnColor(PlotSpec spec, int i)
+    /// <summary>
+    /// Adds a layer's ranges to the color domain: its color channels, its raster of numbers, its 2D bins' cells, those of the
+    /// plans that stand by when they are given.
+    /// </summary>
+    private void LearnColor(PlotSpec spec, LayerSpec layer, int i, LayerPlan[]? standby)
     {
         {
-            var layer = spec.Layers[i];
             foreach (var channel in (ReadOnlySpan<ColumnRef?>)[layer.ColorBy, layer.FillBy])
             {
                 if (channel is { } reference)
@@ -1858,9 +1874,9 @@ internal sealed partial class PlotPlan : IDisposable
             }
 
             // 2D bins add their cells' values (row G5c), every panel's (row G6b).
-            foreach (var panel in _panels)
+            for (var p = 0; p < (standby?.Length ?? _panels.Length); p++)
             {
-                if (panel.Layers[i] is StatPlan { CellValues: { } cells })
+                if ((standby is null ? _panels[p].Layers[i] : standby[p]) is StatPlan { CellValues: { } cells })
                 {
                     _sink.AddColumn(cells, CellsName);
                 }

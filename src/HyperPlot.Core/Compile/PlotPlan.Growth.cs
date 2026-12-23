@@ -17,6 +17,12 @@ internal sealed partial class PlotPlan
     // Each layer's own pin, or null for a layer that follows.
     private LayerPin?[] _pins = [];
 
+    // For each layer, the number of the group it is replaced with (design §4.8 "伸びる表", Issue #499 decision 44), or 0 for none.
+    private int[] _groups = [];
+
+    // The number of the last look for layers to make for more rows: those it starts, start together.
+    private long _growths;
+
     /// <summary>Gets the number of rows the last compile read from the spec's table, if it grows: what its frame draws.</summary>
     internal long RowsRead { get; private set; }
 
@@ -122,13 +128,15 @@ internal sealed partial class PlotPlan
     /// <summary>
     /// Starts making the layers that do not follow over the frame's rows, beside the ones drawn (Issue #297 Decision 3). One
     /// making a layer: rows that come while it runs or stands by wait for the next, so that a table that never stops growing
-    /// still replaces what is drawn.
+    /// still replaces what is drawn. The layers of a group start together, over the same rows, once none of them is made or
+    /// stands by; one of them with no new rows too, whose codes the others' rows change.
     /// </summary>
     private void StartGrowth(PlotSpec spec)
     {
+        _growths++;
         for (var i = 0; i < _pins.Length; i++)
         {
-            if (_pins[i] is not { } pin || RowsRead <= Math.Max(pin.Rows, pin.Failed) || _remakes[i] is not null || _standby[i] is not null)
+            if (_pins[i] is not { } pin || _remakes[i] is not null || _standby[i] is not null || !Starts(i))
             {
                 continue;
             }
@@ -147,10 +155,123 @@ internal sealed partial class PlotPlan
                 continue;
             }
 
-            pin.Next = next;
+            (pin.Next, next.Layer, next.Growth) = (next, grown.Layers[i], _growths);
             _remakes[i] = new LayersMaking(this, grown, buildFacet: false, i);
             _store.Makings.Post(_remakes[i]!);
         }
+    }
+
+    /// <summary>
+    /// Returns whether a layer that is not being made is to be made for the frame's rows: it has new ones, or one of its group
+    /// has, and none of the group is still made or standing by from before.
+    /// </summary>
+    private bool Starts(int layer)
+    {
+        var pin = _pins[layer]!;
+        var starts = HasNew(pin);
+        if (_groups[layer] == 0 || RowsRead <= pin.Failed)
+        {
+            return starts;
+        }
+
+        for (var i = 0; i < _groups.Length; i++)
+        {
+            if (_groups[i] != _groups[layer])
+            {
+                continue;
+            }
+
+            if ((_remakes[i] is not null || _standby[i] is not null) && _pins[i]!.Next?.Growth != _growths)
+            {
+                return false;
+            }
+
+            starts |= HasNew(_pins[i]!);
+        }
+
+        return starts;
+
+        bool HasNew(LayerPin of) => RowsRead > Math.Max(of.Rows, of.Failed);
+    }
+
+    /// <summary>
+    /// Finds the layers that are replaced together (design §4.8 "伸びる表", Issue #499 decision 44): those with pins that learn
+    /// the same color or size scale, when one is a point layer, whose codes a swap of another would have made again. A layer
+    /// that learns both joins the layers of both. One that still follows the frame's rows has no codes, and is in none.
+    /// </summary>
+    private void FindGroups()
+    {
+        if (_groups.Length != _pins.Length)
+        {
+            _groups = new int[_pins.Length];
+        }
+
+        const int ByColor = 1;
+        const int BySize = 2;
+        var (joined, codes) = (false, 0);
+        for (var i = 0; i < _groups.Length; i++)
+        {
+            var layer = _pinned!.Layers[i];
+            var learned = 0;
+            if (_pins[i] is not null && !(LayerPlan.TakesAnIndex(layer) && RowsRead <= LayerPlan.MaxElements))
+            {
+                learned |= Color?.Inner is { } color && Learns(color) && (layer.ColorBy ?? layer.FillBy) is not null ? ByColor : 0;
+                learned |= Color?.Inner is { } cells && Learns(cells) && layer.Stat is Bin2DStatSpec ? ByColor : 0;
+                learned |= Size is { } size && Learns(size.Inner) && layer is PointLayerSpec { SizeBy: not null } ? BySize : 0;
+            }
+
+            _groups[i] = learned;
+            joined |= learned == (ByColor | BySize);
+            codes |= layer is PointLayerSpec ? learned : 0;
+        }
+
+        for (var i = 0; i < _groups.Length; i++)
+        {
+            _groups[i] =
+                joined && _groups[i] != 0 ? ByColor | BySize
+                : (_groups[i] & codes) != 0 ? _groups[i]
+                : 0;
+        }
+    }
+
+    /// <summary>
+    /// Returns the layer that will be at a position once the one that stands by at <paramref name="ahead"/> is swapped in: its
+    /// own and those of its group; null for a layer that stays, and for -1.
+    /// </summary>
+    private LayerSpec? LayerAhead(int layer, int ahead) =>
+        ahead >= 0 && (layer == ahead || (_groups[ahead] != 0 && _groups[layer] == _groups[ahead])) ? _pins[layer]?.Next?.Layer : null;
+
+    /// <summary>
+    /// Returns whether a layer that could be swapped in waits for its group (Issue #499 decision 44): until each of the group
+    /// that is made or stands by can be, for at most <see cref="Trial.Longest"/> from when the first could.
+    /// </summary>
+    private bool WaitsForGroup(int layer)
+    {
+        if (Waits || layer >= _groups.Length || _groups[layer] == 0 || _pins[layer]!.Next is null || _trials[layer].Fails)
+        {
+            return false;
+        }
+
+        var tick = _context.Images.Tick;
+        var waits = false;
+        for (var i = 0; i < _groups.Length; i++)
+        {
+            if (_groups[i] != _groups[layer] || _pins[i]!.Next is null || _trials[i].Fails)
+            {
+                continue;
+            }
+
+            if (!_trials[i].IsNow)
+            {
+                waits = true;
+            }
+            else if (_trials[i].Since is { } since && tick.Time.GetElapsedTime(since, tick.Now) > Trial.Longest)
+            {
+                return false;
+            }
+        }
+
+        return waits;
     }
 
     /// <summary>Notes that the making for more rows failed, so that it is tried again only when still more come.</summary>
@@ -203,6 +324,12 @@ internal sealed partial class PlotPlan
             get => Table.Rows!.Count;
             set => Table.Rows!.Count = value;
         }
+
+        /// <summary>Gets or sets the layer over the pin, from its making on: what the scales learn from ahead of the swap; null before.</summary>
+        public LayerSpec? Layer { get; set; }
+
+        /// <summary>Gets or sets the look that started the making over the pin.</summary>
+        public long Growth { get; set; }
 
         /// <summary>Gets or sets the pin the layer being made, or standing by, was made over.</summary>
         public LayerPin? Next { get; set; }

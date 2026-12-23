@@ -922,6 +922,33 @@ internal sealed partial class PlotGuides
     }
 
     /// <summary>
+    /// Returns the domain the color bar would widen a learned one to (design §4.8 "伸びる表"), with its length and its labels'
+    /// style as the last layout made them: what the next layout gives a color scale unless the plot's height or its theme
+    /// changes. The ticks are chosen on an axis of the caller's, and again only for other inputs. Allocates only to grow the
+    /// axis's buffers.
+    /// </summary>
+    internal ScaleRange WidenColor(TickAxis axis, ContinuousScaleSpec inner, IScale? transform, in ScaleRange domain, Theme theme)
+    {
+        var spacing = theme.TickSpacingY * _scale;
+        var (style, lineHeight) = (ColorBar.Style, ColorBar.LineHeight);
+        if (
+            !ReferenceEquals(axis.Scale, inner)
+            || !ReferenceEquals(axis.Transform, transform)
+            || axis.Domain != domain
+            || axis.Length != ColorBarLength
+            || axis.Spacing != spacing
+            || axis.LineHeight != lineHeight
+            || axis.Style != style
+        )
+        {
+            axis.Text = _text;
+            Prepare(axis, new AxisScale(inner), transform, domain, ColorBarLength, theme.TickSpacingY, style, lineHeight, theme, legend: true);
+        }
+
+        return axis.FinalDomain;
+    }
+
+    /// <summary>
     /// Chooses the size legend's rows (design §4.6 "大きさの凡例", row R3f) and returns its width: the values of the size
     /// axis's ticks inside the domain, from 3 to 5 of them, each a circle of its diameter and its label. The ticks are chosen
     /// for about 4 over the axis, then for more when fewer than 3 lie in the domain. A domain of no width has one row.

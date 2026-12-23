@@ -36,6 +36,9 @@ internal sealed class SizeScale
         }
     }
 
+    /// <summary>Makes this scale map as another does, over its domain. Allocates nothing.</summary>
+    public void Take(SizeScale other) => (Spec, _inner, Transform, Domain) = (other.Spec, other._inner, other.Transform, other.Domain);
+
     /// <summary>
     /// Returns the diameter of a value in data units, in DIPs (design §4.2): the area is linear from the domain's low end to
     /// its high end, and a value outside takes the end's size. NaN for a value that is NaN or does not map.
