@@ -78,11 +78,16 @@ internal sealed partial class PlotPlan
         for (var i = 0; i < pins.Length; i++)
         {
             var layer = layers[i];
-            if (kept is not null && layer is not null && !LayerPlan.ChannelsDiffer(kept[i], layer, _previousChannels, _channels))
+            if (
+                kept is not null
+                && layer is not null
+                && Pins(kept[i]) == Pins(layer)
+                && !LayerPlan.ChannelsDiffer(kept[i], layer, _previousChannels, _channels)
+            )
             {
                 pins[i] = _pins[i];
             }
-            else if (layer is PointLayerSpec || (layer is not null && ComputesOverAll(layer)))
+            else if (layer is not null && Pins(layer))
             {
                 pins[i] = new LayerPin(spec.Data, RowsRead);
             }
@@ -92,19 +97,22 @@ internal sealed partial class PlotPlan
         _pinned = Over(spec, i => pins[i]?.Table, _follow!);
     }
 
+    /// <summary>Returns whether a layer has a pin of its own: it does not follow the rows, or stops when it takes an index.</summary>
+    private static bool Pins(LayerSpec layer) => LayerPlan.TakesAnIndex(layer) || ComputesOverAll(layer);
+
     /// <summary>Returns whether a layer's elements come from all its rows (design §4.8 "伸びる表"): a stat's, or a stack's over a numeric x.</summary>
     private static bool ComputesOverAll(LayerSpec layer) => layer.Stat is not null || LayerPlan.Stacks(LayerPlan.PositionOf(layer));
 
     /// <summary>
-    /// Moves the counters to the frame's rows: the pin of the layers that follow, and each point layer's while it is on the CPU
-    /// path (design §5.5.2). A point layer that crosses 131,072 rows keeps its rows until its index is there.
+    /// Moves the counters to the frame's rows: the pin of the layers that follow, and each point or element layer's while it is
+    /// on the CPU path (design §5.5.2, §5.5.3). Such a layer that crosses 131,072 rows keeps its rows until its index is there and has something to draw.
     /// </summary>
     private void FollowRows()
     {
         _follow!.Rows!.Count = RowsRead;
         for (var i = 0; i < _pins.Length; i++)
         {
-            if (_pins[i] is { } pin && _source!.Layers[i] is PointLayerSpec && RowsRead <= LayerPlan.MaxElements)
+            if (_pins[i] is { } pin && LayerPlan.TakesAnIndex(_source!.Layers[i]) && RowsRead <= LayerPlan.MaxElements)
             {
                 pin.Rows = RowsRead;
             }

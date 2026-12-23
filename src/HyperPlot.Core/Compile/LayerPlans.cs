@@ -146,15 +146,64 @@ internal abstract class LayerPlan
     /// only the run; a stat's edges and ranges come from <paramref name="source"/>, or from the run when it is null.
     /// </summary>
     public static LayerPlan Create(LayerSpec spec, PlanBuild build, RowRange rows, StatSource? source) =>
-        CreateMarked(Marked(spec), build, rows, source);
+        CreateMarked(Marked(spec, build.IsPolar), build, rows, source);
 
     /// <summary>
-    /// Returns a layer's spec with the index path marked on a point layer of more than 131,072 rows (design §5.5.2). The
-    /// rows are counted before any split, so that every part takes the layer's path: a part cannot tell from its own rows.
-    /// A facet marks the layer before it maps the layer's columns onto a panel's gathered ones, which are shorter.
+    /// Returns a layer's spec with the index path marked on a point layer of more than 131,072 rows (design §5.5.2), and on a
+    /// layer that draws an element a row of as many (<see cref="IndexesElements"/>) but in polar coordinates. The rows are
+    /// counted before any split, so that every part takes the layer's path: a part cannot tell from its own rows. A facet
+    /// marks the layer before it maps the layer's columns onto a panel's gathered ones, which are shorter.
     /// </summary>
-    public static LayerSpec Marked(LayerSpec spec) =>
-        spec is PointLayerSpec { Indexed: false } point && point.X.Column.Length > MaxElements ? point with { Indexed = true } : spec;
+    public static LayerSpec Marked(LayerSpec spec, bool isPolar) =>
+        !spec.Indexed && (spec is PointLayerSpec point ? point.X.Column.Length > MaxElements : !isPolar && IndexesElements(spec))
+            ? spec with
+            {
+                Indexed = true,
+            }
+            : spec;
+
+    /// <summary>
+    /// Returns whether a layer draws an element a row and has more than 131,072 rows (design §5.5.3 "行 R3e3 の大きなデータの道"):
+    /// rects and segments, and bars, rules, and error bars colored one by one by a number. Allocates nothing.
+    /// </summary>
+    public static bool IndexesElements(LayerSpec spec) => ElementRows(spec) > MaxElements;
+
+    /// <summary>
+    /// Returns whether a layer is drawn from an index once it has more than 131,072 rows, whatever its rows now: points, and
+    /// the layers of <see cref="IndexesElements"/>. Over a table that grows, such a layer keeps its rows while its index is
+    /// built (design §4.8 "伸びる表").
+    /// </summary>
+    public static bool TakesAnIndex(LayerSpec spec) => spec is PointLayerSpec || ElementColumn(spec) is not null;
+
+    /// <summary>
+    /// Throws for a layer in polar coordinates of more rects or segments than it draws, or of more bars, rules, or error bars
+    /// over categories colored by a number, whose rows are counted here (design §5.5.3, Issue #504 Decision 7). Those over
+    /// numbers are counted in view.
+    /// </summary>
+    private static void CheckPolarElements(LayerSpec layer, int index)
+    {
+        if (IndexesElements(layer) && (layer is RectLayerSpec or SegmentLayerSpec || CategoricalX(layer) is not null))
+        {
+            throw new InvalidOperationException(
+                $"Layer {index} has {ElementRows(layer)} elements in polar coordinates; at most {MaxElements} are drawn there one by one (design §5.5.3). Cartesian coordinates draw more, as a density."
+            );
+        }
+    }
+
+    // The rows of a layer that draws an element a row, or 0 for any other.
+    private static long ElementRows(LayerSpec spec) => ElementColumn(spec)?.Length ?? 0;
+
+    // A column of a layer that draws an element a row, or null for any other.
+    private static Column? ElementColumn(LayerSpec spec) =>
+        spec.Stat is not null ? null
+        : spec is RectLayerSpec rect ? rect.XMin.Column
+        : spec is SegmentLayerSpec segment ? segment.X.Column
+        : spec is BarLayerSpec or RuleLayerSpec or ErrorBarLayerSpec
+        && (spec.FillBy ?? spec.ColorBy) is { Column: { } colors and not CategoricalColumn }
+        && !SplitPlan.Splits(spec)
+        && !Stacks(PositionOf(spec))
+            ? colors
+        : null;
 
     private static LayerPlan CreateMarked(LayerSpec spec, PlanBuild build, RowRange rows, StatSource? source) =>
         spec.Stat is not null ? new StatPlan(spec, build, rows, source)
@@ -171,6 +220,7 @@ internal abstract class LayerPlan
         {
             LineLayerSpec { Z: not null } line => new Line3DPlan(line, rows),
             PointLayerSpec { Z: not null } point => new Point3DPlan(point, rows),
+            { Indexed: true } and not PointLayerSpec => new IndexedElementPlan(spec, build, rows),
             LineLayerSpec { X.Column: CategoricalColumn } line => new CategoryLinePlan(line, rows),
             LineLayerSpec line => new LinePlan(line, build, rows),
             StepLayerSpec { X.Column: CategoricalColumn } step => new CategoryLinePlan(step, rows),
@@ -412,6 +462,15 @@ internal abstract class LayerPlan
                 throw new ArgumentNullException(nameof(layer), $"The Geom of layer {index} is null.");
             default:
                 break;
+        }
+
+        if ((uint)IndexedElementPlan.DrawOf(layer) > (uint)ElementDraw.Density)
+        {
+            throw new ArgumentOutOfRangeException(
+                $"Layers[{index}].Draw",
+                IndexedElementPlan.DrawOf(layer),
+                $"The Draw of layer {index} is not a named ElementDraw value."
+            );
         }
 
         ValidateColor(data, layer, index, buffer);
@@ -775,8 +834,7 @@ internal abstract class LayerPlan
     /// <summary>
     /// Throws unless a layer's color channels are ones rows G7c and R3e4 draw (design §4.1): a column of the table as long as
     /// the layer's elements; categories on any geom but a user's, at most 256 of them; numbers on bars, rects, points, rules,
-    /// segments, and error bars, over categories on at most 131,072 rows; and no constant color beside the channel that colors
-    /// the same thing.
+    /// segments, and error bars; and no constant color beside the channel that colors the same thing.
     /// </summary>
     private static void ValidateColor(DataTable data, LayerSpec layer, int index, Span<ColumnRef> buffer)
     {
@@ -833,14 +891,6 @@ internal abstract class LayerPlan
                         $"Layer {index} splits {x.CategoryCount} categories of x by {categories.CategoryCount} of {name}; the cells of bars, error bars, rules, lines, and steps over categories split by color hold at most {MaxCategoryCells} (2^24) of them (design §5.5.3)."
                     );
                 }
-            }
-            else if (layer is BarLayerSpec or RuleLayerSpec or ErrorBarLayerSpec && CategoricalX(layer) is not null && column.Length > MaxElements)
-            {
-                // Bars, rules, and error bars over categories colored by numbers are an element a row (design §4.1, Issue #810
-                // Decision 4): their rows are counted here.
-                throw new InvalidOperationException(
-                    $"Layer {index} has {column.Length} rows of {(layer is BarLayerSpec ? "bars" : layer is RuleLayerSpec ? "rules" : "error bars")} over categories colored one by one by a number; at most {MaxElements} are drawn so (design §4.1). Row R3e3 draws more as a density."
-                );
             }
             else if (layer is not (BarLayerSpec or RectLayerSpec or PointLayerSpec or RuleLayerSpec or SegmentLayerSpec or ErrorBarLayerSpec))
             {
@@ -1231,6 +1281,15 @@ internal abstract class LayerPlan
     /// a plot without the layer keeps none of its code.
     /// </summary>
     public virtual bool RecordedProvisional => false;
+
+    /// <summary>
+    /// Gets a value indicating whether the last recording drew the layer, a stand-in for its view included, with no part of it
+    /// left out: new plans that stand by take the place of the drawn ones only then (design §4.8 "伸びる表").
+    /// </summary>
+    internal virtual bool HasDrawing => !RecordedProvisional;
+
+    /// <summary>Gets the choice between raw points and a density of a point layer on the index path, which its parts share; null for others.</summary>
+    internal virtual DensitySwitch? Choice => null;
 
     /// <summary>
     /// Gets the least share of the points of a block the last recording drew (design §5.5.2 "`Points` と予算"): below 1 for a
@@ -1676,20 +1735,13 @@ internal abstract class LayerPlan
     /// <exception cref="ArgumentException">More points than 131,072 over a column that no index is built over.</exception>
     public static void CheckRows(DataTable data, LayerSpec layer, int index, CoordSpec? coord)
     {
-        switch (layer)
+        if (layer is PointLayerSpec point)
         {
-            // 2D bins draw a rect a cell with values, bounded when the bins are chosen (row G5c).
-            case RectLayerSpec { Stat: not Bin2DStatSpec } rect:
-                CheckCount(rect.XMin.Column.Length, index);
-                break;
-            case SegmentLayerSpec segment:
-                CheckCount(segment.X.Column.Length, index);
-                break;
-            case PointLayerSpec point:
-                CheckPointRows(data, point, index, coord);
-                break;
-            default:
-                break;
+            CheckPointRows(data, point, index, coord);
+        }
+        else if (coord is PolarCoordSpec)
+        {
+            CheckPolarElements(layer, index);
         }
     }
 
@@ -1735,16 +1787,6 @@ internal abstract class LayerPlan
         }
 
         CheckStored(data, point.Y, index, "the y of a point layer of more than 131,072 rows");
-    }
-
-    private static void CheckCount(long count, int layer)
-    {
-        if (count > MaxElements)
-        {
-            throw new InvalidOperationException(
-                $"Layer {layer} has {count} elements; a segment or a rect layer draws at most {MaxElements} (design §5.5.3). Row R3e3 draws more as a density."
-            );
-        }
     }
 }
 
@@ -1845,6 +1887,9 @@ internal sealed class PlanBuild(
 
     /// <summary>Gets or initializes what the point layers of one making share (row R3a): the makings of all panels pass one.</summary>
     public SpatialIndexing Indexing { get; init; } = new();
+
+    /// <summary>Gets a value indicating whether the plot is in polar coordinates, which draw no density of elements (row R3e3).</summary>
+    public bool IsPolar { get; init; }
 
     /// <summary>Gets the workers that split layers find their categories' runs and gather their rows on (row G7c).</summary>
     public PlotWorkerPool Pool => pool;
@@ -2038,7 +2083,12 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     private ScaleRange _yBoundaryDomain = ScaleRange.None;
     private IScale? _yBoundaryTransform;
 
-    public RenderList List => list;
+    /// <summary>Gets or sets the list the layers record into: the plan's, or one aside that no frame draws (design §4.8 "伸びる表").</summary>
+    public RenderList List
+    {
+        get => list;
+        set => list = value;
+    }
 
     /// <summary>Gets the M4 batch the layer being recorded reads its series' results from: its pair of scales' (row G6a).</summary>
     public M4Batch Batch { get; private set; } = batch;
