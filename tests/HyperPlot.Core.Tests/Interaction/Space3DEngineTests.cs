@@ -20,10 +20,11 @@ public sealed class Space3DEngineTests
     /// - An engine at 640 × 480 over three points in three dimensions, drawn once.
     ///
     /// Steps:
-    /// - Call ViewToPixel, SetView, and Select; zoom, pan, and reset the panel; hit at its middle and at its corner; draw.
+    /// - Call ViewToPixel, PixelToView, SetView, Select, and Measure; zoom, pan, and reset the panel; hit at its middle and at
+    ///   its corner; draw.
     ///
     /// Expected:
-    /// - ArgumentException from the first three. The view stays what it was, and no change is told. Both hits are the figure's.
+    /// - ArgumentException from the first five. The view stays what it was, and no change is told. Both hits are the figure's.
     ///   The frame draws the three points.
     /// </remarks>
     [Fact]
@@ -34,10 +35,7 @@ public sealed class Space3DEngineTests
         var changes = 0;
         engine.ViewChanged += (in ViewChange _) => changes++;
         var before = engine.CurrentView(Panel);
-        var range = ViewRange.FromValues(0, 1);
-        _ = Assert.Throws<ArgumentException>(() => engine.ViewToPixel(Panel, range, range));
-        _ = Assert.Throws<ArgumentException>(() => engine.Views.SetView(Panel, new PanelView2D(range, range)));
-        _ = Assert.Throws<ArgumentException>(() => engine.Select(Selection2D.Rectangle(Panel, range, range)));
+        AssertRefused(engine);
 
         engine.Views.ZoomAt(Panel, new Vector2(320, 240), 2, animate: false);
         engine.Views.Pan(Panel, new Vector2(20, 10));
@@ -51,6 +49,72 @@ public sealed class Space3DEngineTests
         {
             Assert.Equal(new HitArea(HitAreaKind.Figure, Panel), engine.HitArea(pixel));
         }
+    }
+
+    /// <summary>A panel too small for its box refuses the calls of two dimensions as well: its spec makes it three-dimensional, not its box.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The fixture's engine resized to 8 × 8, where its panel has no box, and drawn.
+    ///
+    /// Steps:
+    /// - Call ViewToPixel, PixelToView, SetView, Select, and Measure; hit at the middle; resize to 640 × 480 and draw.
+    ///
+    /// Expected:
+    /// - ArgumentException from each, and the hit is the figure's. The larger frame draws the three points.
+    /// </remarks>
+    [Fact]
+    public void Calls_PanelTooSmallForItsBox_AreRefused()
+    {
+        using var f = new Fixture();
+        var engine = f.Engine;
+        engine.Resize(8, 8, 1);
+        engine.RenderFrame();
+        Assert.Null(engine.Plan!.Guides.PanelAt(0).Box);
+        AssertRefused(engine);
+        Assert.Equal(new HitArea(HitAreaKind.Figure, Panel), engine.HitArea(new Vector2(4, 4)));
+        engine.Resize(640, 480, 1);
+        engine.RenderFrame();
+        Assert.Equal(3, engine.Plan!.List.Markers3D.Length);
+    }
+
+    /// <summary>A link of views passes over a panel in three dimensions (Issue #373 Decision 2), and the panels of two dimensions share theirs.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A figure of a line in two dimensions, the fixture's plot, and the line again, over the same x and the same linear
+    ///   scales; one group of View over all three.
+    ///
+    /// Steps:
+    /// - Zoom the first; draw.
+    ///
+    /// Expected:
+    /// - The third has the first's view. The second's is what it was, no change is told of it, and it draws its three points.
+    /// </remarks>
+    [Fact]
+    public void Links_OfViews_PassOverThreeDimensions()
+    {
+        using var f = new Fixture();
+        var t = f.Spec.Data;
+        var flat = Plot.Create(t).Line(t.Col<double>("x"), t.Col<double>("z")).Build();
+        using var engine = new PlotEngine(new NullBackend(), 900, 300) { WaitsForIndexes = true };
+        engine.SetFigure(Figure.HConcat(flat, f.Spec, flat));
+        engine.RenderFrame();
+        var group = new LinkGroup(LinkKinds.View);
+        for (var plot = 0; plot < 3; plot++)
+        {
+            _ = group.Add(new PanelId(plot, 0));
+        }
+
+        engine.Links.Add(group);
+        var told = new List<int>();
+        engine.ViewChanged += (in ViewChange change) => told.Add(change.Panel.Plot);
+        var (full, space) = (engine.CurrentView(new PanelId(0, 0)), engine.CurrentView(new PanelId(1, 0)));
+        engine.Views.ZoomAt(new PanelId(0, 0), new Vector2(150, 150), 2, animate: false);
+        engine.RenderFrame();
+        Assert.NotEqual(full, engine.CurrentView(new PanelId(0, 0)));
+        Assert.Equal(engine.CurrentView(new PanelId(0, 0)), engine.CurrentView(new PanelId(2, 0)));
+        Assert.Equal(space, engine.CurrentView(new PanelId(1, 0)));
+        Assert.DoesNotContain(1, told);
+        Assert.Equal(3, engine.Figure!.Plans[1].List.Markers3D.Length);
     }
 
     /// <summary>The summary for the accessibility API names the z axis, its title, and its range (requirement N-10).</summary>
@@ -171,6 +235,16 @@ public sealed class Space3DEngineTests
                 Assert.Equal((0.0, rows - 1.0), (full.LowValue, full.HighValue));
             }
         }
+    }
+
+    private static void AssertRefused(PlotEngine engine)
+    {
+        var range = ViewRange.FromValues(0, 1);
+        _ = Assert.Throws<ArgumentException>(() => engine.ViewToPixel(Panel, range, range));
+        _ = Assert.Throws<ArgumentException>(() => engine.PixelToView(Panel, new Vector2(4, 4)));
+        _ = Assert.Throws<ArgumentException>(() => engine.Views.SetView(Panel, new PanelView2D(range, range)));
+        _ = Assert.Throws<ArgumentException>(() => engine.Select(Selection2D.Rectangle(Panel, range, range)));
+        _ = Assert.Throws<ArgumentException>(() => engine.Measure(Measurement2D.OfRange(Panel, range)));
     }
 
     private sealed class Fixture : IDisposable

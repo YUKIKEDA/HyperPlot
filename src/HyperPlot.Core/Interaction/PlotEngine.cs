@@ -950,13 +950,7 @@ public sealed partial class PlotEngine : IDisposable
     internal bool TryVisibleY(PanelId panel, in ViewRange x, out ViewRange y)
     {
         y = default;
-        if (
-            panel.Plot < 0
-            || panel.Plot >= PlotCount
-            || PlanOf(panel.Plot) is not { Facet: null } plan
-            || panel.Panel != 0
-            || SpecOf(panel.Plot).Coord is Cartesian3DCoordSpec
-        )
+        if (panel.Plot < 0 || panel.Plot >= PlotCount || PlanOf(panel.Plot) is not { Facet: null } plan || panel.Panel != 0 || IsSpace(panel.Plot))
         {
             return false;
         }
@@ -974,15 +968,18 @@ public sealed partial class PlotEngine : IDisposable
 
     /// <summary>
     /// Throws when a panel is three-dimensional (row K1): its pixels do not stand for one x and one y (Issue #509 Decision
-    /// 27). Row K1d gives such a panel its own view, tools, and hits.
+    /// 27). Row K1d gives such a panel its own view, tools, and hits. The spec decides, not the box placed: a panel too small
+    /// for a box has none.
     /// </summary>
     private void ThrowIfSpace(PanelId panel, string what, string parameter)
     {
-        if (PanelOf(panel).Box is not null)
+        if (IsSpace(panel.Plot))
         {
             throw new ArgumentException($"A three-dimensional panel takes no {what} of two dimensions (design §13.2).", parameter);
         }
     }
+
+    private bool IsSpace(int plot) => SpecOf(plot).Coord is Cartesian3DCoordSpec;
 
     internal bool Flipped(PanelId panel) => PlanOf(panel.Plot).Guides.Flipped;
 
@@ -1430,7 +1427,7 @@ public sealed partial class PlotEngine : IDisposable
             {
                 // A panel in three dimensions is the figure's space until row K1d brings its tools: those of two dimensions
                 // act on a panel alone.
-                return new HitArea(g.Box is null ? HitAreaKind.Panel : HitAreaKind.Figure, new PanelId(plot, p));
+                return new HitArea(IsSpace(plot) ? HitAreaKind.Figure : HitAreaKind.Panel, new PanelId(plot, p));
             }
         }
 
@@ -1447,7 +1444,7 @@ public sealed partial class PlotEngine : IDisposable
         }
 
         // The axes of three dimensions lie inside their panels.
-        if (guides.PanelAt(0).Box is not null)
+        if (IsSpace(plot))
         {
             return new HitArea(HitAreaKind.Figure, new PanelId(plot, 0));
         }

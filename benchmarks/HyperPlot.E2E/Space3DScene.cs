@@ -20,20 +20,23 @@ internal static class Space3DScene
     /// <param name="args">
     /// line or point; walk (random walks inside the box) or face (a walk whose x goes in and out of a face of the box at each
     /// row) or half (independent uniform rows, half of them in the box, so that nearly every segment crosses the panel and a
-    /// face); the width and the height; the layers; and the frames measured (600 by default).
+    /// face); the width and the height; the layers; the frames measured (600 by default); and, for a line, solid, dash, or a
+    /// number of series, which Group tells apart by runs of rows of one length (solid by default).
     /// </param>
     public static int Run(ReadOnlySpan<string> args)
     {
         if (args.Length < 5 || args[0] is not ("line" or "point") || args[1] is not ("walk" or "face" or "half"))
         {
-            Console.Error.WriteLine("space-3d <line|point> <walk|face|half> <width> <height> <layers> [frames]");
+            Console.Error.WriteLine("space-3d <line|point> <walk|face|half> <width> <height> <layers> [frames] [solid|dash|<series>]");
             return 2;
         }
 
         var (line, data) = (args[0] == "line", args[1]);
         var (width, height, layers, frames) = (Number(args[2]), Number(args[3]), Number(args[4]), args.Length > 5 ? Number(args[5]) : 600);
+        var stroke = args.Length > 6 ? args[6] : "solid";
+        var series = stroke is "solid" or "dash" ? 1 : Number(stroke);
         var columns = new List<Column<double>>();
-        var tables = DataTable.Create();
+        var tables = DataTable.Create().Add("series", Column.Categorical([.. Enumerable.Range(0, Rows).Select(i => $"s{(long)i * series / Rows}")]));
         for (var layer = 0; layer < layers; layer++)
         {
             var random = new Random(layer + 1);
@@ -55,7 +58,13 @@ internal static class Space3DScene
         for (var layer = 0; layer < layers; layer++)
         {
             var (x, y, z) = (table.Col<double>($"x{layer}"), table.Col<double>($"y{layer}"), table.Col<double>($"z{layer}"));
-            _ = line ? builder.Line(x, y, z, l => l.Width(2)) : builder.Point(x, y, z, p => p.Size(4));
+            _ = line ? builder.Line(x, y, z, l => Stroke(l.Width(2))) : builder.Point(x, y, z, p => p.Size(4));
+        }
+
+        void Stroke(LineBuilder l)
+        {
+            _ = stroke == "dash" ? l.Dash(new LineDash(8, 4)) : l;
+            _ = series > 1 ? l.Group(table.Cat("series")) : l;
         }
 
         var spec = builder
@@ -120,7 +129,7 @@ internal static class Space3DScene
         var timed = Enumerable.Range(Warmup, frames).Where(f => !double.IsNaN(gpu[f])).ToArray();
         var list = engine.Plan!.List;
         Print(
-            $"{args[0]} {args[1]} {width}x{height} layers={layers} rows={Rows} warp={backend.IsWarp} frames={timed.Length}/{frames} allocated={allocated} bytes segments={list.Segments3D.Length} markers={list.Markers3D.Length} other_cores={others:F2} own_cores={own:F2}"
+            $"{args[0]} {args[1]} {stroke} {width}x{height} layers={layers} rows={Rows} warp={backend.IsWarp} frames={timed.Length}/{frames} allocated={allocated} bytes segments={list.Segments3D.Length} markers={list.Markers3D.Length} other_cores={others:F2} own_cores={own:F2}"
         );
         Show("cpu", f => cpu[f]);
         Show("gpu", f => gpu[f]);
