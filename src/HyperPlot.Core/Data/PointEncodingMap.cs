@@ -21,18 +21,25 @@ internal sealed record PointEncodingMap(ColorAxis? Color, IScale? ColorTransform
     public static PointEncodingMap Of(ColorScale? color, SizeScale? size) => new(color?.Axis, color?.Transform, size?.Axis, size?.Transform);
 
     /// <summary>Writes the codes of points.</summary>
-    /// <param name="colors">The color values in data units, which are overwritten; empty without a color column.</param>
+    /// <param name="colors">The color values in data units; empty without a color column.</param>
+    /// <param name="mapped">A work area for the color values in the space of the scale, at least as long as <paramref name="codes"/>.</param>
     /// <param name="sizes">The size values in data units, which are overwritten; empty without a size column.</param>
     /// <param name="codes">Where the codes go.</param>
     /// <returns>The sum of the squares of the diameters of the drawn points, in DIPs squared: 0 without a size column.</returns>
-    public double Encode(Span<double> colors, Span<double> sizes, Span<uint> codes)
+    public double Encode(ReadOnlySpan<double> colors, Span<double> mapped, Span<double> sizes, Span<uint> codes)
     {
         // Every point has the least size until a column gives it another.
         codes.Fill(PointCode.SizeBits(0, 0, 0));
         if (Color is { } color)
         {
-            ColorTransform?.Forward(colors, colors);
             colors = colors[..codes.Length];
+            if (ColorTransform is { } transform)
+            {
+                mapped = mapped[..codes.Length];
+                transform.Forward(colors, mapped);
+                colors = mapped;
+            }
+
             for (var i = 0; i < codes.Length; i++)
             {
                 // As ColorScale.Of: a value that does not map, and the one value of a domain without a width, have no color.

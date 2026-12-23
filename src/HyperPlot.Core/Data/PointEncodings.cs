@@ -218,10 +218,11 @@ internal sealed class PointEncodings : WorkerIndex<PointEncodingSnapshot, PointE
 
     private MeanBuilder MakeMeans(PointEncodingBuild build)
     {
-        // P-8 counts the color column as source data beside x and y; a uniform column stores no values.
+        // P-8 counts the color column as source data beside x and y, once if it is one of them; a uniform column stores no
+        // values.
         var index = Points.Index;
         var rows = Math.Max(0, index.Input.Rows.EndIn(index.X.Length) - index.Input.Rows.Start);
-        var sourceBytes = rows * (index.RowBytes + (_color is UniformColumn ? 0L : _color!.KeyBytes));
+        var sourceBytes = rows * (index.RowBytes + (_color is UniformColumn || _color == index.X || _color == index.Y ? 0L : _color!.KeyBytes));
         return new MeanBuilder(Points, _color!, build, _tuning.RowsPerUnit, (long)Math.Floor(_tuning.TotalShare * sourceBytes));
     }
 
@@ -241,16 +242,6 @@ internal sealed class PointEncodings : WorkerIndex<PointEncodingSnapshot, PointE
             _color.ReadRows(rows, colors);
         }
 
-        // The range is found before the map: the means are of the values, not of what the scale makes of them.
-        var (least, greatest) = (double.PositiveInfinity, double.NegativeInfinity);
-        foreach (var value in colors)
-        {
-            if (double.IsFinite(value))
-            {
-                (least, greatest) = (Math.Min(least, value), Math.Max(greatest, value));
-            }
-        }
-
         var sizes = Span<double>.Empty;
         if (_size is not null)
         {
@@ -258,11 +249,24 @@ internal sealed class PointEncodings : WorkerIndex<PointEncodingSnapshot, PointE
             _size.ReadRows(rows, sizes);
         }
 
-        var squares = build.Map.Encode(colors, sizes, codes);
+        var squares = build.Map.Encode(colors, scratch.Mapped, sizes, codes);
         long drawn = 0;
-        foreach (var code in codes)
+
+        // The range is that of the values, not of what the scale makes of them, and of the drawn points alone: a value that the
+        // scale does not map, such as a marker of a missing one, would take the precision of every mean.
+        var (least, greatest) = (double.PositiveInfinity, double.NegativeInfinity);
+        for (var i = 0; i < codes.Length; i++)
         {
-            drawn += PointCode.IsDrawn(code) ? 1 : 0;
+            if (!PointCode.IsDrawn(codes[i]))
+            {
+                continue;
+            }
+
+            drawn++;
+            if (!colors.IsEmpty)
+            {
+                (least, greatest) = (Math.Min(least, colors[i]), Math.Max(greatest, colors[i]));
+            }
         }
 
         var before = scratch.Totals;

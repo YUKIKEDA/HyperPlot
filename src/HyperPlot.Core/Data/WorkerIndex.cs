@@ -218,7 +218,7 @@ internal abstract class WorkerIndex<TSnapshot, TBuild, TJob> : IDisposable
     /// <param name="empty">The snapshot.</param>
     private protected void Begin(TSnapshot empty) => _current = empty;
 
-    /// <summary>Makes a build.</summary>
+    /// <summary>Makes a build. The versions were read before: it may take the settings that <see cref="SettingsVersion"/> counts.</summary>
     /// <param name="sequence">The number of the build among the builds of the index.</param>
     /// <returns>The build.</returns>
     private protected abstract TBuild MakeBuild(long sequence);
@@ -421,7 +421,11 @@ internal abstract class WorkerIndex<TSnapshot, TBuild, TJob> : IDisposable
                     return;
                 }
 
+                // The versions are read before any value or setting, those that MakeBuild takes included, so that a change
+                // during the build shows at its end (rule 2).
+                var versions = VersionsNow();
                 build = MakeBuild(state >> KindBits);
+                build.Versions = versions;
 
                 // A disposal that began before the build was here found none to stop. Each side writes with a full
                 // barrier and then reads the other's word, so one of them sees the other: the build never runs on
@@ -433,8 +437,6 @@ internal abstract class WorkerIndex<TSnapshot, TBuild, TJob> : IDisposable
                     return;
                 }
 
-                // The versions are read before any value, so that a change during the build shows at its end (rule 2).
-                build.Versions = VersionsNow();
                 ran = FirstJob;
                 next = Allocate(build);
             }

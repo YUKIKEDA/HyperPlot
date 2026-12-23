@@ -61,8 +61,8 @@ internal sealed class PointEncodingBuild : IndexBuild<PointEncodingJob>
     /// <summary>What a run of the points holds.</summary>
     /// <param name="Drawn">The points that are drawn.</param>
     /// <param name="Squares">The sum of the squares of their diameters, in DIPs squared.</param>
-    /// <param name="Least">The least finite color value of the points, drawn or not, or +∞.</param>
-    /// <param name="Greatest">The greatest finite color value of the points, drawn or not, or −∞.</param>
+    /// <param name="Least">The least color value of the drawn points, or +∞.</param>
+    /// <param name="Greatest">The greatest color value of the drawn points, or −∞.</param>
     internal readonly record struct Totals(long Drawn, double Squares, double Least, double Greatest)
     {
         /// <summary>Gets the totals of no point.</summary>
@@ -78,6 +78,9 @@ internal sealed class PointEncodingBuild : IndexBuild<PointEncodingJob>
 
         /// <summary>Gets the color values of the points.</summary>
         public double[] Colors { get; } = new double[length];
+
+        /// <summary>Gets the color values in the space of the color scale.</summary>
+        public double[] Mapped { get; } = new double[length];
 
         /// <summary>Gets the size values of the points.</summary>
         public double[] Sizes { get; } = new double[length];

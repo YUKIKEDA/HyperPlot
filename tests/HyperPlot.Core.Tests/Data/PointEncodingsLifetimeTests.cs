@@ -106,6 +106,43 @@ public sealed class PointEncodingsLifetimeTests
         Assert.Throws<ArgumentException>(() => made.SetMap(other));
     }
 
+    /// <summary>A scale set while a build starts is the scale of the complete encodings: none is lost between the map and its version.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The complete encodings of 5,000 points, and two maps.
+    ///
+    /// Steps:
+    /// - 1,000 times: set the one map and ask for the snapshot, so that a worker starts a build; after 0 to 50 µs, by turns,
+    ///   set the other map; wait for the encodings.
+    ///
+    /// Expected:
+    /// - The snapshot has the other map each time.
+    /// </remarks>
+    [Fact]
+    public void SetMap_WhileABuildStarts_IsNeverLost()
+    {
+        using var column = Column.Wrap(Values());
+        using var rig = Rig();
+        var (first, second) = (Map(), PointEncodingMap.Of(EncodingRig.ColorsOf(Scale.Sequential(), 0, 2), null));
+        var made = rig.Build(new PointEncodingInput(column, null, first));
+        for (var i = 0; i < 1_000; i++)
+        {
+            made.SetMap(first);
+            made.Acquire().Release();
+            var began = TimeProvider.System.GetTimestamp();
+            while (TimeProvider.System.GetElapsedTime(began) < TimeSpan.FromMicroseconds(i % 51))
+            {
+                Thread.SpinWait(1);
+            }
+
+            made.SetMap(second);
+            Eventually.Completes(made.WhenComplete());
+            var snapshot = made.Acquire();
+            Assert.Equal(second, snapshot.Map);
+            snapshot.Release();
+        }
+    }
+
     /// <summary>A value that changes while the codes are written, or between the codes and the means, is there when the encodings are complete.</summary>
     /// <remarks>
     /// Preconditions:
