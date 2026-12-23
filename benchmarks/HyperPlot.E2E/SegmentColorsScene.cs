@@ -105,7 +105,7 @@ internal static class SegmentColorsScene
             var start = Stopwatch.GetTimestamp();
 
             // With nothing over the plot, the engine keeps no frame (design §5.4): each one records and draws the layer.
-            engine.RenderFrame();
+            engine.RenderFrame(Stopwatch.GetElapsedTime(0));
 
             cpu[f] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             allocated[f] = GC.GetAllocatedBytesForCurrentThread() - bytes;

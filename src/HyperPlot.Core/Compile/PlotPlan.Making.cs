@@ -266,6 +266,8 @@ internal sealed partial class PlotPlan
                     standby[p].Scan(_context);
                 }
 
+                standby[0].Choice?.ChooseAside(images.Stage);
+
                 whole = true;
                 for (var p = 0; p < panels; p++)
                 {

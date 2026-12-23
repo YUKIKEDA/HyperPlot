@@ -15,24 +15,15 @@ namespace HyperPlot;
 /// </summary>
 /// <remarks>One thread at a time: the frame's. After the parts' list has grown, a frame allocates nothing.</remarks>
 /// <param name="layer">The layer's number in the spec of the plans' making: a tie of the budget is broken by it.</param>
-internal sealed class DensitySwitch(int layer)
+internal sealed class DensitySwitch(int layer) : BudgetLayer(layer)
 {
-    /// <summary>
-    /// The share of each threshold under which a layer drawn as a density goes back to raw points (design §5.5.2
-    /// "入れ替わりを抑える"): of <see cref="PointLayerSpec.DensityThreshold"/>, of <see cref="PredictedTime.Threshold"/>, and
-    /// of the budget.
-    /// </summary>
-    internal const double Back = 0.8;
-
     private readonly List<IndexedPointPlan> _parts = [];
     private long _frame = -1;
     private long _entered = -1;
     private PointDraw _draw;
     private long _threshold = -1;
-    private bool _density;
     private PointLayerSpec? _point;
     private float _scale;
-    private double _timeScale = 1;
 
     // Whether the layer is in a polar plot (row R3e2), entered with its frame, and the steps a halving of the cache then.
     private bool _polar;
@@ -43,79 +34,6 @@ internal sealed class DensitySwitch(int layer)
 
     // The markers' diameter in physical pixels a Points or polar layer read last, for its terms at the step it draws.
     private double _diameter;
-
-    // What the panels' and the tick's sums read of the layer this frame (design §5.5.2 "重なる層の和", "tick の時間の和"): its
-    // two terms of the predicted time, with the largest bin and with four times it, whether it drew a density in the last
-    // frame, and whether every panel of the layer lets it go back.
-    private double _terms;
-    private double _termsAtFour;
-    private bool _wasDensity;
-    private bool _mayReturn;
-
-    // Why the layer became a density (design §5.5.2 "密度に替わった理由", Issue #759 decision 23), and its trial after it
-    // went back to raw points in a frame with a mark (design §5.5.2 "試しに戻す"): whether it is on a trial and when it
-    // started, whether the watch after the trial in which a density by the time is a miss is on, the wait before the next
-    // trial and when it started, and whether that wait is on. The times are of the tick's clock (FrameTick.Time).
-    private Reason _reason;
-    private bool _onTrial;
-    private long _trialStart;
-    private bool _watching;
-    private TimeSpan _wait;
-    private long _waitStart;
-    private bool _waiting;
-
-    /// <summary>How a layer takes part in the frame's choice (design §5.5.2 "予算", "重なる層の和").</summary>
-    internal enum Share
-    {
-        /// <summary>The layer reads no condition and draws no page: a density, or no full snapshot scanned.</summary>
-        None,
-
-        /// <summary>A <see cref="PointDraw.Points"/> layer: its bytes are in the budget's sum, and nothing changes its drawing.</summary>
-        Counted,
-
-        /// <summary>
-        /// An <see cref="PointDraw.Auto"/> layer that scanned a full snapshot: in the sums of its panels, which choose its
-        /// drawing from the last one, and then in the budget's sum while it draws raw points.
-        /// </summary>
-        Summed,
-    }
-
-    /// <summary>
-    /// The condition that made an <see cref="PointDraw.Auto"/> layer a density, which its way back reads (design §5.5.2 "密度
-    /// に替わった理由", Issue #759 decision 23).
-    /// </summary>
-    internal enum Reason
-    {
-        /// <summary>No density yet, or the spec changed since and the remembered drawing was forgotten.</summary>
-        None,
-
-        /// <summary>
-        /// A condition of the time: the layer's predicted time, or the tick's sum of the times. The way back compares the
-        /// panel's count with the threshold itself.
-        /// </summary>
-        Time,
-
-        /// <summary>The cap on the points (a panel's sum of the counts) or the budget. The way back compares the count with 0.8 times the threshold.</summary>
-        CountOrBudget,
-    }
-
-    /// <summary>Gets the layer's number in the spec of the plans' making.</summary>
-    public int Layer => layer;
-
-    /// <summary>Gets the number of the layer's plot in its figure, 0 for a plot alone, as the frame's scan entered it.</summary>
-    public int Plot { get; private set; }
-
-    /// <summary>Gets a value indicating whether the layer draws a density this frame. Valid after <see cref="Choose"/>.</summary>
-    public bool Density => _density;
-
-    /// <summary>
-    /// Gets the bytes the layer needs as raw points this frame (design §5.5.2 "予算"): the parts' that scanned a full
-    /// snapshot, summed, whatever the layer draws; 0 for a <see cref="PointDraw.Density"/> layer, whose scan walks no cell.
-    /// </summary>
-    public long Needed { get; private set; }
-
-    /// <summary>Gets how the layer takes part in the choice of the frame it last read its conditions for.</summary>
-    internal Share Role { get; private set; }
 
     /// <summary>
     /// Gets the upper count of the points the layer draws the last choice read, summed over the parts: those in the view, and
@@ -136,51 +54,8 @@ internal sealed class DensitySwitch(int layer)
     /// <summary>Gets the largest bin the last choice read, the greatest of the parts', in points a physical pixel. Tests only.</summary>
     internal double LastLargestBin { get; private set; }
 
-    /// <summary>
-    /// Gets the predicted time of drawing the layer as raw points the last choice read, in ms, times the machine's
-    /// <see cref="RecordContext.GpuTimeScale"/>: the user's <see cref="FrameTick.GpuTimeScale"/> times the clock's ratio in a
-    /// frame with a mark (design §5.5.2 "クロックを追う比"); 0 when it read none.
-    /// </summary>
-    internal double LastTime { get; private set; }
-
     /// <summary>Gets the predicted time the last choice read with four times the largest bin, in ms, times the machine's scale. Tests only.</summary>
     internal double LastTimeAtFourBins { get; private set; }
-
-    /// <summary>
-    /// Gets the terms of the predicted time past the fixed one, at the reference machine's speed (not times the time scale),
-    /// which the tick's sum adds (<see cref="PredictedTime.Terms(double, double, double, double, double, double)"/>).
-    /// </summary>
-    internal double Terms => _terms;
-
-    /// <summary>Gets the same terms with four times the largest bin.</summary>
-    internal double TermsAtFour => _termsAtFour;
-
-    /// <summary>Gets the machine's time scale the layer was entered with, which the tick's sum takes (design §5.5.2 "ほかの機械").</summary>
-    internal double TimeScale => _timeScale;
-
-    /// <summary>
-    /// Gets a value indicating whether a <see cref="Share.Summed"/> layer drew a density in the last frame and so may go
-    /// back this frame (design §5.5.2 "重なる層の和" "戻り"), rather than be made a density.
-    /// </summary>
-    internal bool WasDensity => _wasDensity;
-
-    /// <summary>Gets a value indicating whether every panel's counts' sum of the layer has let it go back so far this frame.</summary>
-    internal bool MayReturn => _mayReturn;
-
-    /// <summary>
-    /// Gets the condition that last made the layer a density (design §5.5.2 "密度に替わった理由"): kept until it becomes one
-    /// again, through a new <see cref="FrameTick.GpuTimeScale"/> too; <see cref="Reason.None"/> after a new spec.
-    /// </summary>
-    internal Reason Why => _reason;
-
-    /// <summary>Gets a value indicating whether the layer is on a trial (design §5.5.2 "試しに戻す"). Tests only.</summary>
-    internal bool OnTrial => _onTrial;
-
-    /// <summary>
-    /// Gets the wait before the next trial after the last miss (design §5.5.2 "次に試すまでの間"): zero before any miss and
-    /// after a hit. Tests only.
-    /// </summary>
-    internal TimeSpan Wait => _wait;
 
     /// <summary>
     /// Gets the step a <see cref="PointDraw.Points"/> layer draws at (design §5.5.2 "`Points` と予算" "段"): 0 for every
@@ -204,12 +79,12 @@ internal sealed class DensitySwitch(int layer)
     public int DrawnStep => Math.Max(0, Math.Max(Step, TimeStep));
 
     /// <summary>
-    /// Returns the terms of the predicted time past the fixed one, in ms, of a <see cref="Share.Counted"/> layer at the step
+    /// Returns the terms of the predicted time past the fixed one, in ms, of a <see cref="BudgetLayer.Share.Counted"/> layer at the step
     /// it draws, s of its count and of its largest bin (design §5.5.2 "比を取るフレーム", Issue #806 Decision 5): the
     /// reference machine's, no scale; null at the step past the least, which draws no point.
     /// </summary>
     /// <param name="perHalving">The steps a halving (<see cref="ResidencyCache.StepsPerHalving"/>).</param>
-    internal double? DrawnTerms(int perHalving)
+    internal override double? DrawnTerms(int perHalving)
     {
         var step = DrawnStep;
         if (step > PointPages.LeastStep(perHalving))
@@ -231,7 +106,7 @@ internal sealed class DensitySwitch(int layer)
     /// <param name="share">The share f of the frame: the room left over the bytes every plan's Points layers need.</param>
     /// <param name="perHalving">The steps a halving (<see cref="ResidencyCache.StepsPerHalving"/>).</param>
     /// <param name="band">The share of f that goes up a step (<see cref="ResidencyCache.StepBand"/>, 0.8).</param>
-    internal void Thin(double share, int perHalving, double band)
+    internal override void Thin(double share, int perHalving, double band)
     {
         var at = PointPages.StepFor(share, perHalving);
         var up = PointPages.StepFor(band * share, perHalving);
@@ -254,7 +129,7 @@ internal sealed class DensitySwitch(int layer)
         var frame = context.Images.Stage;
         if (_entered != frame)
         {
-            (_entered, _point, _scale, _timeScale, Plot) = (frame, point, context.Scale, context.GpuTimeScale, context.Plot);
+            (_entered, _point, _scale, TimeScale, Plot) = (frame, point, context.Scale, context.GpuTimeScale, context.Plot);
             (_polar, _perHalving) = (context.Polar, context.Images.StepsPerHalving);
             context.Budget.Enter(this);
         }
@@ -273,135 +148,44 @@ internal sealed class DensitySwitch(int layer)
         var frame = context.Images.Stage;
         if (frame != _frame && Gather(frame, point, context.Scale, context.GpuTimeScale) == Share.Summed)
         {
-            _density = Next(_wasDensity, LastCount, _threshold, LastTime, LastTimeAtFourBins, _reason == Reason.Time);
-            if (_density && !_wasDensity)
+            Density = Next(WasDensity, LastCount, _threshold, LastTime, LastTimeAtFourBins, Why == Reason.Time);
+            if (Density && !WasDensity)
             {
-                _reason = LastCount > _threshold ? Reason.CountOrBudget : Reason.Time;
+                Why = LastCount > _threshold ? Reason.CountOrBudget : Reason.Time;
             }
         }
 
-        return _density;
+        return Density;
     }
 
     /// <summary>
     /// Takes the drawing and the step that the layer to be replaced has in a frame, and what they came from: a layer that
     /// stands by gets ready what it will draw, and the budget's next choice goes on from there (design §4.8 "伸びる表").
     /// </summary>
-    /// <param name="drawn">The choice of the layer drawn, chosen for the frame.</param>
+    /// <param name="layer">The choice of the layer drawn, chosen for the frame.</param>
     /// <param name="frame">The cache's frame.</param>
-    internal void Follow(DensitySwitch drawn, long frame) =>
-        (_frame, _draw, _threshold, _density, _reason, Step, TimeStep) = (
-            frame,
-            drawn._draw,
-            drawn._threshold,
-            drawn._density,
-            drawn._reason,
-            drawn.Step,
-            drawn.TimeStep
-        );
+    internal override void Follow(BudgetLayer layer, long frame)
+    {
+        base.Follow(layer, frame);
+        if (layer is DensitySwitch drawn)
+        {
+            (_frame, _draw, _threshold, Density, Why, Step, TimeStep) = (
+                frame,
+                drawn._draw,
+                drawn._threshold,
+                drawn.Density,
+                drawn.Why,
+                drawn.Step,
+                drawn.TimeStep
+            );
+        }
+    }
 
     /// <summary>
     /// Reads the layer's conditions for the frame it was entered in, from the spec and the scales entered with it; a
-    /// <see cref="Share.Summed"/> layer keeps the last frame's drawing until its panels and the budget choose.
+    /// <see cref="BudgetLayer.Share.Summed"/> layer keeps the last frame's drawing until its panels and the budget choose.
     /// </summary>
-    internal Share Gather(long frame) => Gather(frame, _point!, _scale, _timeScale);
-
-    /// <summary>
-    /// Makes a layer on raw points a density this frame: a panel's counts, the tick's times, or the budget's sum is over its
-    /// threshold. The condition is the layer's reason until it becomes a density again (design §5.5.2 "密度に替わった理由").
-    /// </summary>
-    /// <param name="reason">The condition: <see cref="Reason.Time"/> for the tick's times, the other for the counts or the budget.</param>
-    internal void Hold(Reason reason) => (_density, _reason) = (true, reason);
-
-    /// <summary>Makes a layer that drew a density in the last frame draw raw points this frame: its panels' counts, the tick's times, and the budget let it go back.</summary>
-    internal void Release() => _density = false;
-
-    /// <summary>Keeps the layer from going back this frame: one of its panels' counts' sums with it as raw points does not let it.</summary>
-    internal void Bar() => _mayReturn = false;
-
-    /// <summary>
-    /// Keeps a density in the wait after a missed trial from going back, in a frame with a mark (design §5.5.2 "次に試すまでの
-    /// 間"): within the wait it stays a density even when the way back lets it; after it, the wait is over.
-    /// </summary>
-    /// <param name="tick">The backend's tick, whose clock the wait is read by.</param>
-    /// <param name="now">The time of the frame's choice on the tick's clock.</param>
-    internal void StayInWait(FrameTick tick, long now)
-    {
-        if (!_waiting || Role != Share.Summed || !_density || !_wasDensity)
-        {
-            return;
-        }
-
-        if (tick.Time.GetElapsedTime(_waitStart, now) < _wait)
-        {
-            _mayReturn = false;
-        }
-        else
-        {
-            _waiting = false;
-        }
-    }
-
-    /// <summary>
-    /// Follows the layer's trial after the frame's choice, in a frame with a mark (design §5.5.2 "試しに戻す", "外れと当たり",
-    /// "次に試すまでの間", Issue #759 decisions 18, 33, and 36). A density that went back to raw points starts a trial of
-    /// <see cref="FrameTick.TrialTime"/>, whatever the ratio. A trial whose time ran out marks the tick
-    /// (<see cref="FrameTick.EndTrial"/>) and starts the watch of the same length: a density by the time in it is a miss,
-    /// which waits <see cref="FrameTick.TrialTime"/> at the first miss and twice the last wait at each further one, up to
-    /// <see cref="FrameTick.WaitCap"/>; raw points through it are a hit, after which the next wait is the first again. A
-    /// density during the trial cuts it short and marks nothing; one by the count or the budget is neither a miss nor a hit.
-    /// </summary>
-    /// <param name="tick">The backend's tick, which holds the values and the clock.</param>
-    /// <param name="now">The time of the frame's choice on the tick's clock.</param>
-    /// <returns>Whether the layer draws raw points on a trial this frame, which keeps the frame from giving a ratio.</returns>
-    internal bool Follow(FrameTick tick, long now)
-    {
-        var trial = tick.TrialTime;
-        if (_onTrial && tick.Time.GetElapsedTime(_trialStart, now) >= trial)
-        {
-            (_onTrial, _watching) = (false, true);
-            tick.EndTrial();
-        }
-
-        if (Role != Share.Summed)
-        {
-            return _onTrial && !_density;
-        }
-
-        if (_density)
-        {
-            // Made a density this frame: during the trial it cuts the trial short; in the watch by the time, a miss.
-            if (!_wasDensity)
-            {
-                if (_onTrial)
-                {
-                    _onTrial = false;
-                }
-                else if (_watching && _reason == Reason.Time && tick.Time.GetElapsedTime(_trialStart, now) < 2 * trial)
-                {
-                    _wait = _wait == TimeSpan.Zero ? trial : TimeSpan.FromTicks(Math.Min(2 * _wait.Ticks, tick.WaitCap.Ticks));
-                    (_waiting, _waitStart) = (true, now);
-                }
-
-                _watching = false;
-            }
-
-            return false;
-        }
-
-        if (_wasDensity)
-        {
-            (_onTrial, _trialStart, _watching) = (true, now, false);
-            return true;
-        }
-
-        if (_watching && tick.Time.GetElapsedTime(_trialStart, now) >= 2 * trial)
-        {
-            (_wait, _watching) = (TimeSpan.Zero, false);
-        }
-
-        return _onTrial;
-    }
+    internal override Share Gather(long frame) => Gather(frame, _point!, _scale, TimeScale);
 
     /// <summary>
     /// Sets what a frame's choice reads of an <see cref="PointDraw.Auto"/> layer, as a full scan would leave it: for tests
@@ -417,6 +201,7 @@ internal sealed class DensitySwitch(int layer)
     /// <param name="timeScale">The machine's time scale.</param>
     /// <param name="plot">The number of the layer's plot in its figure.</param>
     /// <param name="reason">The condition that made the layer a density; null keeps the one it has.</param>
+    /// <param name="needed">The bytes the layer needs as raw points.</param>
     internal void SetSums(
         long count,
         long threshold,
@@ -426,12 +211,14 @@ internal sealed class DensitySwitch(int layer)
         bool wasDensity,
         double timeScale = 1,
         int plot = 0,
-        Reason? reason = null
+        Reason? reason = null,
+        long needed = 0
     )
     {
-        (Role, LastCount, _threshold, _terms, _termsAtFour, _timeScale, Plot) = (Share.Summed, count, threshold, terms, termsAtFour, timeScale, plot);
+        Needed = needed;
+        (Role, LastCount, _threshold, Terms, TermsAtFour, TimeScale, Plot) = (Share.Summed, count, threshold, terms, termsAtFour, timeScale, plot);
         (LastTime, LastTimeAtFourBins) = (timeScale * (PredictedTime.Fixed + terms), timeScale * (PredictedTime.Fixed + termsAtFour));
-        (_density, _wasDensity, _mayReturn, _reason) = (density, wasDensity, true, reason ?? _reason);
+        (Density, WasDensity, MayReturn, Why) = (density, wasDensity, true, reason ?? Why);
     }
 
     /// <summary>
@@ -551,7 +338,7 @@ internal sealed class DensitySwitch(int layer)
     /// snapshot, with the last drawing kept for the panels' and the tick's sums to choose from (<see cref="PointBudget"/>, or
     /// <see cref="Next"/> alone in <see cref="Choose"/>); <see cref="PointDraw.Points"/> and <see cref="PointDraw.Density"/>
     /// read nothing. A frame in which no part scanned a full snapshot predicts no time and keeps the last drawing: raw points
-    /// for a layer with no decision yet. Returns how the layer takes part in the frame's choice, which <see cref="Role"/>
+    /// for a layer with no decision yet. Returns how the layer takes part in the frame's choice, which <see cref="BudgetLayer.Role"/>
     /// keeps.
     /// </summary>
     /// <param name="frame">The cache's frame.</param>
@@ -572,8 +359,8 @@ internal sealed class DensitySwitch(int layer)
         if (point.Draw != _draw || point.DensityThreshold != _threshold)
         {
             (Step, TimeStep) = point.Draw != _draw ? (-1, -1) : (Step, TimeStep);
-            (_draw, _threshold, _density, _reason) = (point.Draw, point.DensityThreshold, false, Reason.None);
-            (_onTrial, _watching, _waiting, _wait) = (false, false, false, TimeSpan.Zero);
+            (_draw, _threshold, Density, Why) = (point.Draw, point.DensityThreshold, false, Reason.None);
+            ForgetTrial();
         }
 
         var (count, largest, needed, full) = (0L, 0.0, 0L, false);
@@ -605,7 +392,7 @@ internal sealed class DensitySwitch(int layer)
         if (_polar)
         {
             (count, largest) = _load ?? (count, largest);
-            (_density, Needed, _terms, _termsAtFour, LastCount, LastLargestBin) = (false, needed, 0, 0, count, largest);
+            (Density, Needed, Terms, TermsAtFour, LastCount, LastLargestBin) = (false, needed, 0, 0, count, largest);
             LastCounts = (count, 0, 0);
             if (!full)
             {
@@ -629,9 +416,9 @@ internal sealed class DensitySwitch(int layer)
         // terms at the step it draws.
         if (point.Draw != PointDraw.Auto)
         {
-            (_density, Needed, LastCount, LastLargestBin, _diameter) = (point.Draw == PointDraw.Density, needed, count, largest, diameter);
+            (Density, Needed, LastCount, LastLargestBin, _diameter) = (point.Draw == PointDraw.Density, needed, count, largest, diameter);
             LastCounts = (inView, corner, edge);
-            return _density || !full ? Share.None : Share.Counted;
+            return Density || !full ? Share.None : Share.Counted;
         }
 
         // A frame in which no part scanned a full snapshot reads no condition and keeps the drawing: a layer with no
@@ -644,7 +431,7 @@ internal sealed class DensitySwitch(int layer)
 
         // Both times are this machine's: the reference machine's times the scale (design §5.5.2 "ほかの機械"); the count and
         // the budget take no scale.
-        (_terms, _termsAtFour) = (
+        (Terms, TermsAtFour) = (
             PredictedTime.Terms(count, inView, corner, edge, diameter, largest),
             PredictedTime.Terms(count, inView, corner, edge, diameter, PredictedTime.LevelJump * largest)
         );
@@ -652,11 +439,11 @@ internal sealed class DensitySwitch(int layer)
         (LastCount, LastLargestBin, LastTime, LastTimeAtFourBins, Needed) = (
             count,
             largest,
-            timeScale * (PredictedTime.Fixed + _terms),
-            timeScale * (PredictedTime.Fixed + _termsAtFour),
+            timeScale * (PredictedTime.Fixed + Terms),
+            timeScale * (PredictedTime.Fixed + TermsAtFour),
             needed
         );
-        (_wasDensity, _mayReturn) = (_density, true);
+        (WasDensity, MayReturn) = (Density, true);
         return Share.Summed;
     }
 }
@@ -681,10 +468,10 @@ internal sealed class DensitySwitch(int layer)
 /// <remarks>One thread at a time: the frame's. After its lists have grown, a frame allocates nothing.</remarks>
 internal sealed class PointBudget
 {
-    private readonly List<DensitySwitch> _entered = [];
+    private readonly List<BudgetLayer> _entered = [];
     private readonly List<PanelLayer> _panels = [];
     private readonly List<DensitySwitch> _members = [];
-    private readonly List<DensitySwitch> _raw = [];
+    private readonly List<BudgetLayer> _raw = [];
     private long _stage = -1;
 
     // The plan that draws (design §5.5.2 "予算の並び"): the layers entered are its own.
@@ -745,7 +532,7 @@ internal sealed class PointBudget
     }
 
     /// <summary>Enters a layer the drawing plan scanned in its frame.</summary>
-    public void Enter(DensitySwitch layer) => _entered.Add(layer);
+    public void Enter(BudgetLayer layer) => _entered.Add(layer);
 
     /// <summary>
     /// Enters a layer entered this frame (<see cref="Enter"/>) into the sums of a panel of its plot, once for the parts of
@@ -784,7 +571,7 @@ internal sealed class PointBudget
         {
             if (_plan is { } drawing)
             {
-                (drawing.Auto, drawing.Points, drawing.Time, drawing.TimeAtFour) = (0, 0, 0, 0);
+                (drawing.Auto, drawing.Points, drawing.Time, drawing.TimeAtFour, drawing.Cpu) = (0, 0, 0, 0, 0);
                 cache.Tick.Post(drawing, 0, raw: false, trial: false);
             }
 
@@ -797,17 +584,18 @@ internal sealed class PointBudget
         // The tiles every plan used in the frame before, and what each other plan that is not quiet drew as raw points at
         // its last choice, in this frame or the one before (design §5.5.2 "キャッシュを分け合う計画" "予算の合計", "tick の時間
         // の和"): its Auto layers' bytes and its Points layers' apart, for the share of the Points layers, and its Auto layers'
-        // terms of the times, with the largest bins and with four times them.
-        var (othersAuto, othersPoints, othersTime, othersTimeAtFour) = (0L, 0L, 0.0, 0.0);
+        // terms of the times, with the largest bins and with four times them, and the times of their recordings.
+        var (othersAuto, othersPoints, othersTime, othersTimeAtFour, othersCpu) = (0L, 0L, 0.0, 0.0, 0.0);
         foreach (var plan in cache.Plans)
         {
             if (plan != _plan && plan.Frame >= frame - 1)
             {
-                (othersAuto, othersPoints, othersTime, othersTimeAtFour) = (
+                (othersAuto, othersPoints, othersTime, othersTimeAtFour, othersCpu) = (
                     othersAuto + plan.Auto,
                     othersPoints + plan.Points,
                     othersTime + plan.Time,
-                    othersTimeAtFour + plan.TimeAtFour
+                    othersTimeAtFour + plan.TimeAtFour,
+                    othersCpu + plan.Cpu
                 );
             }
         }
@@ -816,7 +604,7 @@ internal sealed class PointBudget
         var sum = cache.TileBytesLastFrame + LastOthers;
         foreach (var layer in CollectionsMarshal.AsSpan(_entered))
         {
-            if (layer.Gather(_stage) == DensitySwitch.Share.Counted)
+            if (layer.Gather(_stage) == BudgetLayer.Share.Counted)
             {
                 sum += layer.Needed;
             }
@@ -840,14 +628,19 @@ internal sealed class PointBudget
 
         LastPanels = count;
         var entered = CollectionsMarshal.AsSpan(_entered);
-        RaiseTime(entered, othersTime);
+        RaiseTime(entered, othersTime, othersCpu);
 
         foreach (var layer in entered)
         {
-            if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
+            if (layer.Role == BudgetLayer.Share.Summed && !layer.Density)
             {
                 sum += layer.Needed;
-                _raw.Add(layer);
+
+                // A layer that holds no byte of the cache frees none as a density.
+                if (layer.Needed > 0)
+                {
+                    _raw.Add(layer);
+                }
             }
         }
 
@@ -860,7 +653,7 @@ internal sealed class PointBudget
             foreach (var layer in raw)
             {
                 sum -= layer.Needed;
-                layer.Hold(DensitySwitch.Reason.CountOrBudget);
+                layer.Hold(BudgetLayer.Reason.CountOrBudget);
                 if (sum <= cache.Budget)
                 {
                     break;
@@ -889,7 +682,7 @@ internal sealed class PointBudget
             }
         }
 
-        if (Nominate(entered, othersTime, othersTimeAtFour, (cache.Budget * DensitySwitch.Back) - sum) is { } back)
+        if (Nominate(entered, othersTime, othersTimeAtFour, (cache.Budget * BudgetLayer.Back) - sum, othersCpu) is { } back)
         {
             sum += back.Needed;
             back.Release();
@@ -902,23 +695,29 @@ internal sealed class PointBudget
         {
             foreach (var layer in entered)
             {
-                trial |= layer.Follow(tick, now);
+                trial |= layer.Follow(tick, now) || (layer.Density && layer.StandsIn);
             }
         }
 
         // What the plan draws as raw points, which the other plans' choices count (design §5.5.2 "ほかの計画の最後の値", "tick
         // の時間の和" "最後の値"): its Auto layers on raw points, their bytes and their terms of the times, and its Points
         // layers before any is thinned.
-        var (auto, points, time, timeAtFour, rawAuto) = (0L, 0L, 0.0, 0.0, false);
+        var (auto, points, time, timeAtFour, cpu, rawAuto) = (0L, 0L, 0.0, 0.0, 0.0, false);
         foreach (var layer in entered)
         {
-            if (layer.Role == DensitySwitch.Share.Counted)
+            if (layer.Role == BudgetLayer.Share.Counted)
             {
                 points += layer.Needed;
             }
-            else if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
+            else if (layer.Role == BudgetLayer.Share.Summed && !layer.Density)
             {
-                (auto, time, timeAtFour, rawAuto) = (auto + layer.Needed, time + layer.Terms, timeAtFour + layer.TermsAtFour, true);
+                (auto, time, timeAtFour, cpu, rawAuto) = (
+                    auto + layer.Needed,
+                    time + layer.Terms,
+                    timeAtFour + layer.TermsAtFour,
+                    cpu + layer.CpuTime,
+                    true
+                );
             }
         }
 
@@ -935,7 +734,7 @@ internal sealed class PointBudget
             : (double)room / need;
         foreach (var layer in entered)
         {
-            if (layer.Role == DensitySwitch.Share.Counted)
+            if (layer.Role == BudgetLayer.Share.Counted)
             {
                 layer.Thin(LastShare, cache.StepsPerHalving, cache.StepBand);
             }
@@ -952,7 +751,7 @@ internal sealed class PointBudget
             var (estimate, raw) = (time, rawAuto);
             foreach (var layer in entered)
             {
-                if (layer.Role == DensitySwitch.Share.Counted && layer.DrawnTerms(cache.StepsPerHalving) is { } terms)
+                if (layer.Role == BudgetLayer.Share.Counted && layer.DrawnTerms(cache.StepsPerHalving) is { } terms)
                 {
                     (estimate, raw) = (estimate + terms, true);
                 }
@@ -963,10 +762,10 @@ internal sealed class PointBudget
 
         if (_plan is { } own)
         {
-            (own.Auto, own.Points, own.Time, own.TimeAtFour) = (auto, points, time, timeAtFour);
+            (own.Auto, own.Points, own.Time, own.TimeAtFour, own.Cpu) = (auto, points, time, timeAtFour, cpu);
         }
 
-        (LastSum, LastTickTime) = (sum, TimeScale(entered) * (PredictedTime.Fixed + time + othersTime));
+        (LastSum, LastTickTime) = (sum, (TimeScale(entered) * (PredictedTime.Fixed + time + othersTime)) + cpu + othersCpu);
         DecideTicks = TimeProvider.System.GetTimestamp() - started;
     }
 
@@ -994,46 +793,47 @@ internal sealed class PointBudget
                 break;
             }
 
-            most.Hold(DensitySwitch.Reason.CountOrBudget);
+            most.Hold(BudgetLayer.Reason.CountOrBudget);
         }
     }
 
     /// <summary>
     /// Makes the drawing plan's raw Auto layers densities while the tick's sum of the predicted times reaches
     /// <see cref="PredictedTime.Threshold"/> (design §5.5.2 "tick の時間の和" "和", "替える層と順"): the fixed term once, the
-    /// terms of the plan's <see cref="DensitySwitch.Share.Summed"/> layers on raw points, a figure's plots all and a facet's
+    /// terms of the plan's <see cref="BudgetLayer.Share.Summed"/> layers on raw points, a figure's plots all and a facet's
     /// layer once, and the other plans' last terms, times the plan's time scale; the longest predicted time first, ties by
     /// the plot's and the layer's numbers. Once every layer of the plan is a density, it stops: the other plans' layers
     /// change in their own choices.
     /// </summary>
     /// <param name="layers">The layers the drawing plan entered this frame.</param>
     /// <param name="others">The other plans' last terms (ΣU), in ms at the reference machine's speed.</param>
-    internal static void RaiseTime(ReadOnlySpan<DensitySwitch> layers, double others)
+    /// <param name="othersCpu">The other plans' last times of recording element by element, in ms, which no scale multiplies.</param>
+    internal static void RaiseTime(ReadOnlySpan<BudgetLayer> layers, double others, double othersCpu = 0)
     {
         var scale = TimeScale(layers);
         while (true)
         {
-            var (time, longest) = (PredictedTime.Fixed + others, (DensitySwitch?)null);
+            var (time, cpu, longest) = (PredictedTime.Fixed + others, othersCpu, (BudgetLayer?)null);
             foreach (var layer in layers)
             {
-                if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
+                if (layer.Role == BudgetLayer.Share.Summed && !layer.Density)
                 {
-                    time += layer.Terms;
+                    (time, cpu) = (time + layer.Terms, cpu + layer.CpuTime);
                     longest = longest is null || Longer(layer, longest) ? layer : longest;
                 }
             }
 
             // The machine's time scale multiplies the whole sum, the fixed term and the other plans' terms too (design
-            // §5.5.2 "ほかの機械", "tick の時間の和" "倍率").
-            if (longest is null || !PredictedTime.Reaches(scale * time))
+            // §5.5.2 "ほかの機械", "tick の時間の和" "倍率"), and not the times of the frame's own thread, which come after.
+            if (longest is null || !PredictedTime.Reaches((scale * time) + cpu))
             {
                 break;
             }
 
-            longest.Hold(DensitySwitch.Reason.Time);
+            longest.Hold(BudgetLayer.Reason.Time);
         }
 
-        static bool Longer(DensitySwitch a, DensitySwitch b) => a.LastTime > b.LastTime || (a.LastTime == b.LastTime && First(a, b) < 0);
+        static bool Longer(BudgetLayer a, BudgetLayer b) => a.LastTime > b.LastTime || (a.LastTime == b.LastTime && First(a, b) < 0);
     }
 
     /// <summary>
@@ -1058,7 +858,7 @@ internal sealed class PointBudget
             if (
                 layer.Density
                 && layer.WasDensity
-                && !DensitySwitch.CountLets(count + layer.LastCount, Math.Min(limit, layer.Threshold), layer.Why == DensitySwitch.Reason.Time)
+                && !DensitySwitch.CountLets(count + layer.LastCount, Math.Min(limit, layer.Threshold), layer.Why == BudgetLayer.Reason.Time)
             )
             {
                 layer.Bar();
@@ -1068,8 +868,8 @@ internal sealed class PointBudget
 
     /// <summary>
     /// Returns the one density of the drawing plan to go back this frame, or null (design §5.5.2 "tick の時間の和" "戻り"): of
-    /// its densities that drew one in the last frame and that every panel lets (<see cref="Qualify"/>), whose bytes fit in
-    /// the room under 0.8 times the budget, and whose tick's sums with it as raw points clear the bounds of the way back
+    /// its densities that drew one in the last frame and that every panel lets (<see cref="Qualify"/>), whose bytes, if it
+    /// needs any, fit in the room under 0.8 times the budget, and whose tick's sums with it as raw points clear the bounds of the way back
     /// (<see cref="PredictedTime.Clears"/>: the times with the largest bins, and with four times every layer's, the other
     /// plans' too, the fixed term once, times the plan's time scale), the shortest predicted time, ties by the plot's and the
     /// layer's numbers.
@@ -1078,29 +878,30 @@ internal sealed class PointBudget
     /// <param name="others">The other plans' last terms (ΣU), in ms at the reference machine's speed.</param>
     /// <param name="othersAtFour">The same with four times their largest bins (ΣU₄).</param>
     /// <param name="room">The bytes under 0.8 times the budget left over the sum.</param>
-    internal static DensitySwitch? Nominate(ReadOnlySpan<DensitySwitch> layers, double others, double othersAtFour, double room)
+    /// <param name="othersCpu">The other plans' last times of recording element by element, in ms.</param>
+    internal static BudgetLayer? Nominate(ReadOnlySpan<BudgetLayer> layers, double others, double othersAtFour, double room, double othersCpu = 0)
     {
-        var (scale, terms, termsAtFour) = (TimeScale(layers), others, othersAtFour);
+        var (scale, terms, termsAtFour, cpu) = (TimeScale(layers), others, othersAtFour, othersCpu);
         foreach (var layer in layers)
         {
-            if (layer.Role == DensitySwitch.Share.Summed && !layer.Density)
+            if (layer.Role == BudgetLayer.Share.Summed && !layer.Density)
             {
-                (terms, termsAtFour) = (terms + layer.Terms, termsAtFour + layer.TermsAtFour);
+                (terms, termsAtFour, cpu) = (terms + layer.Terms, termsAtFour + layer.TermsAtFour, cpu + layer.CpuTime);
             }
         }
 
-        DensitySwitch? shortest = null;
+        BudgetLayer? shortest = null;
         foreach (var layer in layers)
         {
             if (
-                layer.Role == DensitySwitch.Share.Summed
+                layer.Role == BudgetLayer.Share.Summed
                 && layer.Density
                 && layer.WasDensity
                 && layer.MayReturn
-                && layer.Needed < room
+                && (layer.Needed == 0 || layer.Needed < room)
                 && PredictedTime.Clears(
-                    scale * (PredictedTime.Fixed + terms + layer.Terms),
-                    scale * (PredictedTime.Fixed + termsAtFour + layer.TermsAtFour)
+                    (scale * (PredictedTime.Fixed + terms + layer.Terms)) + cpu + layer.CpuTime,
+                    (scale * (PredictedTime.Fixed + termsAtFour + layer.TermsAtFour)) + cpu + layer.CpuTime
                 )
                 && (shortest is null || layer.LastTime < shortest.LastTime || (layer.LastTime == shortest.LastTime && First(layer, shortest) < 0))
             )
@@ -1113,17 +914,17 @@ internal sealed class PointBudget
     }
 
     /// <summary>Orders two layers of the drawing plan by the plot's number, then the layer's (design §5.5.2 "同じ値のときの順").</summary>
-    private static int First(DensitySwitch a, DensitySwitch b) => a.Plot != b.Plot ? a.Plot.CompareTo(b.Plot) : a.Layer.CompareTo(b.Layer);
+    private static int First(BudgetLayer a, BudgetLayer b) => a.Plot != b.Plot ? a.Plot.CompareTo(b.Plot) : a.Layer.CompareTo(b.Layer);
 
     /// <summary>
     /// Returns the drawing plan's time scale (design §5.5.2 "tick の時間の和" "倍率"): its engine's, which every layer it entered
     /// was entered with; 1 when none takes part in the sums.
     /// </summary>
-    private static double TimeScale(ReadOnlySpan<DensitySwitch> layers)
+    private static double TimeScale(ReadOnlySpan<BudgetLayer> layers)
     {
         foreach (var layer in layers)
         {
-            if (layer.Role == DensitySwitch.Share.Summed)
+            if (layer.Role == BudgetLayer.Share.Summed)
             {
                 return layer.TimeScale;
             }
@@ -1133,7 +934,7 @@ internal sealed class PointBudget
     }
 
     /// <summary>
-    /// Fills <see cref="_members"/> with the <see cref="DensitySwitch.Share.Summed"/> layers of the panel whose entries begin
+    /// Fills <see cref="_members"/> with the <see cref="BudgetLayer.Share.Summed"/> layers of the panel whose entries begin
     /// at a position of the sorted entries, each once, and returns the position after them.
     /// </summary>
     private int Members(ReadOnlySpan<PanelLayer> panels, int start)
@@ -1143,7 +944,7 @@ internal sealed class PointBudget
         for (; end < panels.Length && panels[end].Plot == panels[start].Plot && panels[end].Panel == panels[start].Panel; end++)
         {
             var layer = panels[end].Layer;
-            if (layer.Role == DensitySwitch.Share.Summed && (_members.Count == 0 || !ReferenceEquals(_members[^1], layer)))
+            if (layer.Role == BudgetLayer.Share.Summed && (_members.Count == 0 || !ReferenceEquals(_members[^1], layer)))
             {
                 _members.Add(layer);
             }
@@ -1311,7 +1112,7 @@ internal static class PredictedTime
     /// "入れ替わりを抑える", "水準が替わるところ"): the time under 0.8 times <see cref="Threshold"/> and the time with four times
     /// the largest bin under it. Every comparison of a time with the bounds of the way back goes through here.
     /// </summary>
-    public static bool Clears(double time, double timeAtFourBins) => time < Threshold * DensitySwitch.Back && timeAtFourBins < Threshold;
+    public static bool Clears(double time, double timeAtFourBins) => time < Threshold * BudgetLayer.Back && timeAtFourBins < Threshold;
 }
 
 /// <summary>

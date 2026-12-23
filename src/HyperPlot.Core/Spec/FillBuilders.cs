@@ -162,7 +162,8 @@ public sealed class FillBuilder
 
     /// <summary>
     /// Colors each bar or rect by a number, through a sequential or a diverging color scale (design §4.1, row G7c). More
-    /// than 131,072 in view are drawn as a density in the color of their mean (row R3e3, <see cref="Draw"/>).
+    /// than 131,072 in view, or fewer that take longer to draw than a frame has, are drawn as a density in the color of their
+    /// mean (rows R3e3 and R3e5, <see cref="Draw"/>).
     /// </summary>
     /// <typeparam name="T">The element type of the column.</typeparam>
     /// <param name="values">The numeric column of the plot's table, as long as the layer's elements.</param>

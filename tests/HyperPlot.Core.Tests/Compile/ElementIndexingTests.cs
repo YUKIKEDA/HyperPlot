@@ -314,8 +314,8 @@ public sealed class ElementIndexingTests
     }
 
     /// <summary>
-    /// The rows of a sample that cannot be read, those of a series that starts less than a block before a chunk's end, draw
-    /// nothing, a rule at a y neither (Issue #504 Decision 19).
+    /// The rows of a sample that lie in two chunks, those of a series that starts less than a block before a chunk's end, are
+    /// read from both: a rule is drawn at its y, and none at 0 (Issue #504 Decision 19).
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -329,7 +329,7 @@ public sealed class ElementIndexingTests
     /// - The pixels at y = 60.5 are drawn, and no other, that of y = 0 included.
     /// </remarks>
     [Fact]
-    public void Sample_RowsLeftOut_DrawNoRule()
+    public void Sample_RowsInTwoChunks_DrawTheirRules()
     {
         using var pool = new PlotWorkerPool(2);
         using var column = Column.Wrap(Enumerable.Repeat(60.5, Column.ChunkLength + 4_096).ToArray());
@@ -348,7 +348,7 @@ public sealed class ElementIndexingTests
             false
         );
         var picture = new ViewPicture(view, hasValues: false, null);
-        var part = new ElementPart(ElementForm.RuleAtY, false, input, null, new Color(0, 0, 0, 255), 1);
+        var part = new ElementPart(ElementForm.RuleAtY, false, input, null, new Color(0, 0, 0, 255), 1, 0);
         Eventually.Completes(new ElementPainter(pool, [part], null, new ConcurrentBag<AmountStrip>()).Paint(picture));
         for (var at = 0; at < 1_000; at++)
         {

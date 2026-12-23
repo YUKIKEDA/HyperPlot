@@ -163,6 +163,9 @@ public sealed class ElementSelectionTests
     {
         var fixture = new EngineFixture();
         var engine = fixture.Engine;
+
+        // The time to draw them is another test's (ElementBudgetTests): the number of the elements alone decides here.
+        fixture.Backend.Tick.GpuTimeScale = 0.01;
         engine.SetPlot(scene.Spec(geom, scene.Layer(geom, colored: true)));
         engine.RenderFrame();
         if (!density)

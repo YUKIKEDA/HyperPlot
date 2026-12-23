@@ -3,7 +3,8 @@ namespace HyperPlot;
 /// <summary>
 /// A sample of a layer's elements read from the columns (design §5.5.3 "索引ができるまで", Issue #504 Decision 19): what a
 /// picture is made of until the first index is there. It is blocks of rows at equal steps, each element standing for as
-/// many as the step leaves out.
+/// many as the step leaves out. A series without an index is taken whole when it fits, and the sample stays for the next
+/// picture (§5.5.3 "塗る画素と記録の時間").
 /// </summary>
 internal sealed class ElementSample
 {
@@ -13,26 +14,42 @@ internal sealed class ElementSample
     // The rows of a block: a page of a column of doubles holds 8 of them, and 4,096 blocks leave no stripe over a sorted x.
     private const int BlockRows = 64;
 
+    private readonly ElementIndexInput _input;
+    private readonly long _version;
+    private readonly (long X, long Y) _origins;
     private readonly double[] _x0;
     private readonly double[] _y0;
     private readonly double[] _x1;
     private readonly double[] _y1;
     private readonly double[] _values;
     private readonly long _start;
-    private readonly long _blocks;
+
+    // The rows from one block to the next, in blocks.
     private readonly double _step;
 
     /// <summary>Initializes a new instance of the <see cref="ElementSample"/> class, empty until <see cref="Read"/>.</summary>
-    /// <param name="input">The elements in the columns.</param>
-    /// <param name="share">The share of <see cref="Length"/> the sample takes.</param>
-    public ElementSample(in ElementIndexInput input, double share)
+    /// <param name="part">The series, whose elements lie in the columns.</param>
+    /// <param name="share">The share of <see cref="Length"/> the sample takes: a series of no more elements is taken whole.</param>
+    /// <param name="origins">The origins on x and y that the edges are read less.</param>
+    public ElementSample(in ElementPart part, double share, (long X, long Y) origins)
     {
+        var input = part.Input;
+        (_input, _version, _origins) = (input, part.Version, origins);
         var length = ColumnOf(input).Length;
         _start = Math.Min(input.Rows.Start, length);
-        var blocks = (input.Rows.EndIn(length) - _start) / BlockRows;
-        _blocks = Math.Min(blocks, Math.Max(1, (long)(share * (Length / BlockRows))));
-        _step = _blocks == 0 ? 0 : (double)blocks / _blocks;
-        Count = (int)(_blocks * BlockRows);
+        var rows = input.Rows.EndIn(length) - _start;
+        var room = share * Length;
+        if (rows <= room)
+        {
+            (Count, _step) = ((int)rows, 1);
+        }
+        else
+        {
+            var blocks = rows / BlockRows;
+            var taken = Math.Min(blocks, Math.Max(1, (long)(room / BlockRows)));
+            (Count, _step) = ((int)(taken * BlockRows), taken == 0 ? 0 : (double)blocks / taken);
+        }
+
         (_x0, _y0, _x1, _y1) = (new double[Count], new double[Count], new double[Count], new double[Count]);
         _values = input.Values is null ? [] : new double[Count];
     }
@@ -40,43 +57,32 @@ internal sealed class ElementSample
     /// <summary>Gets the number of elements.</summary>
     public int Count { get; }
 
-    /// <summary>Gets the elements of the layer that one of the sample stands for.</summary>
+    /// <summary>Gets the elements of the layer that one of the sample stands for: 1 for a series taken whole.</summary>
     public double Weight => _step;
 
+    /// <summary>Returns whether the sample is that of a series as it is now, less the same origins.</summary>
+    /// <param name="part">The series.</param>
+    /// <param name="origins">The origins on x and y.</param>
+    public bool Holds(in ElementPart part, (long X, long Y) origins) => _version == part.Version && _origins == origins && _input == part.Input;
+
     /// <summary>Reads the sample. The values are of the scale space, less an origin on each axis.</summary>
-    /// <param name="input">The elements in the columns.</param>
-    /// <param name="originX">The origin on x.</param>
-    /// <param name="originY">The origin on y.</param>
-    public void Read(in ElementIndexInput input, long originX, long originY)
+    public void Read()
     {
-        ElementLane x0 = new(input.X0, input.XTransform);
-        ElementLane y0 = new(input.Y0, input.YTransform);
-        ElementLane x1 = new(input.X1, input.XTransform);
-        ElementLane y1 = new(input.Y1, input.YTransform);
-        var values = input.Values is { } column ? new ElementLane(ElementEdge.Of(column), null) : null;
-        for (var block = 0L; block < _blocks; block++)
+        var rows = new ElementRows(_input);
+        for (var at = 0; at < Count; at += BlockRows)
         {
-            // A run of rows is read from one chunk: the block moves back into the one it starts in.
-            var row = _start + ((long)(block * _step) * BlockRows);
-            var over = (row & (Column.ChunkLength - 1)) + BlockRows - Column.ChunkLength;
-            row -= over > 0 && row - over >= _start ? over : 0;
-            var at = (int)(block * BlockRows);
-            if ((row & (Column.ChunkLength - 1)) + BlockRows > Column.ChunkLength)
-            {
-                // Each edge: a horizontal rule is drawn by its ends on y alone.
-                foreach (var edge in (ReadOnlySpan<double[]>)[_x0, _y0, _x1, _y1])
-                {
-                    edge.AsSpan(at, BlockRows).Fill(double.NaN);
-                }
-
-                continue;
-            }
-
-            x0.ReadRows(row, originX, _x0.AsSpan(at, BlockRows));
-            y0.ReadRows(row, originY, _y0.AsSpan(at, BlockRows));
-            x1.ReadRows(row, originX, _x1.AsSpan(at, BlockRows));
-            y1.ReadRows(row, originY, _y1.AsSpan(at, BlockRows));
-            values?.ReadRows(row, 0, _values.AsSpan(at, BlockRows));
+            var row = _start + ((long)(at / BlockRows * _step) * BlockRows);
+            var count = Math.Min(BlockRows, Count - at);
+            rows.Read(
+                row,
+                _origins.X,
+                _origins.Y,
+                _x0.AsSpan(at, count),
+                _y0.AsSpan(at, count),
+                _x1.AsSpan(at, count),
+                _y1.AsSpan(at, count),
+                _values.Length > 0 ? _values.AsSpan(at, count) : default
+            );
         }
     }
 

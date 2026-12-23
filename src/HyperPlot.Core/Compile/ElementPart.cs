@@ -23,13 +23,17 @@ internal enum ElementForm
 /// <param name="Snapshot">The index's answers, or <see langword="null"/> before the first.</param>
 /// <param name="Color">The series' color, for a layer without a column of values.</param>
 /// <param name="Stroke">The width of the lines, in physical pixels.</param>
+/// <param name="Cap">Half of the length of an error bar's caps, in physical pixels, or 0 for none.</param>
+/// <param name="Version">The state of the columns, for a series drawn from them; 0 for one with an index, whose snapshot is its state.</param>
 internal readonly record struct ElementPart(
     ElementForm Form,
     bool Categories,
     ElementIndexInput Input,
     ElementSnapshot? Snapshot,
     Color Color,
-    double Stroke
+    double Stroke,
+    double Cap,
+    long Version = 0
 )
 {
     /// <summary>Returns the lines that take the differences of the part's elements from their origins to a view's pixels.</summary>

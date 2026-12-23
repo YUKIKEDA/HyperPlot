@@ -117,11 +117,14 @@ internal sealed class SpatialIndexing
     /// Returns what the series of a layer of many elements share in a panel (row R3e3), for one more series, whose choice of
     /// drawing the layer's series of every panel share.
     /// </summary>
+    /// <param name="build">The making of the panel's plans.</param>
+    /// <param name="layer">The layer's number.</param>
+    /// <param name="hasIndex">Whether the series has an index of its own, whose number in a panel is bounded.</param>
     /// <exception cref="InvalidOperationException">The layer has more than <see cref="MaxParts"/> series in the panel.</exception>
-    public ElementPanel EnterElements(PlanBuild build, int layer)
+    public ElementPanel EnterElements(PlanBuild build, int layer, bool hasIndex)
     {
         var panel = ElementsOf(build, layer);
-        if (panel.Count == MaxParts)
+        if (hasIndex && panel.Count == MaxParts)
         {
             // Of one panel: the panels share the layer's elements out, and an index takes memory by its elements alone.
             throw new InvalidOperationException(
@@ -138,7 +141,7 @@ internal sealed class SpatialIndexing
         {
             if (!_elementLayers.TryGetValue(layer, out var choice))
             {
-                choice = new ElementLayer();
+                choice = new ElementLayer(layer, build.Pool);
                 _elementLayers[layer] = choice;
             }
 
@@ -363,7 +366,7 @@ internal sealed class IndexedPointPlan : LayerPlan
     internal override bool HasDrawing => !_missing && (!Encoded || _codes is not null);
 
     /// <inheritdoc />
-    internal override DensitySwitch? Choice => _switch;
+    internal override BudgetLayer? Choice => _switch;
 
     /// <inheritdoc />
     internal override bool Scans => true;

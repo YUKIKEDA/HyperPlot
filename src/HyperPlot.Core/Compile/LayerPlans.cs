@@ -13,6 +13,12 @@ internal abstract class LayerPlan
     /// <summary>The most elements a segment or a rect layer draws (design §5.5.3): 2^17, 4 MB of rectangle records.</summary>
     public const int MaxElements = 131_072;
 
+    /// <summary>
+    /// The most elements of a layer that the frame's budget does not count (design §5.5.3 "塗る画素と記録の時間"): so many
+    /// rectangles over a whole panel of 3,840 × 2,160 take 4.8 ms.
+    /// </summary>
+    internal const int UncountedElements = 64;
+
     /// <summary>The most categories a color channel splits a layer into (design §4.1, row G7c).</summary>
     public const int MaxCategories = 256;
 
@@ -106,6 +112,12 @@ internal abstract class LayerPlan
     public (int Index, int Count)? DodgeSlot { get; set; }
 
     /// <summary>
+    /// Gets or sets the step at which a layer that draws an element a row is thinned on a polar panel (design §5.5.3 "polar の
+    /// 要素を間引く"), set before each recording: the rows whose number it divides are drawn, and answer hits; 1 for every row.
+    /// </summary>
+    public int Every { get; set; } = 1;
+
+    /// <summary>
     /// Gets a value indicating whether the layer's workers' results are older than its columns, so that it is made again before the wait (row
     /// G5a): a stack over a numeric x, whose union of x values may change its length.
     /// </summary>
@@ -152,15 +164,30 @@ internal abstract class LayerPlan
     /// Returns a layer's spec with the index path marked on a point layer of more than 131,072 rows (design §5.5.2), and on a
     /// layer that draws an element a row of as many (<see cref="IndexesElements"/>) but in polar coordinates. The rows are
     /// counted before any split, so that every part takes the layer's path: a part cannot tell from its own rows. A facet
-    /// marks the layer before it maps the layer's columns onto a panel's gathered ones, which are shorter.
+    /// marks the layer before it maps the layer's columns onto a panel's gathered ones, which are shorter. A layer of fewer
+    /// elements that the frame's budget counts (<see cref="CountsPixels"/>) is marked so.
     /// </summary>
     public static LayerSpec Marked(LayerSpec spec, bool isPolar) =>
-        !spec.Indexed && (spec is PointLayerSpec point ? point.X.Column.Length > MaxElements : !isPolar && IndexesElements(spec))
-            ? spec with
-            {
-                Indexed = true,
-            }
-            : spec;
+        spec.Indexed || spec.Budgeted ? spec
+        : spec is PointLayerSpec point
+            ? point.X.Column.Length > MaxElements ? spec with { Indexed = true }
+                : spec
+        : !isPolar && IndexesElements(spec) ? spec with { Indexed = true }
+        : CountsPixels(spec, isPolar) ? spec with { Budgeted = true }
+        : spec;
+
+    /// <summary>
+    /// Returns whether the frame's budget counts what a layer of elements without an index paints (design §5.5.3 "塗る画素と記録
+    /// の時間", row R3e5): one that draws an element a row and has more than <see cref="UncountedElements"/>, or can grow past
+    /// that; in polar coordinates the lines colored one by one by a number, which it thins. Allocates nothing.
+    /// </summary>
+    private static bool CountsPixels(LayerSpec spec, bool isPolar) =>
+        ElementColumn(spec) is { } column
+        && (column.Length > UncountedElements || column.Grows)
+        && (
+            !isPolar
+            || (spec is SegmentLayerSpec or RuleLayerSpec or ErrorBarLayerSpec && (spec.FillBy ?? spec.ColorBy) is { Column: not CategoricalColumn })
+        );
 
     /// <summary>
     /// Returns whether a layer draws an element a row and has more than 131,072 rows (design §5.5.3 "行 R3e3 の大きなデータの道"):
@@ -216,6 +243,9 @@ internal abstract class LayerPlan
 
     /// <summary>Makes the plan of a geom over a run of its columns' rows (row G7c): the series of one category, without a stat, a stack, or a split.</summary>
     public static LayerPlan CreateGeom(LayerSpec spec, PlanBuild build, RowRange rows) =>
+        spec.Budgeted ? new FewElementPlan(spec, build, rows, CreatePlain(spec, build, rows)) : CreatePlain(spec, build, rows);
+
+    private static LayerPlan CreatePlain(LayerSpec spec, PlanBuild build, RowRange rows) =>
         spec switch
         {
             LineLayerSpec { Z: not null } line => new Line3DPlan(line, rows),
@@ -1294,8 +1324,8 @@ internal abstract class LayerPlan
     /// </summary>
     internal virtual bool HasDrawing => !RecordedProvisional;
 
-    /// <summary>Gets the choice between raw points and a density of a point layer on the index path, which its parts share; null for others.</summary>
-    internal virtual DensitySwitch? Choice => null;
+    /// <summary>Gets the choice between marks and a density of a point layer on the index path or of an element layer, which its parts share; null for others.</summary>
+    internal virtual BudgetLayer? Choice => null;
 
     /// <summary>
     /// Gets the least share of the points of a block the last recording drew (design §5.5.2 "`Points` と予算"): below 1 for a

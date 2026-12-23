@@ -863,7 +863,7 @@ internal sealed class ErrorBarPlan : LayerPlan
         {
             var px = context.ElementX(x, i);
             _drawn.SetX((int)(i - first), px);
-            if (ElementColor(colors, i) is not { } color)
+            if (i % Every != 0 || ElementColor(colors, i) is not { } color)
             {
                 continue;
             }
@@ -987,7 +987,7 @@ internal sealed class RulePlan : LayerPlan
 
             var space = context.ElementLineSpace((int)(end - first));
             var n = 0;
-            for (var i = first; i < end; i++)
+            for (var i = (first + Every - 1) / Every * Every; i < end; i += Every)
             {
                 var at = (float)(vertical ? context.ElementX(column, i) : context.ElementY(column, i));
                 if (float.IsFinite(at) && ElementColor(colors, i) is { } color)
@@ -1156,7 +1156,8 @@ internal sealed class SegmentPlan : LayerPlan
             {
                 var (a, b) = (new Vector2((float)xs0[i], (float)ys0[i]), new Vector2((float)xs1[i], (float)ys1[i]));
                 if (
-                    float.IsFinite(a.X)
+                    (start + i) % Every == 0
+                    && float.IsFinite(a.X)
                     && float.IsFinite(a.Y)
                     && float.IsFinite(b.X)
                     && float.IsFinite(b.Y)

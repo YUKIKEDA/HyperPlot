@@ -7,18 +7,20 @@ namespace HyperPlot;
 /// view moves the last one moved and stretched, over a picture of the whole data. The workers make them, one at a time.
 /// </summary>
 /// <remarks>
-/// The frame's thread only. A frame that starts no picture allocates nothing. The two pictures and the one being made take
-/// 9 bytes a pixel each, or 13 with values: the panel's pixels bound them, not the data.
+/// The frame's thread only. A frame that starts no picture allocates nothing, and one that does allocates no pixels once four
+/// pictures are there. Each takes 9 bytes a pixel, or 13 with values: the panel's pixels bound them, not the data.
 /// </remarks>
 internal sealed class ViewPictures
 {
+    // The pictures given up, whose arrays the next ones take: with those drawn, sent, and made they are at most four, as a new
+    // array is made only when none is here.
+    private readonly Stack<ViewPicture> _spares = new(4);
+
     private Job? _job;
     private Made? _shown;
     private Made? _next;
     private Made? _whole;
 
-    // A picture given up, whose arrays the next one takes.
-    private ViewPicture? _spare;
     private ResidencyCache? _cache;
 
     /// <summary>Gets the picture drawn, or <see langword="null"/> before the first one.</summary>
@@ -30,42 +32,68 @@ internal sealed class ViewPictures
     /// <summary>
     /// Takes what the workers have made and sends its tiles. A finished picture is shown once all of its tiles are there.
     /// </summary>
+    /// <remarks>
+    /// A picture whose tiles are being sent, some frames of them, is shown before the one made after it is taken: a view or a
+    /// table that changes with every frame would otherwise replace each before it is shown, and show none.
+    /// </remarks>
     /// <param name="cache">The cache.</param>
     /// <param name="waits">Whether the frame shows a finished picture at once, for a render that waits.</param>
-    public void Step(ResidencyCache cache, bool waits)
+    /// <param name="hasStandIn">Whether the caller draws something else until a picture is whole.</param>
+    public void Step(ResidencyCache cache, bool waits, bool hasStandIn = false)
     {
         _cache = cache;
-        if (_job is { Task.IsCompleted: true } job)
+        ShowNext();
+        if (_job is { Task.IsCompleted: true } job && (_next is null || job.IsAside))
         {
             _job = null;
             job.Task.GetAwaiter().GetResult();
             Take(job);
+            ShowNext();
         }
 
-        if (_next is not { } next)
+        void ShowNext()
         {
-            return;
-        }
-
-        // Without a picture to stand in for it, the first one is shown tile by tile.
-        var all = next.Picture.Request(cache);
-        if (all || waits || _shown is null)
-        {
-            _next = null;
-            var old = _shown;
-            _shown = next;
-            GiveUp(old);
+            // With nothing to stand in for it, the first picture is shown tile by tile.
+            if (_next is { } next && (next.Picture.Request(cache) || waits || (_shown is null && !hasStandIn)))
+            {
+                _next = null;
+                var old = _shown;
+                _shown = next;
+                GiveUp(old);
+            }
         }
     }
 
     /// <summary>Returns whether the picture shown is the one of a view and a state of what it shows.</summary>
     public bool Shows(in PictureView view, long state) => _shown is { } shown && shown.Is(view, state);
 
-    /// <summary>Returns whether the picture of a view is not there and not being made.</summary>
+    /// <summary>Returns whether the picture shown is of a state or a later one and, moved to a view, covers at least half of it.</summary>
+    public bool Reaches(in PictureView view, long oldest)
+    {
+        if (_shown is not { } shown || shown.State < oldest || !shown.Picture.TryPlace(view, out var x, out var y))
+        {
+            return false;
+        }
+
+        var (left, right) = Inner(x.Offset, x.Offset + (x.Scale * shown.Picture.Width), view.Width);
+        var (top, bottom) = Inner(y.Offset, y.Offset + (y.Scale * shown.Picture.Height), view.Height);
+        return 2L * (right - left) * (bottom - top) >= (long)view.Width * view.Height;
+    }
+
+    /// <summary>
+    /// Returns whether the picture of a view has to be made: it is not there and not being made. When the picture of the whole
+    /// data is the view's own, it is shown next and none is made.
+    /// </summary>
     public bool Needs(in PictureView view, long state)
     {
         if (Shows(view, state) || (_next is { } next && next.Is(view, state)))
         {
+            return false;
+        }
+
+        if (_whole is { } whole && whole.Is(view, state))
+        {
+            _next ??= whole;
             return false;
         }
 
@@ -95,8 +123,8 @@ internal sealed class ViewPictures
     /// <param name="isAside">Whether the picture is only kept for the frames whose view moves.</param>
     public void Start(PicturePainter painter, in PictureView view, long state, bool isWhole, bool isAside)
     {
-        var picture = new ViewPicture(view, painter.HasValues, _spare);
-        _spare = null;
+        _ = _spares.TryPop(out var spare);
+        var picture = new ViewPicture(view, painter.HasValues, spare);
         _job = new Job(picture, state, isWhole, isAside, painter, painter.Paint(picture));
     }
 
@@ -246,7 +274,8 @@ internal sealed class ViewPictures
         Forget(_shown);
         Forget(_next);
         Forget(_whole);
-        (_shown, _next, _whole, _spare) = (null, null, null, null);
+        (_shown, _next, _whole) = (null, null, null);
+        _spares.Clear();
     }
 
     // The whole pixels of a panel's side that a span covers.
@@ -260,7 +289,7 @@ internal sealed class ViewPictures
     {
         if (job.Painter.IsCanceled)
         {
-            _spare = job.Picture;
+            _spares.Push(job.Picture);
             return;
         }
 
@@ -289,7 +318,7 @@ internal sealed class ViewPictures
         }
 
         Forget(made);
-        _spare = made.Picture;
+        _spares.Push(made.Picture);
     }
 
     private void Forget(Made? made)
