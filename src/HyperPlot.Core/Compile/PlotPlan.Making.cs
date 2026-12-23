@@ -147,6 +147,7 @@ internal sealed partial class PlotPlan
             changed = true;
         }
 
+        FindGroups();
         for (var i = 0; i < _remakes.Length; i++)
         {
             if (_remakes[i] is { IsDone: true } remake)
@@ -165,12 +166,36 @@ internal sealed partial class PlotPlan
                 _trials[i] = default;
                 Hold(remake);
             }
+        }
 
-            if (_standby[i] is { } standby && Ready(i, standby) && Shows(i, standby))
+        // Which can be swapped in, then which wait for their group, before any is: a swap changes what the others see.
+        for (var i = 0; i < _standby.Length; i++)
+        {
+            if (_standby[i] is { } standby)
+            {
+                var now = Ready(i, standby) && Shows(i, standby);
+                _trials[i] = _trials[i] with { IsNow = now, Since = _trials[i].Since ?? (now ? _context.Images.Tick.Now : null) };
+            }
+        }
+
+        for (var i = 0; i < _standby.Length; i++)
+        {
+            if (_standby[i] is not null && _trials[i].IsNow && WaitsForGroup(i))
+            {
+                // Recorded aside again while it waits, so that what it draws stays in the cache.
+                _trials[i] = _trials[i] with { IsHeld = true, Shows = false };
+            }
+        }
+
+        for (var i = 0; i < _standby.Length; i++)
+        {
+            if (_standby[i] is { } standby && _trials[i] is { IsNow: true, IsHeld: false })
             {
                 Swap(i, standby);
                 changed = true;
             }
+
+            _trials[i] = _trials[i] with { IsNow = false, IsHeld = false };
         }
 
         if (changed)
@@ -216,7 +241,7 @@ internal sealed partial class PlotPlan
         catch (Exception)
         {
             // A failure shows once it is swapped in, when the frame polls the drawn layers.
-            _trials[position] = _trials[position] with { Shows = true };
+            _trials[position] = _trials[position] with { Shows = true, Fails = true };
             return true;
         }
 
@@ -225,16 +250,16 @@ internal sealed partial class PlotPlan
 
     /// <summary>
     /// Returns the scales a layer that stands by will be drawn with once it is swapped in (design §4.8 "伸びる表", Issue #876):
-    /// the plot's, with the domains learned from its rows in place of the drawn layer's, by the steps the frame of the swap
-    /// runs: the columns' ranges, the color bar's nice, and the middle of a diverging scale. The plot's own for a layer that
-    /// was not made for more rows, or that reads no scale before it is drawn.
+    /// the plot's, with the domains learned from its rows, and those of its group, in place of the drawn layers', by the steps
+    /// the frame of the swap runs: the columns' ranges, the color bar's nice, and the middle of a diverging scale. The plot's
+    /// own for a layer that was not made for more rows, or that reads no scale before it is drawn.
     /// </summary>
     private (ColorScale? Color, SizeScale? Size) LookAhead(int position, LayerPlan[] standby)
     {
         if (
             (Color is not { Inner: not null } && Size is null)
             || position >= _pins.Length
-            || _pins[position]?.Next?.Layer is not { } next
+            || _pins[position]?.Next is null
             || !Array.Exists(standby, static l => l.Scans)
         )
         {
@@ -243,13 +268,12 @@ internal sealed partial class PlotPlan
 
         var started = TimeProvider.System.GetTimestamp();
 
-        // The compiled spec as it is now: a layer swapped in before this one in the same frame is in it.
         var spec = _pinned!;
         var ahead = _ahead[position] ??= new AheadScales();
         var (color, size) = (Color, Size);
         if (color is { Inner: { } inner })
         {
-            var domain = ColorDomain(spec, position, next);
+            var domain = ColorDomain(spec, position);
             ahead.Color.Take(color);
             ahead.Color.Domain = _guides.WidenColor(ahead.ColorBar, inner, color.Transform, domain, spec.Theme);
             ahead.Color.CheckMiddle();
@@ -259,7 +283,7 @@ internal sealed partial class PlotPlan
         if (size is not null)
         {
             ahead.Size.Take(size);
-            ahead.Size.Domain = SizeDomain(spec, position, next);
+            ahead.Size.Domain = SizeDomain(spec, position);
             size = ahead.Size;
         }
 
@@ -282,7 +306,7 @@ internal sealed partial class PlotPlan
 
         if (!trial.IsDue)
         {
-            trial = new Trial(IsDue: true, Shows: false, _context.Images.Tick.Now);
+            trial = new Trial { IsDue = true, Since = _context.Images.Tick.Now };
         }
 
         return false;
@@ -346,7 +370,10 @@ internal sealed partial class PlotPlan
             }
 
             var isFull = images.IsFull(PointPages.PagePoints * PointPages.PointBytes);
-            _trials[i] = trial with { Shows = whole || isFull || images.Tick.Time.GetElapsedTime(trial.Since, images.Tick.Now) > Trial.Longest };
+            _trials[i] = trial with
+            {
+                Shows = whole || isFull || images.Tick.Time.GetElapsedTime(trial.Since!.Value, images.Tick.Now) > Trial.Longest,
+            };
         }
     }
 
@@ -642,8 +669,11 @@ internal sealed partial class PlotPlan
     /// <summary>The recordings aside of a layer that stands by (design §4.8 "伸びる表").</summary>
     /// <param name="IsDue">Whether the layer is ready, and the next recordings make what it draws.</param>
     /// <param name="Shows">Whether it has something to draw.</param>
-    /// <param name="Since">The time on the tick's clock from which it was due.</param>
-    private readonly record struct Trial(bool IsDue, bool Shows, long Since)
+    /// <param name="Since">The time on the tick's clock from which it was due, or could be swapped in; null before.</param>
+    /// <param name="Fails">Whether its work failed: it is swapped in at once, for the frame to report it.</param>
+    /// <param name="IsNow">Whether it can be swapped in in this frame; false between frames.</param>
+    /// <param name="IsHeld">Whether it waits for its group in this frame; false between frames.</param>
+    private readonly record struct Trial(bool IsDue, bool Shows, long? Since, bool Fails, bool IsNow, bool IsHeld)
     {
         // Far above the time of a picture, and short enough that a view that never stands still does not keep old rows.
         public static readonly TimeSpan Longest = TimeSpan.FromSeconds(5);

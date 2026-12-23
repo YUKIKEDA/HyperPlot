@@ -388,7 +388,7 @@ public sealed class PlotGrowthTests
     /// Preconditions:
     /// - An engine that does not wait and a pool of 1 thread; a line and raw points of 200,000 rows, colored and sized by a
     ///   number whose range every append widens. The color scale is sequential, sequential with nice, over a symlog scale with
-    ///   nice, diverging about the middle of its domain with nice, or diverging about 1.
+    ///   nice, diverging about the middle of its domain with nice or without, or diverging about 1.
     ///
     /// Steps:
     /// - Append 40,000 rows and draw until the layer was replaced, then until the frame is not provisional; 4 times.
@@ -403,6 +403,7 @@ public sealed class PlotGrowthTests
     [InlineData("sequential", true)]
     [InlineData("symlog", true)]
     [InlineData("diverging", true)]
+    [InlineData("diverging", false)]
     [InlineData("diverging about 1", false)]
     public void RenderFrame_NewRowsWidenTheScales_MakesTheCodesOnce(string kind, bool nice)
     {
@@ -457,6 +458,276 @@ public sealed class PlotGrowthTests
     }
 
     /// <summary>
+    /// The layers that learn one color or size scale are replaced in one frame, with codes made for the domain of all of them:
+    /// no frame lacks either while the rows widen it (design §4.8 "伸びる表", Issue #499 decision 44).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait and a pool of 1 thread; a line and two layers of 600,000 rows: raw points that share the
+    ///   color scale, the size scale, or both, by columns of other ranges; points by color beside points by size, joined by
+    ///   others by both; or 2D bins beside raw points, whose counts and colors share the color scale. The learned ranges widen
+    ///   with every append. Settled.
+    ///
+    /// Steps:
+    /// - Append 2,000 rows before every second frame, until the layers were replaced 5 times.
+    ///
+    /// Expected:
+    /// - Every frame draws as many resident points as the point layers have rows, codes too, and all the layers have the same
+    ///   number of rows. Once settled, each point layer still draws the codes of its replacement.
+    /// </remarks>
+    [Theory]
+    [InlineData("color")]
+    [InlineData("size")]
+    [InlineData("both")]
+    [InlineData("joined")]
+    [InlineData("bins")]
+    public void RenderFrame_LayersShareAScale_AreReplacedTogether(string kind)
+    {
+        var data = new Data(6_000_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        var rows = 600_000;
+        data.AppendTo(table, rows, stored: true);
+        engine.SetPlot(Shared(table.Table, kind));
+        Settle(engine);
+        var plan = engine.Plan!;
+        var (replaced, frames, last) = (0, 0, plan.Layers[1]);
+        var codes = Codes();
+        Eventually.True(
+            () =>
+            {
+                if (frames++ % 2 == 0)
+                {
+                    rows = Math.Min(rows + 2_000, data.Length);
+                    data.AppendTo(table, rows, stored: true);
+                }
+
+                Draw();
+                if (!ReferenceEquals(plan.Layers[1], last))
+                {
+                    (replaced, last, codes) = (replaced + 1, plan.Layers[1], Codes());
+                }
+
+                return replaced == 5;
+            },
+            "five replacements"
+        );
+
+        // Until the next replacement or the end of the work, the codes are those the layers came with.
+        for (var i = 0; i < 30 && ReferenceEquals(plan.Layers[1], last); i++)
+        {
+            Assert.Equal(codes, Codes());
+            Draw();
+        }
+
+        // No work of the workers is left to read the table when it is disposed.
+        Settle(engine);
+
+        PointEncodingSnapshot?[] Codes() => [.. plan.Layers.OfType<IndexedPointPlan>().Select(l => l.Codes)];
+
+        void Draw()
+        {
+            engine.RenderFrame();
+            plan.Images.Sent();
+            var layers = plan.Layers.Skip(1).ToArray();
+            Assert.All(layers, l => Assert.Equal(layers[0].Columns[0].Length, l.Columns[0].Length));
+            var expected = layers.OfType<IndexedPointPlan>().Sum(l => l.Columns[0].Length);
+            Assert.True(
+                Points(plan.List) == expected,
+                $"{kind}: frame {frames}, replaced {replaced} times: {Points(plan.List)} points of {expected}"
+            );
+        }
+    }
+
+    /// <summary>
+    /// Points that follow the rows frame by frame are not made again beside 2D bins that share their color scale: they have no
+    /// codes (design §5.5.2 "行 R3d2 のエンコードの列").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait; 2D bins and points of 1,000 rows that share a learned color scale, settled.
+    ///
+    /// Steps:
+    /// - Append 100 rows and settle; 3 times.
+    ///
+    /// Expected:
+    /// - The bins are replaced each time. The points' plan stays, over the new rows in the first frame.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_FewPointsBesideBins_KeepTheirLayer()
+    {
+        var data = new Data(1_300, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        data.AppendTo(table, 1_000, stored: true);
+        engine.SetPlot(Shared(table.Table, "bins"));
+        Settle(engine);
+        var points = engine.Plan!.Layers[2];
+        for (var rows = 1_100; rows <= data.Length; rows += 100)
+        {
+            var bins = engine.Plan.Layers[1];
+            data.AppendTo(table, rows, stored: true);
+            engine.RenderFrame();
+            Assert.Equal(rows, engine.Plan.Layers[2].Columns[0].Length);
+            Settle(engine, () => Assert.Same(points, engine.Plan.Layers[2]));
+            Assert.NotSame(bins, engine.Plan.Layers[1]);
+        }
+    }
+
+    /// <summary>
+    /// A layer whose work does not end keeps the one that shares its scale from being replaced for 5 seconds, not longer (design
+    /// §4.8 "伸びる表", Issue #499 decision 44, Issue #504 decision 33).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait on a clock that stands still, and a pool of 2 threads; raw points of 200,000 rows colored by
+    ///   one column, and others colored and sized by another, so that both learn the color scale. The size scale's transform
+    ///   blocks a worker while it is told to. Settled.
+    ///
+    /// Steps:
+    /// - Block, append 2,000 rows, and draw 500 frames; move the clock by 1 second before each frame until a layer is replaced; let
+    ///   the worker go, and settle.
+    ///
+    /// Expected:
+    /// - No layer is replaced while the clock stands still, and every frame draws all the points. The first layer is then
+    ///   replaced alone, after 5 frames or more. Settled, both have the new rows.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_ALayerOfAGroupIsSlow_ReplacesTheOtherAfterFiveSeconds()
+    {
+        var data = new Data(202_000, nan: false);
+        using var gate = new ManualResetEventSlim(true);
+        using var pool = new PlotWorkerPool(2);
+        using var table = Data.Create(stored: true);
+        var (backend, time) = (new NullBackend(), new ManualTime());
+        backend.Images.Tick.Time = time;
+        using var engine = new PlotEngine(backend, 200, 100, 1, pool);
+        data.AppendTo(table, 200_000, stored: true);
+        var joined = Shared(table.Table, "joined");
+        var size = Scale.Size(Scale.Transform(new WaitsOffThread(Environment.CurrentManagedThreadId, gate)));
+        engine.SetPlot(joined with { Layers = [joined.Layers[0], joined.Layers[1], joined.Layers[3]], ScaleSize = size });
+        Settle(engine);
+        var plan = engine.Plan!;
+        gate.Reset();
+        try
+        {
+            data.AppendTo(table, data.Length, stored: true);
+            for (var i = 0; i < 500; i++)
+            {
+                Draw();
+                Assert.Equal((200_000, 200_000, 400_000), (plan.Layers[1].Columns[0].Length, plan.Layers[2].Columns[0].Length, Points(plan.List)));
+                Thread.Sleep(1);
+            }
+
+            var frames = 0;
+            Eventually.True(
+                () =>
+                {
+                    time.Advance(TimeSpan.FromSeconds(1));
+                    frames++;
+                    Draw();
+                    return plan.Layers[1].Columns[0].Length == data.Length;
+                },
+                "the first layer's replacement"
+            );
+            Assert.True(frames >= 5, $"{frames} seconds");
+            Assert.Equal(200_000, plan.Layers[2].Columns[0].Length);
+        }
+        finally
+        {
+            gate.Set();
+        }
+
+        Settle(engine);
+        Assert.Equal((data.Length, 2 * data.Length), (plan.Layers[2].Columns[0].Length, Points(plan.List)));
+
+        void Draw()
+        {
+            engine.RenderFrame();
+            backend.Images.Sent();
+        }
+    }
+
+    /// <summary>
+    /// A layer that has the newest rows already is made again with one that shares its scale and does not: the other's rows
+    /// change its codes (Issue #499 decision 44).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait and a pool of 2 threads; two raw point layers of 600,000 rows that share a learned color
+    ///   scale, settled. The scale's transform blocks a worker at one of the first layer's new values while it is told to, so
+    ///   that the frames before the replacement can be seen.
+    ///
+    /// Steps:
+    /// - Block, append 100,000 rows, and set a spec whose second layer is colored by another column, so that it alone is made
+    ///   over the new rows. Draw until both layers are there with their codes; let the worker go, and draw until the first has the
+    ///   new rows.
+    ///
+    /// Expected:
+    /// - That frame of both draws 600,000 and 700,000 rows. From then on, every frame draws all the points of both, and the
+    ///   second layer is replaced in the frame the first is.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_LayerWithoutNewRowsSharesAScale_IsMadeAgainWithTheOther()
+    {
+        const float Held = 500;
+        var data = new Data(700_000, nan: false);
+        data.SetB(650_000, Held);
+        using var gate = new ManualResetEventSlim(true);
+        using var pool = new PlotWorkerPool(2);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        data.AppendTo(table, 600_000, stored: true);
+        var inner = Scale.Transform(new WaitsOffThread(Environment.CurrentManagedThreadId, gate, Held));
+        var spec = Shared(table.Table, "color") with { ScaleColor = Scale.Sequential(ColorMaps.Viridis, inner) };
+        engine.SetPlot(spec);
+        Settle(engine);
+        gate.Reset();
+        data.AppendTo(table, data.Length, stored: true);
+        var other = (PointLayerSpec)spec.Layers[2] with { ColorBy = table.Table.Col<double>("t") };
+        engine.SetPlot(spec with { Layers = [spec.Layers[0], spec.Layers[1], other] });
+        var plan = engine.Plan!;
+        try
+        {
+            Eventually.True(
+                () =>
+                {
+                    Draw();
+                    return Points(plan.List) == 1_300_000 && plan.Layers.Skip(1).All(l => l is IndexedPointPlan { Codes: not null });
+                },
+                "both layers, one with the old rows"
+            );
+        }
+        finally
+        {
+            gate.Set();
+        }
+
+        var second = plan.Layers[2];
+        Assert.Equal((600_000, 700_000), (plan.Layers[1].Columns[0].Length, second.Columns[0].Length));
+        Eventually.True(
+            () =>
+            {
+                Draw();
+                var length = plan.Layers[1].Columns[0].Length;
+                Assert.Equal(length + 700_000, Points(plan.List));
+                Assert.Equal(length == 700_000, !ReferenceEquals(second, plan.Layers[2]));
+                return length == 700_000;
+            },
+            "the first layer's new rows"
+        );
+        Settle(engine, () => Assert.Equal(1_400_000, Points(plan.List)));
+
+        void Draw()
+        {
+            engine.RenderFrame();
+            plan.Images.Sent();
+        }
+    }
+
+    /// <summary>
     /// A layer that stands by while the color bar's ticks change with the plot's height has its codes made again and their pages
     /// sent before it is drawn (design §4.8 "伸びる表", Issue #876).
     /// </summary>
@@ -466,12 +737,13 @@ public sealed class PlotGrowthTests
     ///   sized by a number, settled at a height of 400 pixels.
     ///
     /// Steps:
-    /// - Append 2,000 rows and draw until the new layer stands by, then 0 to 7 frames more, then make the plot 60 pixels high and
-    ///   draw until the layer was replaced; settle at 400 pixels again.
+    /// - Append 2,000 rows and draw until the new layer's pages are read, and in every second round one frame more, then
+    ///   make the plot 60 pixels high, so that the height changes in the frame that finds the new layer whole or the one before,
+    ///   and draw until the layer was replaced; settle at 400 pixels again. 6 times.
     ///
     /// Expected:
     /// - Nice widens the color domain at 400 pixels only, where the ticks fit. The frame that replaces the layer draws all its points, unless it is the frame
-    ///   of the new height itself, which finds the new ticks after the layer came in: a known limit. At most half the rounds are.
+    ///   of the new height itself, which finds the new ticks after the layer came in: a known limit, which the rounds without the frame more never meet.
     /// </remarks>
     [Fact]
     public void RenderFrame_ColorBarChangesWhileALayerStandsBy_SendsItsNewCodesFirst()
@@ -487,26 +759,30 @@ public sealed class PlotGrowthTests
         engine.SetPlot(Beside(table.Table, "raw number point") with { Theme = TestPlans.Bare with { TickSpacingY = 40 }, ScaleColor = color });
         Settle(engine);
         var plan = engine.Plan!;
-        var checkedRounds = 0;
-        for (var round = 0; round < 8; round++)
+        for (var round = 0; round < 6; round++)
         {
             var (rows, before) = (202_000 + (round * 2_000), plan.Color!.Axis);
             data.AppendTo(table, rows, stored: true);
-            Eventually.True(() => Draw() || plan.StandsBy(1), "a layer that stands by");
-            for (var i = 0; i < round; i++)
+            Eventually.True(() => Draw() || backend.Images.Points.ReadsInUse > 0, "the pages of a layer that stands by");
+            Thread.Sleep(20);
+            if (round % 2 == 1)
             {
                 _ = Draw();
+                Thread.Sleep(20);
             }
+
+            Assert.True(round % 2 == 1 || plan.Layers[1].Columns[0].Length < rows);
 
             if (plan.Layers[1].Columns[0].Length < rows)
             {
                 engine.Resize(200, 60, 1);
-                if (!Draw())
+                var replaced = Draw();
+                Assert.True(round % 2 == 1 || !replaced);
+                if (!replaced)
                 {
                     Eventually.True(Draw, "the replacement");
                     Assert.NotEqual(before, plan.Color.Axis);
                     Assert.Equal(rows, Points(plan.List));
-                    checkedRounds++;
                 }
             }
 
@@ -520,8 +796,6 @@ public sealed class PlotGrowthTests
                 return plan.Layers[1].Columns[0].Length == rows;
             }
         }
-
-        Assert.True(checkedRounds >= 4, $"{checkedRounds} rounds replaced the layer after the frame of the new height");
     }
 
     /// <summary>
@@ -730,6 +1004,49 @@ public sealed class PlotGrowthTests
         Assert.Equal((data.Length, data.Length), Rows(engine));
         Assert.Equal(data.Length, Points(engine.Plan!.List));
         Assert.True(engine.Plan.Layers[1] is IndexedPointPlan { Codes: not null });
+    }
+
+    /// <summary>
+    /// New rows whose colors give no domain fail the layer once it is drawn with them, not while the old one is (design §4.8
+    /// "伸びる表", Issue #876).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait; a line and 200,000 raw points colored and sized by a number, over scales that learn their
+    ///   domains, settled. The next 2,000 rows hold an infinity in that column.
+    ///
+    /// Steps:
+    /// - Append them, and draw until a failure is reported.
+    ///
+    /// Expected:
+    /// - One failure, the second layer's, in the frame that has its new rows. Every frame before draws the 200,000 points.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_NewRowsGiveNoDomain_FailsTheLayerOnceItIsReplaced()
+    {
+        var data = new Data(202_000, nan: false);
+        data.SetB(201_000, float.PositiveInfinity);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        List<int> failures = [];
+        engine.WorkFailed += (in WorkFailure failure) => failures.Add(failure.Layer);
+        data.AppendTo(table, 200_000, stored: true);
+        engine.SetPlot(Beside(table.Table, "raw number point"));
+        Settle(engine);
+        data.AppendTo(table, data.Length, stored: true);
+        Eventually.True(
+            () =>
+            {
+                engine.RenderFrame();
+                engine.Plan!.Images.Sent();
+                Assert.Equal(failures.Count > 0 ? data.Length : 200_000, Rows(engine).Layer);
+                Assert.True(failures.Count > 0 || Points(engine.Plan.List) == 200_000);
+                return failures.Count > 0;
+            },
+            "the failure"
+        );
+        Assert.Equal([1], failures);
     }
 
     /// <summary>
@@ -1011,6 +1328,29 @@ public sealed class PlotGrowthTests
         };
     }
 
+    private static PlotSpec Shared(DataTable table, string kind)
+    {
+        var (x, a, b) = (table.Col<double>("t"), table.Col<float>("a"), table.Col<float>("b"));
+        var plot = Plot.Create(table).Theme(TestPlans.Bare).Line(x, a);
+        return (
+            kind switch
+            {
+                "color" => Add(Add(plot, p => p.ColorBy(b)), p => p.ColorBy(a)),
+                "size" => Add(Add(plot, p => p.SizeBy(b)), p => p.SizeBy(a)),
+                "both" => Add(Add(plot, p => p.ColorBy(b).SizeBy(a)), p => p.ColorBy(a).SizeBy(b)),
+                "joined" => Add(Add(Add(plot, p => p.ColorBy(b)), p => p.SizeBy(b)), p => p.ColorBy(a).SizeBy(a)),
+                "bins" => Add(plot.Bin2D(x, a), p => p.ColorBy(b)),
+                _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
+            }
+        ).Build();
+
+        PlotBuilder Add(PlotBuilder to, Action<PointBuilder> looks) => to.Point(x, a, p =>
+            {
+                _ = p.Draw(PointDraw.Points);
+                looks(p);
+            });
+    }
+
     private static PlotSpec Spec(DataTable table, string geom, bool stored)
     {
         var x = table.Col<double>(stored ? "t" : "x");
@@ -1072,6 +1412,22 @@ public sealed class PlotGrowthTests
         public void Inverse(ReadOnlySpan<double> values, Span<double> destination) => values.CopyTo(destination);
     }
 
+    /// <summary>The identity, which waits for a gate on every thread but one: at any value, or at the one given.</summary>
+    private sealed class WaitsOffThread(int thread, ManualResetEventSlim gate, double? at = null) : IScale
+    {
+        public void Forward(ReadOnlySpan<double> values, Span<double> destination)
+        {
+            if (Environment.CurrentManagedThreadId != thread && (at is not { } held || values.Contains(held)))
+            {
+                gate.Wait();
+            }
+
+            values.CopyTo(destination);
+        }
+
+        public void Inverse(ReadOnlySpan<double> values, Span<double> destination) => values.CopyTo(destination);
+    }
+
     /// <summary>The rows of the tests: x evenly spaced, t with uneven steps and repeats, a and b waves of other periods.</summary>
     private sealed class Data
     {
@@ -1098,6 +1454,8 @@ public sealed class PlotGrowthTests
         }
 
         public int Length => _t.Length;
+
+        public void SetB(int row, float value) => _b[row] = value;
 
         public static AppendableTable Create(bool stored)
         {
