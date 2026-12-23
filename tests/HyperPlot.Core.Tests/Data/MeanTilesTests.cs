@@ -195,9 +195,9 @@ public sealed class MeanTilesTests
     /// - Shares that leave room for the first level alone, for all the levels but the last, for all of them, for all of them
     ///   without the last byte, and for less than the first level. They are computed from the bytes of each level: 16 B and
     ///   65,536 B a tile.
-    /// - The same with a value in 7 NaN, where a tile has 16,384 counts more, whose width is taken
-    ///   from the largest bin of the density tile, and 2,056 B of largest counts whether it stays or not; and with a uniform column as the color,
-    ///   which stores nothing, so that the source is 320,000 B.
+    /// - The same with a value in 7 NaN, where a tile has 16,384 counts more, whose width is taken from the largest bin of the
+    ///   density tile, and 2,056 B of largest counts whether it stays or not; with a uniform column as the color, which stores
+    ///   nothing; and with the layer's own x or y as the color, which P-8 counts once: the source of these three is 320,000 B.
     ///
     /// Steps:
     /// - Make the encodings with each share.
@@ -212,17 +212,22 @@ public sealed class MeanTilesTests
     [InlineData("plain")]
     [InlineData("missing")]
     [InlineData("uniform")]
+    [InlineData("x")]
+    [InlineData("y")]
     public void Tiles_PastTheShareOfTheSource_LeaveOutTheDeepestLevels(string kind)
     {
         const int Count = 20_000;
         var (xs, ys) = SpatialData.Nested(Count, seed: 33, depth: 2);
         var random = new Random(33);
-        Column column =
-            kind == "uniform"
-                ? Column.Uniform(0.0, 1.0, Count)
-                : Column.Wrap(xs.Select((_, i) => kind == "missing" && i % 7 == 0 ? double.NaN : random.NextDouble()).ToArray());
-        using var owned = column as IDisposable;
+        using var own = Column.Wrap(xs.Select((_, i) => kind == "missing" && i % 7 == 0 ? double.NaN : random.NextDouble()).ToArray());
         using var rig = new EncodingRig(xs, ys);
+        var column = kind switch
+        {
+            "uniform" => Column.Uniform(0.0, 1.0, Count),
+            "x" => rig.Index.X,
+            "y" => rig.Index.Y,
+            _ => own,
+        };
         var input = new PointEncodingInput(column, null, PointEncodingMap.Of(EncodingRig.ColorsOf(Scale.Sequential(), 0, 1), null));
         var points = rig.Points;
         var perLevel = new SortedDictionary<int, (int Tiles, long Bytes)>();
@@ -239,7 +244,7 @@ public sealed class MeanTilesTests
         }
 
         Assert.True(perLevel.Count >= 3, $"The tiles are on {perLevel.Count} levels.");
-        long source = Count * (kind == "uniform" ? 16 : 24);
+        long source = Count * (kind is "plain" or "missing" ? 24 : 16);
         var first = perLevel[0].Bytes;
         var largest = kind == "missing" ? 257 * 8 * points.Tiles!.TileCount : 0;
         var fixedBytes = (points.Rows.Length * 32L) + points.Tiles!.ByteCount + largest;

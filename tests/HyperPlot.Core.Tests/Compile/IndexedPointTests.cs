@@ -143,7 +143,8 @@ public sealed class IndexedPointTests
     }
 
     /// <summary>
-    /// The compile refuses what the index path does not draw (design §5.5.2 "上限と例外"): a column that is not stored, and more than 64 parts. Polar coordinates are drawn from row R3e2 (PolarIndexedPointTests).
+    /// The compile refuses what the index path does not draw (design §5.5.2 "上限と例外"): a column that is not stored, and more than
+    /// 64 parts. Polar coordinates are drawn from row R3e2 (PolarIndexedPointTests).
     /// </summary>
     /// <remarks>
     /// Preconditions:

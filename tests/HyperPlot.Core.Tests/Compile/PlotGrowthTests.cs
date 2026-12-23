@@ -198,8 +198,8 @@ public sealed class PlotGrowthTests
     /// <remarks>
     /// Preconditions:
     /// - An engine that does not wait and a pool of 1 thread; a line, and beside it points, points drawn as a density in a
-    ///   color map, points colored and sized by a number, rects, segments, bars colored by a number, or a moving average, of 100,000 or 200,000 rows, drawn until the
-    ///   frame is not provisional.
+    ///   color map, points colored and sized by a number, rects, segments, bars colored by a number, or a moving average, of
+    ///   100,000 or 200,000 rows, drawn until the frame is not provisional.
     ///
     /// Steps:
     /// - Append 50,000 rows; draw one frame; append 1,000 more; draw until a frame is not provisional.

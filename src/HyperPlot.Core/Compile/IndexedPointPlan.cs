@@ -1416,8 +1416,8 @@ internal sealed class IndexedPointPlan : LayerPlan
 
     /// <summary>
     /// Returns the bytes of the pages that hold a block of the cells the recording draws (design §5.5.2 "予算"): each page's
-    /// whole contents, 12 bytes a point and 4 more for its code in a layer that has them (row R3d2), once, as the residency cache holds pages whole. The cells come in the copy's order,
-    /// so their pages do too.
+    /// whole contents, 12 bytes a point and 4 more for its code in a layer that has them (row R3d2), once, as the residency
+    /// cache holds pages whole. The cells come in the copy's order, so their pages do too.
     /// </summary>
     internal static long NeededOf(SpatialSnapshot snapshot, ReadOnlySpan<ResidentCell> cells, ReadOnlySpan<int> visible, int pointBytes)
     {

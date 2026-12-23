@@ -16,12 +16,14 @@ namespace HyperPlot.E2E;
 internal static class EncodedPointsScene
 {
     private const double Side = 1000;
-    private const int Warmup = 120;
     private const int Still = 60;
     private const int Pan = 100;
     private const int Zoom = 240;
     private const int Outside = 20;
     private const int Round = Still + Pan + Zoom + Outside;
+
+    // The whole script once: the ticks' labels of its views are shaped, and the faces of its tiles are sent, before the count.
+    private const int Warmup = Round;
 
     private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(1000.0 / 60);
     private static readonly TimeSpan Deadline = TimeSpan.FromMinutes(5);
@@ -29,13 +31,13 @@ internal static class EncodedPointsScene
     /// <summary>Runs the scene and prints its figures; returns the exit code.</summary>
     /// <param name="args">
     /// The count, what a column gives ("plain" for neither, "color", "size", "both", or "missing" for a color with one value in
-    /// 64 missing), and "auto" or "points".
+    /// 64 missing), "auto" or "points", and a file for one row a frame, or nothing.
     /// </param>
     public static int Run(ReadOnlySpan<string> args)
     {
         if (args.Length < 3)
         {
-            Console.Error.WriteLine("encoded-points <count> <plain|color|size|both|missing> <auto|points>");
+            Console.Error.WriteLine("encoded-points <count> <plain|color|size|both|missing> <auto|points> [csv]");
             return 2;
         }
 
@@ -61,7 +63,7 @@ internal static class EncodedPointsScene
             }
 
             var from = MachineLoad.Now();
-            Time(engine, backend, rounds: 2);
+            Time(engine, backend, rounds: 2, args.Length > 3 ? args[3] : null);
             var (others, own) = MachineLoad.CoresSince(from);
             using var process = Process.GetCurrentProcess();
             Print($"cores: others {others:F2}, own {own:F2}; memory: private {process.PrivateMemorySize64} bytes");
@@ -118,7 +120,7 @@ internal static class EncodedPointsScene
     {
         engine.SetPlot(spec);
         var clock = Stopwatch.StartNew();
-        var (frames, first, sent, slowest) = (0, -1, 0, 0.0);
+        var (frames, first, sent, pages, slowest) = (0, -1, 0, 0, 0.0);
         var full = TimeSpan.Zero;
         while (true)
         {
@@ -128,7 +130,8 @@ internal static class EncodedPointsScene
             frames++;
             var list = engine.Plan!.List;
             first = first < 0 && list.Images.Length + list.ResidentRuns.Length > 0 ? frames : first;
-            sent += backend.Images.Points.BytesThisFrame > 0 ? 1 : 0;
+            sent += backend.Images.Points.PagesInUse > pages ? 1 : 0;
+            pages = backend.Images.Points.PagesInUse;
             full =
                 full == TimeSpan.Zero && engine.Plan!.Layers.Count > 0 && engine.Plan.Layers[0] is IndexedPointPlan { SpatialIndex.IsComplete: true }
                     ? clock.Elapsed
@@ -188,12 +191,13 @@ internal static class EncodedPointsScene
         return View(5 * Side, 5 * Side, Side * (1 + (0.001 * (frame - Still - Pan - Zoom))));
     }
 
-    private static void Time(PlotEngine engine, D3D11Backend backend, int rounds)
+    private static void Time(PlotEngine engine, D3D11Backend backend, int rounds, string? csv)
     {
         var views = Enumerable.Range(0, Round).Select(ViewOf).ToArray();
         var total = Warmup + (rounds * Round) + 8;
         var (cpu, gpu, bytes) = (new double[total], new double[total], new long[total]);
         var (missed, density, drawn) = (new bool[total], new bool[total], new long[total]);
+        var predicted = new double[total];
         Array.Fill(gpu, double.NaN);
         var first = backend.FramesBegun;
         backend.Timer.TestTimed = time =>
@@ -206,14 +210,14 @@ internal static class EncodedPointsScene
         var panel = new PanelId(0, 0);
         for (var f = 0; f < total; f++)
         {
-            var at = f - Warmup;
             var allocated = GC.GetAllocatedBytesForCurrentThread();
             var start = Stopwatch.GetTimestamp();
-            engine.Views.SetView(panel, views[at < 0 ? f % (Still + Pan) : at % Round]);
+            engine.Views.SetView(panel, views[f % Round]);
             engine.RenderFrame();
             cpu[f] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             bytes[f] = GC.GetAllocatedBytesForCurrentThread() - allocated;
             (missed[f], density[f]) = (engine.IsProvisional, engine.Plan!.Layers[0] is IndexedPointPlan { DrewDensity: true });
+            predicted[f] = engine.Plan.Layers[0] is IndexedPointPlan plan ? plan.Switch.LastTime : double.NaN;
             foreach (ref readonly var run in engine.Plan.List.ResidentRuns)
             {
                 drawn[f] += run.Count;
@@ -223,6 +227,22 @@ internal static class EncodedPointsScene
         }
 
         backend.Timer.TestTimed = null;
+        if (csv is not null)
+        {
+            File.WriteAllLines(
+                csv,
+                Enumerable
+                    .Range(Warmup, rounds * Round)
+                    .Select(f =>
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"{f - Warmup},{cpu[f]:F3},{gpu[f]:F3},{predicted[f]:F3},{(density[f] ? 1 : 0)},{drawn[f]},{(missed[f] ? 1 : 0)},{bytes[f]}"
+                        )
+                    )
+                    .Prepend("frame,cpu,gpu,predicted,density,points,provisional,bytes")
+            );
+        }
+
         foreach (
             var (name, low, high) in new[]
             {
