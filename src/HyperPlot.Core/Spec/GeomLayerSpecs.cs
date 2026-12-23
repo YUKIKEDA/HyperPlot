@@ -105,6 +105,12 @@ public sealed record BarLayerSpec : LayerSpec
     /// spacing of a stored one (design §5.5.3).
     /// </summary>
     public double? Width { get; init; }
+
+    /// <summary>
+    /// Gets how the layer draws more than 131,072 elements (design §5.5.3, row R3e3): <see cref="ElementDraw.Auto"/> by default.
+    /// Only a layer colored by a number reads it: bars in one color are drawn a pixel column at a time. A value that is not named throws <see cref="ArgumentOutOfRangeException"/> when the plot is compiled.
+    /// </summary>
+    public ElementDraw Draw { get; init; } = ElementDraw.Auto;
 }
 
 /// <summary>Rectangles whose corners are the values of four columns (design §4.1, §5.5.3).</summary>
@@ -127,6 +133,12 @@ public sealed record RectLayerSpec : LayerSpec
 
     /// <summary>Gets the fill, or null for the layer's series color, opaque (design §4.1).</summary>
     public Color? Fill { get; init; }
+
+    /// <summary>
+    /// Gets how the layer draws more than 131,072 elements (design §5.5.3, row R3e3): <see cref="ElementDraw.Auto"/> by default.
+    /// A layer of at most as many, and one of a polar plot, draws each element whatever it holds. A value that is not named throws <see cref="ArgumentOutOfRangeException"/> when the plot is compiled.
+    /// </summary>
+    public ElementDraw Draw { get; init; } = ElementDraw.Auto;
 }
 
 /// <summary>Vertical lines at the values of an x column, or horizontal ones at a y column (design §4.1, §5.5.3).</summary>
@@ -140,6 +152,12 @@ public sealed record RuleLayerSpec : LayerSpec
 
     /// <summary>Gets the stroke, in DIPs: by default the layer's series color (design §4.1), 1 wide, solid.</summary>
     public StrokeSpec Style { get; init; } = new(null);
+
+    /// <summary>
+    /// Gets how the layer draws more than 131,072 elements (design §5.5.3, row R3e3): <see cref="ElementDraw.Auto"/> by default.
+    /// Only a layer colored by a number reads it: rules in one color are drawn a pixel column at a time. A value that is not named throws <see cref="ArgumentOutOfRangeException"/> when the plot is compiled.
+    /// </summary>
+    public ElementDraw Draw { get; init; } = ElementDraw.Auto;
 }
 
 /// <summary>Segments from (X, Y) to (XEnd, YEnd) (design §4.1, §5.5.3).</summary>
@@ -159,6 +177,12 @@ public sealed record SegmentLayerSpec : LayerSpec
 
     /// <summary>Gets the stroke, in DIPs: by default the layer's series color (design §4.1), 1 wide, solid.</summary>
     public StrokeSpec Style { get; init; } = new(null);
+
+    /// <summary>
+    /// Gets how the layer draws more than 131,072 elements (design §5.5.3, row R3e3): <see cref="ElementDraw.Auto"/> by default.
+    /// A layer of at most as many, and one of a polar plot, draws each element whatever it holds. A value that is not named throws <see cref="ArgumentOutOfRangeException"/> when the plot is compiled.
+    /// </summary>
+    public ElementDraw Draw { get; init; } = ElementDraw.Auto;
 }
 
 /// <summary>Vertical bars from YMin to YMax at each x, with caps (design §4.1, §5.5.3).</summary>
@@ -178,6 +202,12 @@ public sealed record ErrorBarLayerSpec : LayerSpec
 
     /// <summary>Gets the width of the caps in DIPs: finite and at least 0, 6 by default; 0 draws none.</summary>
     public float CapWidth { get; init; } = 6;
+
+    /// <summary>
+    /// Gets how the layer draws more than 131,072 elements (design §5.5.3, row R3e3): <see cref="ElementDraw.Auto"/> by default.
+    /// Only a layer colored by a number reads it: error bars in one color are drawn a pixel column at a time. A value that is not named throws <see cref="ArgumentOutOfRangeException"/> when the plot is compiled.
+    /// </summary>
+    public ElementDraw Draw { get; init; } = ElementDraw.Auto;
 }
 
 /// <summary>A layer that a user's <see cref="IGeom"/> learns and records (design §4.1, §5.5.3).</summary>
@@ -319,10 +349,4 @@ public sealed record PointLayerSpec : LayerSpec
     /// <see cref="ArgumentException"/> when the plot is compiled.
     /// </summary>
     public ColorMap? DensityMap { get; init; }
-
-    /// <summary>
-    /// Gets a value indicating whether the layer has more than 131,072 rows and each of its parts is drawn from a spatial
-    /// index (design §5.5.2). The compile sets it on the node it hands to the parts; a spec from a caller never has it.
-    /// </summary>
-    internal bool Indexed { get; init; }
 }

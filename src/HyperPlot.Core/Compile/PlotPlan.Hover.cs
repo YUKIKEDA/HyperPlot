@@ -176,11 +176,6 @@ internal sealed partial class PlotPlan
     }
 
     /// <summary>
-    /// Writes a hover's default tooltip (design §6.5, Issue #347 Decision 4): a line a hit, "name: x, y", the name the layer's
-    /// label or its geom, the values in the format of their axes' tick labels; a line feed between two. Returns the characters
-    /// written, as many as fit. Allocates nothing.
-    /// </summary>
-    /// <summary>
     /// Returns a value of the scale space in data units (row I4b): through the axis's transform's inverse, else as it is.
     /// </summary>
     internal double DataValue(bool ofX, long origin, double difference)
@@ -305,6 +300,12 @@ internal sealed partial class PlotPlan
         }
     }
 
+    /// <summary>
+    /// Writes a hover's default tooltip (design §6.5, Issue #347 Decision 4): a line a hit, "name: x, y", the name the layer's
+    /// label or its geom, the values in the format of their axes' tick labels; a line feed between two. A layer split into
+    /// series adds its categories' names, "name (color, group): x, y" (Issue #840 Decisions 15 and 18). Returns the characters
+    /// written, as many as fit. Allocates nothing.
+    /// </summary>
     internal int WriteTooltip(ReadOnlySpan<SeriesHit> hits, Span<char> destination)
     {
         var written = 0;
@@ -342,6 +343,21 @@ internal sealed partial class PlotPlan
                 }
             }
 
+            var plans = _panels[hit.Panel].Layers;
+            var (color, group) = hit.Layer < plans.Length ? plans[hit.Layer].HitNames(hit.Series) : default;
+            if (color is not null || group is not null)
+            {
+                written += Append(" (", destination[written..]);
+                written += Append(color, destination[written..]);
+                if (color is not null && group is not null)
+                {
+                    written += Append(", ", destination[written..]);
+                }
+
+                written += Append(group, destination[written..]);
+                written += Append(")", destination[written..]);
+            }
+
             var guide = _guides.PanelAt(hit.Panel);
             written += Append(": ", destination[written..]);
             written += (layer.SecondaryX ? guide.X2 : guide.X).WriteValue(hit.X, destination[written..]);
@@ -349,7 +365,15 @@ internal sealed partial class PlotPlan
             written += (layer.SecondaryY ? guide.Y2 : guide.Y).WriteValue(hit.Y, destination[written..]);
 
             // A density's bin (row R3c, Issue #471 Decision 10): its center, then its points as a whole number.
-            if (hit.Row < 0)
+            // One of a density of elements counts none: it has the mean of their color values (row R3e3, Issue #504 Decision 23).
+            if (hit.MeanValue is { } mean)
+            {
+                written += Append(", mean = ", destination[written..]);
+                written += mean.TryFormat(destination[written..], out var digits, "G6", System.Globalization.CultureInfo.InvariantCulture)
+                    ? digits
+                    : 0;
+            }
+            else if (hit.Row < 0 && hit.Count > 0)
             {
                 written += Append(", n = ", destination[written..]);
                 written += hit.Count.TryFormat(destination[written..], out var digits, provider: System.Globalization.CultureInfo.InvariantCulture)

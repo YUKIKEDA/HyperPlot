@@ -188,7 +188,7 @@ public sealed partial class PlotEngine
     {
         var guide = PanelOf(panel);
         var flipped = guide.Polar is null && PlanOf(panel.Plot).Guides.Flipped;
-        var (across, up) = (move.X / guide.Width, -move.Y / guide.Height);
+        var (across, up) = (move.X / Math.Max(guide.Width, 1), -move.Y / Math.Max(guide.Height, 1));
         var (before, after) = (PixelToView(panel, at), PixelToView(panel, at + move));
         var x = point.X.Coord switch
         {

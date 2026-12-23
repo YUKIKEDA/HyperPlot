@@ -211,23 +211,27 @@ internal sealed class GroupPlan : LayerPlan, ISourceRows
     /// </summary>
     internal override void Hit(ref HitScan scan)
     {
-        var (base0, width) = (scan.SeriesBase, scan.SeriesWidth);
+        var (base0, width, from) = (scan.SeriesBase, scan.SeriesWidth, scan.Found);
         scan.SeriesWidth = 1;
         foreach (var part in _parts)
         {
             scan.SeriesBase = part.Key;
-            var from = scan.Found;
             part.Plan.Hit(ref scan);
-            if (_order is not null)
-            {
-                scan.Remap(from, this, part.Key);
-            }
+        }
+
+        // Once, after every series: a layer that answers with its nearest hit alone takes the place of a hit it had.
+        if (_order is not null)
+        {
+            scan.Remap(from, this, 0);
         }
 
         (scan.SeriesBase, scan.SeriesWidth) = (base0, width);
     }
 
     internal override Color HitColor(int series) => PlanOf(series)?.HitColor(0) ?? SeriesColor;
+
+    internal override (string? Color, string? Group) HitNames(int series) =>
+        (_colors?.Categories[series / _groups.CategoryCount], _groups.Categories[series % _groups.CategoryCount]);
 
     internal override double HitAlong(in GeomFrame.Axis x, in Interaction.SeriesHit hit) =>
         PlanOf(hit.Series)?.HitAlong(x, hit) ?? base.HitAlong(x, hit);

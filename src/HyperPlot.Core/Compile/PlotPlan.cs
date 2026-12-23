@@ -203,6 +203,12 @@ internal sealed partial class PlotPlan : IDisposable
     internal long RecordTicks { get; private set; }
 
     /// <summary>
+    /// Gets the timestamp ticks the last recording took to scan and record the layers that stand by (design §4.8 "伸びる表"), which
+    /// no frame draws yet; 0 when none did. Measurements only.
+    /// </summary>
+    internal long RecordAsideTicks { get; private set; }
+
+    /// <summary>
     /// Gets the timestamp ticks the last Render of a plot alone took to keep its list (design §5.5.2 "キャッシュを分け合う計画"):
     /// the check and the mark of its items, the carry of its scan, and the budget's choice; 0 for a Render that did not keep.
     /// Measurements only.
@@ -730,7 +736,8 @@ internal sealed partial class PlotPlan : IDisposable
             || (previous is not null && !SameSpace(previous.ScaleX, spec.ScaleX) && SpaceLayers(spec, ofX: true, secondary: false))
             || (previous is not null && !SameSpace(previous.ScaleY, spec.ScaleY) && SpaceLayers(spec, ofX: false, secondary: false))
             || (previous is not null && !SameSpace(previous.ScaleX2, spec.ScaleX2) && SpaceLayers(spec, ofX: true, secondary: true))
-            || (previous is not null && !SameSpace(previous.ScaleY2, spec.ScaleY2) && SpaceLayers(spec, ofX: false, secondary: true));
+            || (previous is not null && !SameSpace(previous.ScaleY2, spec.ScaleY2) && SpaceLayers(spec, ofX: false, secondary: true))
+            || (previous is not null && ElementsMoved(previous, spec));
         if (whole && offFrame)
         {
             // A layer whose making waits for the workers is made off the frame (row W1b2); the frames draw the background and
@@ -1990,8 +1997,8 @@ internal sealed partial class PlotPlan : IDisposable
     }
 
     /// <summary>
-    /// Returns whether a layer's stat is made in an axis's scale space (rows G5b and G5c): bins, densities, moving averages,
-    /// and 2D bins on x; 2D bins on y.
+    /// Returns whether something of a layer is made in an axis's scale space: a stat (rows G5b and G5c), bins, densities,
+    /// moving averages, and 2D bins on x and 2D bins on y; or the index of many elements (row R3e3), on both.
     /// </summary>
     private static bool SpaceLayers(PlotSpec spec, bool ofX, bool secondary)
     {
@@ -1999,7 +2006,39 @@ internal sealed partial class PlotPlan : IDisposable
         {
             var layer = spec.Layers[i];
             var on = (ofX ? layer.SecondaryX : layer.SecondaryY) == secondary;
-            if (on && (layer.Stat is Bin2DStatSpec || (ofX && layer.Stat is BinStatSpec or DensityStatSpec or SmoothStatSpec)))
+            if (
+                on
+                && (
+                    LayerPlan.IndexesElements(layer)
+                    || layer.Stat is Bin2DStatSpec
+                    || (ofX && layer.Stat is BinStatSpec or DensityStatSpec or SmoothStatSpec)
+                )
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns whether a layer of many elements (row R3e3) takes another path or another index: polar coordinates come or go,
+    /// or the bands that its bars are as wide as change their width.
+    /// </summary>
+    private static bool ElementsMoved(PlotSpec previous, PlotSpec spec)
+    {
+        if (
+            previous.Coord is PolarCoordSpec == spec.Coord is PolarCoordSpec
+            && (previous.ScaleX as BandScaleSpec)?.PaddingInner == (spec.ScaleX as BandScaleSpec)?.PaddingInner
+        )
+        {
+            return false;
+        }
+
+        for (var i = 0; i < spec.Layers.Count; i++)
+        {
+            if (LayerPlan.IndexesElements(spec.Layers[i]))
             {
                 return true;
             }
@@ -2482,7 +2521,7 @@ internal sealed partial class PlotPlan : IDisposable
         }
 
         // The path of a point layer is chosen by the layer's rows, not by the panel's gathered ones (design §5.5.2).
-        var mapped = data.Map is { } map ? FacetData.Remap(LayerPlan.Marked(layer), map) : layer;
+        var mapped = data.Map is { } map ? FacetData.Remap(LayerPlan.Marked(layer, build.IsPolar), map) : layer;
         StatSource? source = null;
         if (layer.Stat is not null)
         {
@@ -2655,6 +2694,7 @@ internal sealed partial class PlotPlan : IDisposable
             )
             {
                 Indexing = indexing,
+                IsPolar = spec.Coord is PolarCoordSpec,
             };
             var layers = new LayerPlan[spec.Layers.Count];
             for (var i = 0; i < layers.Length; i++)
@@ -3056,6 +3096,8 @@ internal sealed partial class PlotPlan : IDisposable
         RecordTicks = TimeProvider.System.GetTimestamp() - recorded;
 
         _guides.RecordOver(_list, spec);
+        recorded = TimeProvider.System.GetTimestamp();
+        RecordAsideTicks = RecordAside(spec, flipped) ? TimeProvider.System.GetTimestamp() - recorded : 0;
     }
 
     /// <summary>
@@ -3480,6 +3522,13 @@ internal sealed partial class PlotPlan : IDisposable
         return pair;
     }
 
+    /// <summary>Gives a layer the series color of its position in the spec (design §4.1, row G7a) and the plot's scales, for its recording.</summary>
+    private void SetLooks(LayerPlan layer, int position, Palette palette)
+    {
+        (layer.SeriesColor, layer.Index) = (palette.Series(position), position);
+        (layer.Colors, layer.Sizes, layer.Shapes) = (Color, Size, Shape);
+    }
+
     /// <summary>
     /// Records a panel's layers in order inside its clip, in its series color where its spec gives none; a polar layer's fills
     /// go out as one shape after it.
@@ -3491,7 +3540,6 @@ internal sealed partial class PlotPlan : IDisposable
         var layers = panel.Layers;
         for (var i = 0; i < layers.Length; i++)
         {
-            // The series color of the layer's position (design §4.1, row G7a).
             var layer = layers[i];
 
             // A layer on a secondary scale is mapped by its pair's axes (row G6a); polar has none. A layer reads its own batch
@@ -3499,10 +3547,7 @@ internal sealed partial class PlotPlan : IDisposable
             current = BeginPair(panel, Pair(layer.Spec), current, flipped);
             _context.Use(layer.Batch);
 
-            layer.SeriesColor = palette.Series(i);
-            layer.Index = i;
-            layer.Colors = Color;
-            (layer.Sizes, layer.Shapes) = (Size, Shape);
+            SetLooks(layer, i, palette);
             if (Drawn(i, layer))
             {
                 layer.Record(_context);

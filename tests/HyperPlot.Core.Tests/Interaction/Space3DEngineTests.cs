@@ -117,6 +117,48 @@ public sealed class Space3DEngineTests
         Assert.Equal(3, engine.Plan!.List.Markers3D.Length);
     }
 
+    /// <summary>
+    /// Between a new plot and its first frame the calls answer for the plot drawn (design §7.1): its layout is what the pixels
+    /// are read by.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The fixture's plot in three dimensions, drawn, and the same points in two dimensions.
+    ///
+    /// Steps:
+    /// - Set the plot of two dimensions; call ViewToPixel, PixelToView, SetView, Select, and Measure, zoom, and hit the middle.
+    /// - Draw; hit the middle, and set a view. Set the plot of three dimensions; hit the middle, and call PixelToView. Draw.
+    ///
+    /// Expected:
+    /// - Before the first frame of each, what the plot drawn before answers: ArgumentException, a zoom of its view, and the
+    ///   panel in three dimensions; then the panel in two, and a value. After it, what the new one does.
+    /// </remarks>
+    [Fact]
+    public void Calls_BeforeTheFirstFrameOfANewPlot_AnswerForTheOneDrawn()
+    {
+        using var f = new Fixture();
+        var (engine, middle) = (f.Engine, new Vector2(320, 240));
+        var x = f.Spec.Data.Col<double>("x");
+        var changes = 0;
+        engine.ViewChanged += (in ViewChange _) => changes++;
+        engine.SetPlot(Plot.Create(f.Spec.Data).Point(x, x).Build());
+        AssertRefused(engine);
+        engine.Views.ZoomAt(Panel, middle, 2, animate: false);
+        Assert.Equal(1, changes);
+        Assert.Equal(HitAreaKind.Panel | HitAreaKind.Panel3D, engine.HitArea(middle).Kind);
+        engine.RenderFrame();
+        Assert.Equal(HitAreaKind.Panel, engine.HitArea(middle).Kind);
+        var range = ViewRange.FromValues(1, 2);
+        engine.Views.SetView(Panel, new PanelView2D(range, range), animate: false);
+
+        engine.SetPlot(f.Spec);
+        Assert.Equal(HitAreaKind.Panel, engine.HitArea(middle).Kind);
+        _ = engine.PixelToView(Panel, middle);
+        engine.RenderFrame();
+        Assert.Equal(HitAreaKind.Panel | HitAreaKind.Panel3D, engine.HitArea(middle).Kind);
+        AssertRefused(engine);
+    }
+
     /// <summary>The summary for the accessibility API names the z axis, its title, and its range (requirement N-10).</summary>
     /// <remarks>
     /// Preconditions:

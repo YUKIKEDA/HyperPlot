@@ -3018,8 +3018,8 @@ public sealed partial class PlotEngine : IDisposable
         }
         else
         {
-            var across = (pixel.X - g.Left) / (double)g.Width;
-            var up = (g.Top + g.Height - pixel.Y) / (double)g.Height;
+            var across = (pixel.X - g.Left) / (double)Math.Max(g.Width, 1);
+            var up = (g.Top + g.Height - pixel.Y) / (double)Math.Max(g.Height, 1);
             (x, y) = PlanOf(panel.Plot).Guides.Flipped ? (up, across) : (across, up);
         }
 
@@ -3043,7 +3043,7 @@ public sealed partial class PlotEngine : IDisposable
         }
         else
         {
-            var (across, up) = (pixels.X / (double)g.Width, -pixels.Y / (double)g.Height);
+            var (across, up) = (pixels.X / (double)Math.Max(g.Width, 1), -pixels.Y / (double)Math.Max(g.Height, 1));
             (x, y) = PlanOf(panel.Plot).Guides.Flipped ? (up, across) : (across, up);
         }
 

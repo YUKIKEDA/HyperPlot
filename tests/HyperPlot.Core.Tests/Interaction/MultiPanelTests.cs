@@ -12,6 +12,119 @@ public sealed class MultiPanelTests
     private static readonly Color Magenta = new(255, 0, 255, 255);
 
     /// <summary>
+    /// Another number of plots starts anew (design §6.2, Issue #880): the calls before the first frame do not take the plots
+    /// before for the new ones, and nothing of theirs is drawn.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Plots of 1,000 points and a draggable marker at (300, 0), side by side, or one alone (0 in the data), at 640 × 480,
+    ///   drawn. In the first, the marker is dragged by (40, 30) pixels and a rectangle of points selected; a pan is held down
+    ///   in the last.
+    ///
+    /// Steps:
+    /// - Set the next figure or plot; move the pointer held down, hit every eighth pixel both ways, and ask for the view of
+    ///   the first panel. Draw; hit the same pixels.
+    ///
+    /// Expected:
+    /// - Before the frame, no exception from the pointer, no area hit, and InvalidOperationException for the view. After it, the
+    ///   hits name every plot set and no other, no selection is left, and the first plot's markers, their colors with them, are
+    ///   those of an engine that drew nothing before.
+    /// </remarks>
+    /// <param name="before">The plots of the figure drawn; 0 for a plot alone.</param>
+    /// <param name="after">The plots of the figure set next; 0 for a plot alone.</param>
+    [Theory]
+    [InlineData(3, 2)]
+    [InlineData(2, 3)]
+    [InlineData(3, 0)]
+    [InlineData(0, 3)]
+    public void AnotherNumberOfPlots_StartsAnew(int before, int after)
+    {
+        using var f = new EngineFixture();
+        using var fresh = new EngineFixture();
+        Set(f, before);
+        f.Engine.RenderFrame();
+        var zero = ViewRange.FromValues(0.0, 0.0);
+        var marker = f.Engine.ViewToPixel(EngineFixture.Panel, ViewRange.FromValues(300.0, 300.0), zero);
+        f.Drag(marker, marker + new Vector2(40, 30));
+        f.Drag(marker + new Vector2(-20, -60), marker + new Vector2(60, 60), modifiers: ModifierKeys.Shift);
+        f.Engine.RenderFrame();
+        Assert.NotNull(f.Engine.Selection(0));
+        var last = f.Engine.PanelRectangle(new PanelId(Math.Max(before, 1) - 1, 0));
+        var held = new Vector2(last.Left + 8, last.Top + 8);
+        _ = f.Engine.OnPointer(f.Pointer(PointerEventKind.Down, held, PointerButtons.Left));
+
+        Set(f, after);
+        _ = f.Engine.OnPointer(f.Pointer(PointerEventKind.Move, held + new Vector2(30, 10)) with { Buttons = PointerButtons.Left });
+        Assert.All(Areas(), area => Assert.Equal(default, area));
+        _ = Assert.Throws<InvalidOperationException>(() => f.Engine.CurrentView(EngineFixture.Panel));
+
+        f.Engine.RenderFrame();
+        var hit = Areas().Where(a => a.Kind == HitAreaKind.Panel).Select(a => a.Panel.Plot).Distinct().Order();
+        Assert.Equal(Enumerable.Range(0, Math.Max(after, 1)), hit);
+        Assert.Null(f.Engine.Selection(0));
+        Set(fresh, after);
+        fresh.Engine.RenderFrame();
+        var (drawn, expected) = (First(f), First(fresh));
+        Assert.NotEmpty(expected.Markers.ToArray());
+        Assert.Equal(expected.Markers.ToArray(), drawn.Markers.ToArray());
+        Assert.Equal(expected.Highlights.Length, drawn.Highlights.Length);
+
+        HitArea[] Areas() =>
+            [.. Enumerable.Range(0, 80 * 60).Select(i => f.Engine.HitArea(new Vector2(((i % 80) * 8) + 0.5f, ((i / 80) * 8) + 0.5f)))];
+
+        static Rendering.RenderList First(EngineFixture f) => (f.Engine.Figure?.Plans[0] ?? f.Engine.Plan!).List;
+
+        static void Set(EngineFixture f, int plots)
+        {
+            var at = new AnnotationPoint(AnnotationValue.Data(300), AnnotationValue.Data(0));
+            var plot = Plot.Create(f.Table).Point(f.Table.Col<double>("x"), f.Table.Col<float>("y")).Build() with
+            {
+                Annotations = [Annotation.Marker(at) with { Draggable = true }],
+            };
+            if (plots == 0)
+            {
+                f.Engine.SetPlot(plot);
+            }
+            else
+            {
+                f.Engine.SetFigure(Figure.HConcat([.. Enumerable.Repeat(plot, plots)]));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Between a plot set and its first frame, the title is hit where the plot drawn has it (design §6.2): the theme of the plot
+    /// set does not move it yet.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The fixture's plot with a title, in the light theme, drawn.
+    ///
+    /// Steps:
+    /// - Hit every second pixel down the middle; set the same plot with a padding of 0; hit the same pixels; draw; hit them.
+    ///
+    /// Expected:
+    /// - The same areas before and after the plot is set, the title's among them; others after the frame.
+    /// </remarks>
+    [Fact]
+    public void HitArea_BeforeTheFrameOfAnotherPadding_AnswersForThePlotDrawn()
+    {
+        using var f = new EngineFixture();
+        var plot = f.Spec with { Title = "Title" };
+        f.Engine.SetPlot(plot);
+        f.Engine.RenderFrame();
+        var drawn = Kinds();
+        Assert.Contains(HitAreaKind.Title, drawn);
+        f.Engine.SetPlot(plot with { Theme = plot.Theme with { Padding = 0 } });
+        Assert.Equal(drawn, Kinds());
+        f.Engine.RenderFrame();
+        Assert.NotEqual(drawn, Kinds());
+
+        HitAreaKind[] Kinds() =>
+            [.. Enumerable.Range(0, EngineFixture.Height / 2).Select(i => f.Engine.HitArea(new Vector2(f.Middle.X, i * 2)).Kind)];
+    }
+
+    /// <summary>
     /// An operation in a panel moves a primary and its secondary scale by the same shares of their ranges (design §6.2): the
     /// overlap of the lines over each stays.
     /// </summary>

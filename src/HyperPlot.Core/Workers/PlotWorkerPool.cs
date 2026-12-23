@@ -22,6 +22,8 @@ public sealed class PlotWorkerPool : IDisposable
     [ThreadStatic]
     private static bool _isWorkerThread;
 
+    // The number of wakes, so that a thread that goes to sleep sees one that came during its search.
+    private long _wakes;
     private PoolWork[] _works = [];
     private IFrameJobs? _batches;
     private IndexSnapshot? _freeList;
@@ -469,8 +471,12 @@ public sealed class PlotWorkerPool : IDisposable
         return work.Completion;
     }
 
-    /// <summary>Runs a pass over chunks on the workers (row G7c) and returns the task of its end; no chunks end at once.</summary>
-    internal Task RunChunks(int chunks, Action<int> build)
+    /// <summary>
+    /// Runs a pass over chunks on the workers (row G7c) and returns the task of its end; no chunks end at once. With
+    /// <paramref name="first"/>, the workers take its chunks before those of a build that runs (design §5.5.3 "1 つの画面の密度"), and at
+    /// most <paramref name="most"/> of them run at once.
+    /// </summary>
+    internal Task RunChunks(int chunks, Action<int> build, bool first = false, int most = int.MaxValue)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (chunks == 0)
@@ -478,7 +484,7 @@ public sealed class PlotWorkerPool : IDisposable
             return Task.CompletedTask;
         }
 
-        var work = new ChunkWork(this, chunks, build);
+        var work = new ChunkWork(this, chunks, build, first, most);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -867,6 +873,8 @@ public sealed class PlotWorkerPool : IDisposable
     {
         if (!_disposed)
         {
+            // The count comes before the set: a thread whose reset cleared this set sees the count.
+            Interlocked.Increment(ref _wakes);
             _wake.Set();
         }
     }
@@ -1015,15 +1023,24 @@ public sealed class PlotWorkerPool : IDisposable
         _isWorkerThread = true;
         while (!_disposed)
         {
+            // Read before the search: a wake from here on may be for work the search passes over.
+            var wakes = Volatile.Read(ref _wakes);
             if (RunOne())
             {
                 continue;
             }
 
-            // A wake that comes between the search above and this reset is caught by the search below.
+            // The reset may clear a wake that came since, which threads coming out of the wait have not seen yet: they would
+            // sleep on with work to take. So it is set again for all, not only searched for by this thread.
             _wake.Reset();
-            if (_disposed || RunOne())
+            if (_disposed)
             {
+                continue;
+            }
+
+            if (Volatile.Read(ref _wakes) != wakes)
+            {
+                _wake.Set();
                 continue;
             }
 

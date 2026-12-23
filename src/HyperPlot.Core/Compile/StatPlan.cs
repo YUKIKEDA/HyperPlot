@@ -115,6 +115,8 @@ internal sealed class StatPlan : LayerPlan
 
     internal override Color HitColor(int series) => _inner.HitColor(series);
 
+    internal override (string? Color, string? Group) HitNames(int series) => _inner.HitNames(series);
+
     /// <summary>Answers with the derived table's rows the inner layer finds (row I3a): marked derived.</summary>
     internal override ValueTask<Interaction.RowSelection> SelectRows(SelectionQuery query)
     {

@@ -22,7 +22,7 @@ internal sealed class LinePlan : LayerPlan
 
     public override LayerReadiness Poll(LayerIndexes indexes) => indexes.XStats(Columns[0]);
 
-    internal override void Hit(ref HitScan scan) => scan.Series(0, Columns[0], Columns[1], Rows, derived: false);
+    internal override void Hit(ref HitScan scan) => scan.Line(0, Columns[0], Columns[1], Rows, step: null);
 
     internal override Color HitColor(int series) => Stroke(((LineLayerSpec)Spec).Style).Color;
 
@@ -60,7 +60,7 @@ internal sealed class StepPlan : LayerPlan
 
     public override LayerReadiness Poll(LayerIndexes indexes) => indexes.XStats(Columns[0]);
 
-    internal override void Hit(ref HitScan scan) => scan.Series(0, Columns[0], Columns[1], Rows, derived: false);
+    internal override void Hit(ref HitScan scan) => scan.Line(0, Columns[0], Columns[1], Rows, ((StepLayerSpec)Spec).Mode);
 
     internal override Color HitColor(int series) => Stroke(((StepLayerSpec)Spec).Style).Color;
 
@@ -419,12 +419,13 @@ internal sealed class BarPlan : LayerPlan
         var barFill = FillOf(bar.Fill, translucent: false);
         if (ElementColors is { } colors)
         {
-            // A color per bar cannot join a pixel column (design §4.1, row G7c): each bar, up to the cap.
+            // A color per bar cannot join a pixel column (design §4.1, row G7c): each bar, up to the cap, which only a layer in
+            // polar coordinates can pass (row R3e3).
             if (end - first > MaxElements)
             {
                 _drawn.Clear();
                 throw new InvalidOperationException(
-                    $"{end - first} bars are in view, colored one by one by a number; at most {MaxElements} are drawn so (design §4.1). Row R3e3 draws more as a density."
+                    $"{end - first} bars are in view, colored one by one by a number; at most {MaxElements} are drawn so in polar coordinates (design §4.1). Cartesian coordinates draw more, as a density."
                 );
             }
 
@@ -888,7 +889,7 @@ internal sealed class ErrorBarPlan : LayerPlan
     [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     internal static void ThrowTooManyColored(long count, string what) =>
         throw new InvalidOperationException(
-            $"{count} {what} are in view, colored one by one by a number; at most {MaxElements} are drawn so (design §4.1). Row R3e3 draws more as a density."
+            $"{count} {what} are in view, colored one by one by a number; at most {MaxElements} are drawn so in polar coordinates (design §4.1). Cartesian coordinates draw more, as a density."
         );
 
     /// <summary>Adds a segment and a break after it to a polyline that holds many (design §5.5.3).</summary>
