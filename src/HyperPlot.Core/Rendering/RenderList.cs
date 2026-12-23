@@ -1615,6 +1615,9 @@ internal struct ImageInstance
     /// <summary>The bit of <see cref="Flags"/> that leaves a number read as exactly 0 transparent (row R3b1).</summary>
     internal const uint ZeroTransparent = 64;
 
+    /// <summary>The bit of <see cref="Flags"/> of a reversed color scale.</summary>
+    internal const uint Reversed = 32;
+
     /// <summary>The bit of <see cref="Flags"/> of an RGBA tile, which reads no color table.</summary>
     internal const uint Rgba = 2;
 
@@ -1788,16 +1791,7 @@ internal readonly record struct ResidentMarkerRun(
 /// <param name="Least">The least diameter, in physical pixels.</param>
 /// <param name="Greatest">The greatest diameter, in physical pixels.</param>
 /// <param name="Opacity">The layer's opacity, which a color of the table takes: the run's own color has it already.</param>
-internal readonly record struct ResidentCodes(
-    bool Drawn,
-    int Slot,
-    int First,
-    int Table,
-    bool Reverse,
-    float Least,
-    float Greatest,
-    float Opacity
-);
+internal readonly record struct ResidentCodes(bool Drawn, int Slot, int First, int Table, bool Reverse, float Least, float Greatest, float Opacity);
 
 /// <summary>
 /// The circle a polar run of resident markers is mapped to (design §5.5.2 "索引の道の polar" "写し方", row R3e2): the vertex

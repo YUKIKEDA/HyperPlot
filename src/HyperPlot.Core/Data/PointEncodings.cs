@@ -224,7 +224,8 @@ internal sealed class PointEncodings : WorkerIndex<PointEncodingSnapshot, PointE
         // values.
         var index = Points.Index;
         var rows = Math.Max(0, index.Input.Rows.EndIn(index.X.Length) - index.Input.Rows.Start);
-        var sourceBytes = rows * (index.RowBytes + (_color is null or UniformColumn || _color == index.X || _color == index.Y ? 0L : _color.KeyBytes));
+        var sourceBytes =
+            rows * (index.RowBytes + (_color is null or UniformColumn || _color == index.X || _color == index.Y ? 0L : _color.KeyBytes));
         return new MeanBuilder(Points, _color, build, _tuning.RowsPerUnit, (long)Math.Floor(_tuning.TotalShare * sourceBytes));
     }
 

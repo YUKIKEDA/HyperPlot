@@ -177,6 +177,10 @@ internal sealed partial class PlotPlan
             {
                 ThrowFault(layer);
                 ready &= layer.Poll(_indexes) == LayerReadiness.Ready;
+
+                // The colors and the sizes of its points too, with the scales the frame before drew with (row R3d2): else the
+                // points would lose them for the time their encodings are made.
+                ready &= layer.PollEncodings(Color, Size);
                 foreach (var column in layer.PyramidColumns)
                 {
                     ready &= _store.Find(column)?.RequestStale() ?? true;

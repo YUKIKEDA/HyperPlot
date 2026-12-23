@@ -3099,7 +3099,12 @@ internal sealed partial class PlotPlan : IDisposable
                 }
 
                 var (format, slot) = ImagePlan.SlotOf(calls[i].Page, images[i].Slice);
-                var table = (images[i].Flags & (ImageInstance.Rgba | ImageInstance.DensityAdd)) == 0 ? (int)images[i].Table : -1;
+
+                // A face of means reads its colors in a table, added to the sums or not (row R3d2).
+                var table =
+                    calls[i].Page >= ImagePlan.MeanPages || (images[i].Flags & (ImageInstance.Rgba | ImageInstance.DensityAdd)) == 0
+                        ? (int)images[i].Table
+                        : -1;
                 if (pass == 0 && (!cache.Holds(format, slot, _keptRelease) || (table >= 0 && !cache.HoldsTable(table, _keptRelease))))
                 {
                     return false;
@@ -3150,6 +3155,32 @@ internal sealed partial class PlotPlan : IDisposable
                 if (pass == 1)
                 {
                     cache.Points.Keep(run.Slot);
+                }
+
+                // The page of the points' codes, and the table of their colors (row R3d2).
+                if (!run.Codes.Drawn)
+                {
+                    continue;
+                }
+
+                var (codes, row) = (run.Codes.Slot, run.Codes.Table);
+                if (
+                    pass == 0
+                    && (
+                        !cache.Points.Holds(codes, _keptRelease) || cache.Points.Rebuilds(codes) || (row >= 0 && !cache.HoldsTable(row, _keptRelease))
+                    )
+                )
+                {
+                    return false;
+                }
+
+                if (pass == 1)
+                {
+                    cache.Points.Keep(codes);
+                    if (row >= 0)
+                    {
+                        cache.KeepTable(row);
+                    }
                 }
             }
         }
@@ -3347,15 +3378,21 @@ internal sealed partial class PlotPlan : IDisposable
             }
 
             current = BeginPair(panel, Pair(layer.Spec), current, flipped);
-            if (carry)
-            {
-                layer.Carry(_context);
-            }
-            else
-            {
-                layer.Scan(_context);
-            }
+            Scan(layer, carry);
         }
+    }
+
+    // The scales are the frame's before the scan, which has the encodings of the points made for them (row R3d2).
+    private void Scan(LayerPlan layer, bool carry)
+    {
+        if (carry)
+        {
+            layer.Carry(_context);
+            return;
+        }
+
+        (layer.Colors, layer.Sizes) = (Color, Size);
+        layer.Scan(_context);
     }
 
     /// <summary>Scans a polar panel's drawn layers that scan (row R3e2): its point layers on the index path.</summary>
@@ -3377,14 +3414,7 @@ internal sealed partial class PlotPlan : IDisposable
                 begun = true;
             }
 
-            if (carry)
-            {
-                layer.Carry(_context);
-            }
-            else
-            {
-                layer.Scan(_context);
-            }
+            Scan(layer, carry);
         }
     }
 

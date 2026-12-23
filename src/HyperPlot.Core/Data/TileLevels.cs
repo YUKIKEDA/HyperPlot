@@ -193,7 +193,8 @@ internal sealed class TileLevels
             }
 
             // A quadrant with a tile of its own is summed, and a coincident leaf may be one read: neither grows with its points.
-            var whole = (quadrants == 4 && _tileOfRow[from + quadrant] >= 0) || (!_readsEveryPoint && child.Kind == (byte)SpatialCellKind.CoincidentLeaf);
+            var whole =
+                (quadrants == 4 && _tileOfRow[from + quadrant] >= 0) || (!_readsEveryPoint && child.Kind == (byte)SpatialCellKind.CoincidentLeaf);
             var step = whole || child.Count <= _rowsPerUnit ? child.Count : _rowsPerUnit;
             for (var first = child.First; first < child.First + child.Count; first += step)
             {

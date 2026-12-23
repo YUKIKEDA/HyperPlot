@@ -500,6 +500,8 @@ internal abstract unsafe class SpatialSnapshot : IndexSnapshot
             return default;
         }
 
+        // The markers' own radii shorten the reach of the greatest (row R3d2): along one axis no radius counts.
+        var sized = drawn.Sized && mode == HitMode.XY;
         var search = new NearestSearch(along, across, mode == HitMode.X, mode == HitMode.XY ? radius + markerRadius : radius, panel);
         var (keys, cells, xs, ys) = (scratch.Keys, scratch.Cells, scratch.Xs, scratch.Ys);
         var size = 0;
@@ -521,14 +523,9 @@ internal abstract unsafe class SpatialSnapshot : IndexSnapshot
             _ = BoxDistance(ref screen, row, search, out var boxAcross, out var inside);
             if (boxAcross <= NearestTolerance && inside)
             {
-                // Every point of the cell is drawn within half a pixel of its first point drawn, which answers for them.
-                var first = drawn.Thins ? drawn.First(row.First, row.First + row.Count) : row.First;
-                if (first >= 0)
-                {
-                    Answer(ref screen, ref search, copy, first, xs, ys);
-                    read++;
-                }
-
+                // Every point of the cell is drawn within half a pixel of its first point drawn, which answers for them; of
+                // points with a size each, the first whose marker reaches the cursor.
+                read += AnswerFirst(ref screen, ref search, copy, row.First, row.First + row.Count, sized, drawn, xs, ys);
                 continue;
             }
 
@@ -574,16 +571,15 @@ internal abstract unsafe class SpatialSnapshot : IndexSnapshot
             {
                 if (!drawn.Thins || drawn.Draws(row.First + i))
                 {
-                    search.Consider(ref screen, resident, xs[i], ys[i], row.First + i);
+                    search.Consider(ref screen, resident, xs[i], ys[i], row.First + i, sized ? drawn.Shortfall(row.First + i) : 0);
                     considered = true;
                 }
             }
 
             // A leaf of more points than are read, none of them drawn: the first drawn after them answers for the rest.
-            if (!considered && count < row.Count && drawn.First(row.First + count, row.First + row.Count) is >= 0 and var next)
+            if (!considered && count < row.Count)
             {
-                Answer(ref screen, ref search, copy, next, xs, ys);
-                read++;
+                read += AnswerFirst(ref screen, ref search, copy, row.First + count, row.First + row.Count, sized, drawn, xs, ys);
             }
         }
 
@@ -612,14 +608,62 @@ internal abstract unsafe class SpatialSnapshot : IndexSnapshot
         );
     }
 
-    // Takes one point of the copy into the search, placed from its resident cell's record.
-    private void Answer<TScreen>(ref TScreen screen, ref NearestSearch search, SpatialCopy copy, long position, double[] xs, double[] ys)
+    // Takes the first drawn point from a position up to an end into the search, and returns how many points it read. Points with
+    // a size each are taken until one's marker reaches the cursor: the sizes alone are read of those that are too small to from
+    // the place of the last point read, which stands for the others' as the cell's first point does.
+    private int AnswerFirst<TScreen>(
+        ref TScreen screen,
+        ref NearestSearch search,
+        SpatialCopy copy,
+        long from,
+        long end,
+        bool sized,
+        in DrawnPoints drawn,
+        double[] xs,
+        double[] ys
+    )
+        where TScreen : struct, ISpatialScreen
+    {
+        var (read, most) = (0, double.PositiveInfinity);
+        while (from < end)
+        {
+            from = drawn.Thins ? drawn.First(from, end, most) : from;
+            if (from < 0)
+            {
+                break;
+            }
+
+            var shortfall = sized ? drawn.Shortfall(from) : 0;
+            var room = Answer(ref screen, ref search, copy, from, shortfall, xs, ys);
+            read++;
+            if (!sized || shortfall < room)
+            {
+                break;
+            }
+
+            (from, most) = (from + 1, room);
+        }
+
+        return read;
+    }
+
+    // Takes one point of the copy into the search, placed from its resident cell's record. Returns the greatest shortfall of the
+    // radius that a point there reaches the cursor with.
+    private double Answer<TScreen>(
+        ref TScreen screen,
+        ref NearestSearch search,
+        SpatialCopy copy,
+        long position,
+        double shortfall,
+        double[] xs,
+        double[] ys
+    )
         where TScreen : struct, ISpatialScreen
     {
         var cell = ResidentCells[ResidentCellAt(position)];
         screen.Enter(cell);
         ReadValues(copy, position, xs.AsSpan(0, 1), ys.AsSpan(0, 1));
-        search.Consider(ref screen, cell, xs[0], ys[0], position);
+        return search.Consider(ref screen, cell, xs[0], ys[0], position, shortfall);
     }
 
     /// <summary>Gives the snapshot its density tiles, which it owns from here on. The build calls it once, while it borrows the snapshot.</summary>
@@ -1090,11 +1134,12 @@ internal abstract unsafe class SpatialSnapshot : IndexSnapshot
         private readonly double _across;
         private readonly bool _alongOnly;
         private readonly PixelBox _panel;
+        private readonly double _reach;
 
         public NearestSearch(double along, double across, bool alongOnly, double reach, in PixelBox panel)
         {
             (_along, _across, _alongOnly, _panel) = (along, across, alongOnly, panel);
-            (Best, Limit, Position) = (reach, reach, -1);
+            (Best, Limit, Position, _reach) = (reach, reach, -1, reach);
         }
 
         /// <summary>Gets the distance of the best point, or the reach before one is found.</summary>
@@ -1157,23 +1202,26 @@ internal abstract unsafe class SpatialSnapshot : IndexSnapshot
 
         /// <summary>
         /// Takes a point of a resident cell the screen has entered: kept when it is drawn inside the panel, its edges included,
-        /// and nearer than the best.
+        /// and nearer than the best and than the reach less a shortfall. Returns the reach less its distance, or a negative
+        /// number outside the panel.
         /// </summary>
-        public void Consider<TScreen>(ref TScreen screen, in ResidentCell cell, double x, double y, long position)
+        public double Consider<TScreen>(ref TScreen screen, in ResidentCell cell, double x, double y, long position, double shortfall)
             where TScreen : struct, ISpatialScreen
         {
             var (along, across) = screen.Place(UnitOf(x - cell.CornerX, cell.ExtentX), UnitOf(y - cell.CornerY, cell.ExtentY));
             if (!_panel.Holds(along, across))
             {
-                return;
+                return -1;
             }
 
             var distance = DistanceTo(along, across);
-            if (distance < Best)
+            if (distance < Best && (shortfall <= 0 || distance < _reach - shortfall))
             {
                 (Best, Position, X, Y, Along, Across) = (distance, position, x, y, along, across);
                 Limit = distance - NearestTolerance;
             }
+
+            return _reach - distance;
         }
     }
 

@@ -161,9 +161,9 @@ internal ref struct HitScan
 
     /// <summary>
     /// Writes a hit when the buffer has room, and counts it either way. A hit of a row stands for one point; a bin of a
-    /// density for its points (row R3c).
+    /// density for its points (row R3c), and for the mean of their color values when the density shows it (row R3d2).
     /// </summary>
-    public void Add(int series, long row, double x, double y, double distance, bool derived, bool provisional, long count = 1)
+    public void Add(int series, long row, double x, double y, double distance, bool derived, bool provisional, long count = 1, double? mean = null)
     {
         if (Found < _results.Length)
         {
@@ -179,7 +179,10 @@ internal ref struct HitScan
                 derived || Derived,
                 provisional || LayerProvisional,
                 count
-            );
+            )
+            {
+                MeanValue = mean,
+            };
         }
 
         Found++;
@@ -189,15 +192,8 @@ internal ref struct HitScan
     /// Writes a hit of a pixel of a density of elements (design §6.3 "密度で描いている層", Issue #504 Decision 23): a row of −1, a
     /// count of 0, and the mean of the elements' color values there, or null for a layer in one color.
     /// </summary>
-    public void AddBin(int series, double x, double y, bool provisional, double? mean)
-    {
-        var at = Found;
-        Add(series, -1, x, y, 0, derived: false, provisional, count: 0);
-        if (at < _results.Length)
-        {
-            _results[at] = _results[at] with { MeanValue = mean };
-        }
-    }
+    public void AddBin(int series, double x, double y, bool provisional, double? mean) =>
+        Add(series, -1, x, y, 0, derived: false, provisional, count: 0, mean);
 
     /// <summary>
     /// Takes the rows of the hits written from <paramref name="from"/> back through a gather (row I2a, Issue #337 Decision 3):

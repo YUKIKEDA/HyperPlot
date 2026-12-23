@@ -143,19 +143,17 @@ public sealed class IndexedPointTests
     }
 
     /// <summary>
-    /// The compile refuses what the index path does not draw (design §5.5.2 "上限と例外"): a numeric color, a column that
-    /// is not stored, and more than 64 parts. Polar coordinates are drawn from row R3e2 (PolarIndexedPointTests).
+    /// The compile refuses what the index path does not draw (design §5.5.2 "上限と例外"): a column that is not stored, and more than 64 parts. Polar coordinates are drawn from row R3e2 (PolarIndexedPointTests).
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - Columns of 131,073 rows; categories of 64 and of 65 names over the 131,073 rows.
     ///
     /// Steps:
-    /// - Render 131,073 rows colored by a number; 131,073 rows over an evenly spaced x; 131,073 rows split by 65
-    ///   categories, and by 64.
+    /// - Render 131,073 rows over an evenly spaced x; 131,073 rows split by 65 categories, and by 64.
     ///
     /// Expected:
-    /// - InvalidOperationException naming row R3d for the first and the 65 categories; ArgumentException naming a stored
+    /// - InvalidOperationException naming row R3d for the 65 categories; ArgumentException naming a stored
     ///   column for the evenly spaced x; the 64 categories render 64 parts' runs.
     /// </remarks>
     [Fact]
@@ -176,8 +174,6 @@ public sealed class IndexedPointTests
         var v = table.Col<double>("v");
         var point = new PointLayerSpec { X = v, Y = v };
 
-        var numbered = Spec(table, point with { ColorBy = v }) with { ScaleColor = Scale.Sequential() };
-        Assert.Contains("R3d", Assert.Throws<InvalidOperationException>(() => plan.Render(numbered)).Message, StringComparison.Ordinal);
         Assert.Contains(
             "stored column",
             Assert.Throws<ArgumentException>(() => plan.Render(Spec(table, point with { X = table.Col<double>("u") }))).Message,

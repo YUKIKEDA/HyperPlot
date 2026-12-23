@@ -1346,6 +1346,12 @@ internal abstract class LayerPlan
     internal virtual void Scan(RecordContext context) { }
 
     /// <summary>
+    /// Has the encodings of the layer's points made for the scales (design §5.5.2 "行 R3d2 のエンコードの列"), and returns
+    /// whether they are there: at once for a layer that has none.
+    /// </summary>
+    internal virtual bool PollEncodings(ColorScale? colors, SizeScale? sizes) => true;
+
+    /// <summary>
     /// Takes the last frame's scan as this frame's, for a plot that does not change and keeps its list (design §5.5.2 "予算",
     /// Issue #636): the view, the spec, and the snapshot are the last scan's, so its findings stand, and the layer enters the
     /// frame's budget with them. Nothing for a layer that does not scan.
@@ -1658,20 +1664,6 @@ internal abstract class LayerPlan
         if (rows <= MaxElements)
         {
             return;
-        }
-
-        if (point.SizeBy is not null)
-        {
-            throw new InvalidOperationException(
-                $"Layer {index} has {rows} points sized one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d sizes the points of a larger layer."
-            );
-        }
-
-        if (point.ColorBy is { Column: not CategoricalColumn })
-        {
-            throw new InvalidOperationException(
-                $"Layer {index} has {rows} points colored one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d colors the points of a larger layer."
-            );
         }
 
         // The index is built over the stored values of both columns, or over the numbers of a categorical x (row R3e1).

@@ -17,6 +17,7 @@ internal sealed unsafe class MeanBuilder : IDisposable
     private const int DeepestLevel = 32;
 
     private readonly SpatialSnapshot _snapshot;
+
     // The color column, or null for a layer whose tiles only count the drawn points.
     private readonly Column? _values;
     private readonly double _center;
@@ -50,14 +51,15 @@ internal sealed unsafe class MeanBuilder : IDisposable
 
         var density = snapshot.Tiles!;
         _counts = totals.Drawn < snapshot.PointCount || density.TileCount == 0;
+        var taken =
+            ((long)snapshot.Rows.Length * sizeof(SpatialRow))
+            + density.ByteCount
+            + (_counts ? MeanTiles.PaintedBytes * (long)Math.Max(1, density.TileCount) : 0);
         Levels = new TileLevels(
             snapshot,
             row => density.IndexOf(snapshot.Rows[row].Code, snapshot.Rows[row].Level) >= 0,
             row => MeanTiles.EntryBytes + SumBytes + (_counts ? MeanTiles.BinCount * (long)CountBytesBound(row) : 0),
-            budget
-                - ((long)snapshot.Rows.Length * sizeof(SpatialRow))
-                - density.ByteCount
-                - (_counts ? MeanTiles.PaintedBytes * (long)Math.Max(1, density.TileCount) : 0),
+            budget - taken,
             rowsPerUnit,
             readsEveryPoint: true,
             keepsRoot: true

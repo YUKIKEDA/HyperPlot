@@ -292,7 +292,7 @@ internal sealed class ImagePlan : LayerPlan
         var domain = colors.Domain;
         var origin = kind == 0 ? domain.Origin : 0;
         var shift = kind == 0 ? 0 : domain.Origin;
-        instance.Flags |= (kind << 2) | (colors.Diverging ? 16u : 0) | (inner.Reverse ? 32u : 0);
+        instance.Flags |= (kind << 2) | (colors.Diverging ? 16u : 0) | (inner.Reverse ? ImageInstance.Reversed : 0);
         instance.Constant = (float)constant;
         instance.Low = (float)(domain.Lower + shift);
         instance.High = (float)(domain.Upper + shift);

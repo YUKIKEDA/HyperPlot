@@ -562,18 +562,19 @@ public sealed class ResidencyCache
 
     /// <summary>
     /// Returns the slot of a face of a density of a layer with encodings, or −1 when it is not on the GPU and cannot be sent
-    /// this frame (design §5.5.2 "数の色の層の密度", row R3d2): with the means of a color column, an RGBA slot whose texels hold
+    /// this frame (design §5.5.2 "数の色の層の密度", row R3d2): of the means of a color column, an RGBA slot whose texels hold
     /// a bin's count and the place of its mean's color; else a slot of the counts of the drawn points, as a density tile's.
     /// </summary>
     /// <param name="codes">The snapshot of the encodings, which the caller borrows and lets go of with <see cref="ForgetDensity(PointEncodingSnapshot)"/>.</param>
     /// <param name="level">The level of the tile's cell.</param>
     /// <param name="code">The tile's cell's code at its level.</param>
     /// <param name="tile">What is drawn of the cell, read when the face is staged.</param>
-    internal int RequestPainted(PointEncodingSnapshot codes, int level, ulong code, in PaintedTile tile)
+    /// <param name="means">Whether the face is of the means of a color column, rather than of the counts alone.</param>
+    internal int RequestPainted(PointEncodingSnapshot codes, int level, ulong code, in PaintedTile tile, bool means)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(level);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(level, DensityTiles.DeepestTileLevel);
-        var format = codes.Means!.HasMeans ? Format.Rgba : Format.Float;
+        var format = means ? Format.Rgba : Format.Float;
         var key = new DensityKey(codes, level, code);
         var pool = _pools[(int)format];
         if (pool.DensitySlots.TryGetValue(key, out var slot))
@@ -648,7 +649,7 @@ public sealed class ResidencyCache
         return slot;
     }
 
-    /// <summary>Lets go of the tiles of a picture that is given up, as <see cref="ForgetDensity"/> does of a snapshot's.</summary>
+    /// <summary>Lets go of the tiles of a picture that is given up, as <see cref="ForgetDensity(SpatialSnapshot)"/> does of a snapshot's.</summary>
     internal void ForgetPicture(ViewPicture picture) => _pools[(int)Format.Rgba].Forget(picture, Frame);
 
     /// <summary>
@@ -731,9 +732,11 @@ public sealed class ResidencyCache
         face.Clear();
         Span<double> counts = stackalloc double[DensityTiles.Side];
         Span<double> means = stackalloc double[MeanTiles.Side];
+        Span<double> mapped = stackalloc double[MeanTiles.Side];
         Span<uint> codes = stackalloc uint[MeanTiles.Side];
         var step = tile.BinsPerMean;
-        (means, codes) = (means[..(DensityTiles.Side / step)], codes[..(DensityTiles.Side / step)]);
+        means = means[..(DensityTiles.Side / step)];
+        codes = codes[..means.Length];
         for (var y = 0; y < DensityTiles.Side; y++)
         {
             if (y % step == 0)
@@ -743,7 +746,7 @@ public sealed class ResidencyCache
                     means[bin] = tile.MeanAt(bin * step, y).Mean;
                 }
 
-                map.Encode(means, default, codes);
+                _ = map.Encode(means, mapped, default, codes);
             }
 
             tile.ReadCounts(y, counts);
@@ -752,9 +755,10 @@ public sealed class ResidencyCache
             {
                 // A bin whose mean has no color has no drawn point either, but while a value of the column changes.
                 var code = codes[x / step];
-                line[x] = !(counts[x] > 0) || !PointCode.IsDrawn(code)
-                    ? 0
-                    : (BitConverter.SingleToUInt32Bits((float)counts[x]) & CountBits) | (code & 0xFF) | ((code & 0x100) << EdgeShift);
+                line[x] =
+                    !(counts[x] > 0) || !PointCode.IsDrawn(code)
+                        ? 0
+                        : (BitConverter.SingleToUInt32Bits((float)counts[x]) & CountBits) | (code & 0xFF) | ((code & 0x100) << EdgeShift);
             }
         }
     }

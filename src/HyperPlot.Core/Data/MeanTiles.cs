@@ -80,6 +80,9 @@ internal sealed unsafe class MeanTiles : IDisposable
     /// <summary>Gets a value indicating whether the tiles have the means of a color column, rather than only the counts of the drawn points.</summary>
     public bool HasMeans => _sumBytes > 0;
 
+    /// <summary>Gets a value indicating whether every point is drawn, so that the counts are the density tiles' own.</summary>
+    public bool CountsAll => _entries.Length == 0 || _entries[0].CountBytes == 0;
+
     /// <summary>Gets the value, in the units of the column, that a scaled value of 0 stands for.</summary>
     public double Center { get; }
 

@@ -256,7 +256,9 @@ internal sealed unsafe class D3D11ImagePipeline
     /// <summary>Sets the pixel shaders of the steps that follow: of the pages of numbers and colors, and of the pages of means (row R3d2).</summary>
     internal void Use(ID3D11PixelShader* shader, ID3D11PixelShader* means)
     {
-        (_stepShader, _stepMeanShader, _boundShader) = (shader, means, shader);
+        _stepShader = shader;
+        _stepMeanShader = means;
+        _boundShader = shader;
         _backend.Context->PSSetShader(shader, null, 0);
     }
 

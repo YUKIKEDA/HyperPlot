@@ -198,7 +198,7 @@ public sealed class PlotGrowthTests
     /// <remarks>
     /// Preconditions:
     /// - An engine that does not wait and a pool of 1 thread; a line, and beside it points, points drawn as a density in a
-    ///   color map, rects, segments, bars colored by a number, or a moving average, of 100,000 or 200,000 rows, drawn until the
+    ///   color map, points colored and sized by a number, rects, segments, bars colored by a number, or a moving average, of 100,000 or 200,000 rows, drawn until the
     ///   frame is not provisional.
     ///
     /// Steps:
@@ -207,13 +207,16 @@ public sealed class PlotGrowthTests
     /// Expected:
     /// - The first frame is provisional, its line has the new rows, and the other layer the old. The last has all the rows in
     ///   both layers, on the index path for points and elements past the limit. It equals a table built whole where the layer
-    ///   is not on the index path; a density of points has the rows and the top of the scale of one built whole, and elements
+    ///   is not on the index path; points past the limit colored and sized by a number are drawn so in every frame, first by the
+    ///   scales of the rows before and at last by those of all the rows (row R3d2); a density of points has the rows and the top of the scale of one built whole, and elements
     ///   the same commands and the same choice between elements and a density.
     /// </remarks>
     [Theory]
     [InlineData("point", 100_000)]
     [InlineData("point", 200_000)]
     [InlineData("density", 200_000)]
+    [InlineData("number point", 100_000)]
+    [InlineData("number point", 200_000)]
     [InlineData("rect", 100_000)]
     [InlineData("rect", 200_000)]
     [InlineData("segment", 100_000)]
@@ -236,9 +239,23 @@ public sealed class PlotGrowthTests
         Assert.Equal((start + 50_000, start), Rows(engine));
 
         data.AppendTo(table, data.Length, stored: true);
-        Settle(engine);
+        Settle(engine, () =>
+            Assert.True(
+                geom != "number point" || engine.Plan!.Layers[1] is not IndexedPointPlan { Codes: null },
+                "a frame drew the points in one color and one size"
+            )
+        );
         Assert.Equal((data.Length, data.Length), Rows(engine));
-        if (geom == "point")
+        if (geom == "number point")
+        {
+            using var whole = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+            whole.SetPlot(Beside(data.Whole(data.Length, stored: true), geom));
+            Settle(whole);
+            var (grown, expected) = ((IndexedPointPlan)engine.Plan!.Layers[1], (IndexedPointPlan)whole.Plan!.Layers[1]);
+            Assert.Equal(expected.Codes!.Map, grown.Codes!.Map);
+            Assert.Equal(expected.Codes.Read(0, 60_000).ToArray(), grown.Codes.Read(0, 60_000).ToArray());
+        }
+        else if (geom == "point")
         {
             Assert.True(engine.Plan!.Layers[1] is IndexedPointPlan, "points past the limit are on the index path");
         }
@@ -551,11 +568,12 @@ public sealed class PlotGrowthTests
     private static (long Line, long Layer) Rows(PlotEngine engine) =>
         (engine.Plan!.Layers[0].Columns[0].Length, engine.Plan.Layers[1].Columns[0].Length);
 
-    private static void Settle(PlotEngine engine) =>
+    private static void Settle(PlotEngine engine, Action? after = null) =>
         Eventually.True(
             () =>
             {
                 engine.RenderFrame();
+                after?.Invoke();
                 return !engine.IsProvisional;
             },
             "a frame that is not provisional"
@@ -592,6 +610,7 @@ public sealed class PlotGrowthTests
                 "bar" => plot.Bar(x, a),
                 "error" => plot.ErrorBar(x, a, b),
                 "point" => plot.Point(x, a),
+                "number point" => plot.Point(x, a, p => p.ColorBy(b).SizeBy(b)),
                 "density" => plot.Point(x, a, p => p.Draw(PointDraw.Density).Density(map: ColorMaps.Viridis)),
                 "uniform point" => plot.Point(table.Col<double>("x"), a),
                 "rule" => plot.VRule(x),

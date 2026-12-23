@@ -33,7 +33,10 @@ internal readonly ref struct PaintedTile
     /// <param name="largest">The largest count of each block of 16 × 16 bins and then of the tile, or empty when they are the density tile's own.</param>
     internal PaintedTile(DensityTile density, MeanTile means, int up, int column, int row, ReadOnlySpan<ulong> largest)
     {
-        (_density, _means, _shift, _largest) = (density, means, up + 1, largest);
+        _density = density;
+        _means = means;
+        _shift = up + 1;
+        _largest = largest;
         (_left, _bottom) = ((long)column * Side, (long)row * Side);
     }
 
