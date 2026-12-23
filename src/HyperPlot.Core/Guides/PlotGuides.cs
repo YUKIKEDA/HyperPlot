@@ -164,6 +164,9 @@ internal sealed partial class PlotGuides
     internal bool Empty =>
         Width < 1 || Height < 1 || (Polar is { } polar && polar.Radius - polar.Inner < 1) || (_current.Box is { } box && box.IsEmpty);
 
+    /// <summary>Gets the room between the plot's edge and its bands in the last layout, in whole pixels.</summary>
+    internal int Padding { get; private set; }
+
     /// <summary>Gets the polar transform of the last layout, or null when it was not polar (row G11).</summary>
     internal PolarTransform? Polar
     {
@@ -264,6 +267,7 @@ internal sealed partial class PlotGuides
         _facet = facet;
         var theme = spec.Theme;
         Flipped = spec.Coord is CartesianCoordSpec { Flip: true };
+        Padding = Round(theme.Padding);
         (_titleBand, _legendBand) = (0, 0);
         UsePanels(facet?.Cells.Length ?? 1);
 

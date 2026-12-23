@@ -968,8 +968,8 @@ public sealed partial class PlotEngine : IDisposable
 
     /// <summary>
     /// Throws when a panel is three-dimensional (row K1): its pixels do not stand for one x and one y (Issue #509 Decision
-    /// 27). Row K1d gives such a panel its own view, tools, and hits. The spec decides, not the box placed: a panel too small
-    /// for a box has none.
+    /// 27). Row K1d gives such a panel its own view, tools, and hits. The spec drawn decides, not the box placed: a panel too
+    /// small for a box has none.
     /// </summary>
     private void ThrowIfSpace(PanelId panel, string what, string parameter)
     {
@@ -979,7 +979,8 @@ public sealed partial class PlotEngine : IDisposable
         }
     }
 
-    private bool IsSpace(int plot) => SpecOf(plot).Coord is Cartesian3DCoordSpec;
+    /// <summary>Returns whether the plot drawn is three-dimensional: a spec set since the last frame has no layout yet.</summary>
+    private bool IsSpace(int plot) => PlanOf(plot).InSpace;
 
     internal bool Flipped(PanelId panel) => PlanOf(panel.Plot).Guides.Flipped;
 
@@ -1432,7 +1433,7 @@ public sealed partial class PlotEngine : IDisposable
         }
 
         var (left, top, width, _) = guides.Area;
-        var padding = MathF.Round(SpecOf(plot).Theme.Padding * Scale);
+        var padding = guides.Padding;
         if (guides.TitleBand > 0 && y < top + padding + guides.TitleBand)
         {
             return new HitArea(HitAreaKind.Title, new PanelId(plot, 0));
@@ -2769,6 +2770,11 @@ public sealed partial class PlotEngine : IDisposable
     /// </summary>
     private ViewAxes Movable(int plot, ViewAxes axes)
     {
+        if (IsSpace(plot))
+        {
+            return ViewAxes.None;
+        }
+
         axes = WithScales(plot, axes);
         return SpecOf(plot).Coord switch
         {

@@ -86,6 +86,81 @@ public sealed class Space3DEngineTests
         Assert.Equal(3, engine.Plan!.List.Markers3D.Length);
     }
 
+    /// <summary>
+    /// Between a new plot and its first frame the calls answer for the plot drawn (design §7.1): its layout is what the pixels
+    /// are read by.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The fixture's plot in three dimensions, drawn, and the same points in two dimensions.
+    ///
+    /// Steps:
+    /// - Set the plot of two dimensions; call ViewToPixel, PixelToView, SetView, Select, and Measure, zoom, and hit the middle.
+    /// - Draw; hit the middle, and set a view. Set the plot of three dimensions; hit the middle, and call PixelToView. Draw.
+    ///
+    /// Expected:
+    /// - Before the first frame of each, what the plot drawn before answers: ArgumentException, no change of the view, and the
+    ///   figure; then the panel, and a value. After it, what the new one does.
+    /// </remarks>
+    [Fact]
+    public void Calls_BeforeTheFirstFrameOfANewPlot_AnswerForTheOneDrawn()
+    {
+        using var f = new Fixture();
+        var (engine, middle) = (f.Engine, new Vector2(320, 240));
+        var x = f.Spec.Data.Col<double>("x");
+        var changes = 0;
+        engine.ViewChanged += (in ViewChange _) => changes++;
+        engine.SetPlot(Plot.Create(f.Spec.Data).Point(x, x).Build());
+        AssertRefused(engine);
+        engine.Views.ZoomAt(Panel, middle, 2, animate: false);
+        Assert.Equal(0, changes);
+        Assert.Equal(HitAreaKind.Figure, engine.HitArea(middle).Kind);
+        engine.RenderFrame();
+        Assert.Equal(HitAreaKind.Panel, engine.HitArea(middle).Kind);
+        var range = ViewRange.FromValues(1, 2);
+        engine.Views.SetView(Panel, new PanelView2D(range, range), animate: false);
+
+        engine.SetPlot(f.Spec);
+        Assert.Equal(HitAreaKind.Panel, engine.HitArea(middle).Kind);
+        _ = engine.PixelToView(Panel, middle);
+        engine.RenderFrame();
+        Assert.Equal(HitAreaKind.Figure, engine.HitArea(middle).Kind);
+        AssertRefused(engine);
+    }
+
+    /// <summary>Between a figure of fewer plots and its first frame, a hit answers for the figure drawn, over every pixel.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A figure of three plots of two dimensions side by side, each with a title, at 640 × 480, drawn.
+    ///
+    /// Steps:
+    /// - Hit every fourth pixel both ways; set a figure of the first two; hit the same pixels; draw.
+    ///
+    /// Expected:
+    /// - The same areas before and after the figure is set, the third plot's panel, axes, and title among them. After the frame
+    ///   no hit names a third plot.
+    /// </remarks>
+    [Fact]
+    public void HitArea_BeforeTheFirstFrameOfFewerPlots_AnswersForTheFigureDrawn()
+    {
+        using var f = new Fixture();
+        var (engine, x) = (f.Engine, f.Spec.Data.Col<double>("x"));
+        var plot = Plot.Create(f.Spec.Data).Point(x, x).Title("Title").Build();
+        engine.SetFigure(Figure.HConcat(plot, plot, plot));
+        engine.RenderFrame();
+        var drawn = Areas();
+        Assert.Superset(
+            new HashSet<HitAreaKind> { HitAreaKind.Panel, HitAreaKind.AxisX, HitAreaKind.AxisY, HitAreaKind.Title },
+            drawn.Where(a => a.Panel.Plot == 2).Select(a => a.Kind).ToHashSet()
+        );
+        engine.SetFigure(Figure.HConcat(plot, plot));
+        Assert.Equal(drawn, Areas());
+        engine.RenderFrame();
+        Assert.DoesNotContain(Areas(), a => a.Panel.Plot == 2);
+
+        HitArea[] Areas() => [.. Enumerable.Range(0, 160 * 120).Select(i => engine.HitArea(new Vector2(((i % 160) * 4) + 0.5f, ((i / 160) * 4) + 0.5f)))];
+    }
+
     /// <summary>A link of views passes over a panel in three dimensions (Issue #373 Decision 2), and the panels of two dimensions share theirs.</summary>
     /// <remarks>
     /// Preconditions:

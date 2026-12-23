@@ -115,6 +115,12 @@ internal sealed partial class PlotPlan : IDisposable
     private IScale? _yTransform2;
     private PlotSpec? _spec;
 
+    /// <summary>
+    /// Gets a value indicating whether the plot last drawn is three-dimensional (row K1): of the spec its frame drew, whose
+    /// layout the pixels are read by, not of one set since. A panel too small for a box is, and one whose layers are being made.
+    /// </summary>
+    internal bool InSpace { get; private set; }
+
     // The panels (design §4.5, row G6b): one without a facet. Each holds its layers, batches, boundaries, and domains.
     private PlotPanel[] _panels = [new PlotPanel()];
     private PanelDomains[] _learned = new PanelDomains[1];
@@ -860,6 +866,7 @@ internal sealed partial class PlotPlan : IDisposable
     internal bool Prepare()
     {
         var (spec, scales, ranges, looks, flipped) = (_pendingSpec!, _pendingScales, _pendingRanges, _pendingLooks, _pendingFlipped);
+        InSpace = spec.Coord is Cartesian3DCoordSpec;
         if (_whole is not null)
         {
             // Every layer is being made (row W1b2): the background and the title only (Issue #291 Decision 5).
