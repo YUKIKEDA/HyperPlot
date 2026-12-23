@@ -280,7 +280,9 @@ public sealed partial class PlotEngine : IDisposable
     /// <summary>
     /// Sets a figure of several plots to draw (design §7.1, rows G6c and I1b): each plot keeps views and a history of its
     /// own. The figure is checked now (design §4.5); its plots are compiled and checked at the next frame. A figure of as many
-    /// plots as the one before keeps their views where the plots' mappings stay, as <see cref="SetPlot"/> does.
+    /// plots as the one before keeps their views where the plots' mappings stay, as <see cref="SetPlot"/> does. One of another
+    /// number, or after a plot alone, starts anew: until its first frame a hit finds nothing, and a call that needs a panel
+    /// throws as before the engine's first frame.
     /// </summary>
     /// <param name="figure">The figure.</param>
     /// <exception cref="ArgumentNullException"><paramref name="figure"/>, a plot, or a cell is null.</exception>
@@ -2707,19 +2709,34 @@ public sealed partial class PlotEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Makes the states of another number of plots (design §6.2). Until their first frame no plot is drawn, as before the
+    /// engine's first: the layout on the screen is of plots whose states are gone.
+    /// </summary>
     private void NewStates(int count)
     {
+        // What the plots before hold goes while they still stand: a drag of theirs, their selections (row I3a), and what their
+        // plans keep of both, since the plans draw the next plots.
+        CancelCaptured();
+        _ = ClearSelections();
+        for (var k = 0; k < PlotCount; k++)
+        {
+            PlanOf(k).SetSelection(null, []);
+            PlanOf(k).SetAnnotationShifts([]);
+        }
+
+        _drawn = false;
         _states = new PlotState[count];
         for (var k = 0; k < count; k++)
         {
             _states[k] = new PlotState();
         }
 
-        // Another number of plots: the selections of the plots before go (row I3a), and the links' slots are built again.
-        _ = ClearSelections();
         _selections = new Selection2D?[count];
         _selectionVersions = new long[count];
         _applied = [];
+
+        // The links' slots are built again.
         _linksDirty = true;
 
         _shownViews = new PanelDomains[count][];

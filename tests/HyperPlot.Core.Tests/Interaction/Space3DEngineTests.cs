@@ -128,40 +128,6 @@ public sealed class Space3DEngineTests
         AssertRefused(engine);
     }
 
-    /// <summary>Between a figure of fewer plots and its first frame, a hit answers for the figure drawn, over every pixel.</summary>
-    /// <remarks>
-    /// Preconditions:
-    /// - A figure of three plots of two dimensions side by side, each with a title, at 640 × 480, drawn.
-    ///
-    /// Steps:
-    /// - Hit every fourth pixel both ways; set a figure of the first two; hit the same pixels; draw.
-    ///
-    /// Expected:
-    /// - The same areas before and after the figure is set, the third plot's panel, axes, and title among them. After the frame
-    ///   no hit names a third plot.
-    /// </remarks>
-    [Fact]
-    public void HitArea_BeforeTheFirstFrameOfFewerPlots_AnswersForTheFigureDrawn()
-    {
-        using var f = new Fixture();
-        var (engine, x) = (f.Engine, f.Spec.Data.Col<double>("x"));
-        var plot = Plot.Create(f.Spec.Data).Point(x, x).Title("Title").Build();
-        engine.SetFigure(Figure.HConcat(plot, plot, plot));
-        engine.RenderFrame();
-        var drawn = Areas();
-        Assert.Superset(
-            new HashSet<HitAreaKind> { HitAreaKind.Panel, HitAreaKind.AxisX, HitAreaKind.AxisY, HitAreaKind.Title },
-            drawn.Where(a => a.Panel.Plot == 2).Select(a => a.Kind).ToHashSet()
-        );
-        engine.SetFigure(Figure.HConcat(plot, plot));
-        Assert.Equal(drawn, Areas());
-        engine.RenderFrame();
-        Assert.DoesNotContain(Areas(), a => a.Panel.Plot == 2);
-
-        HitArea[] Areas() =>
-            [.. Enumerable.Range(0, 160 * 120).Select(i => engine.HitArea(new Vector2(((i % 160) * 4) + 0.5f, ((i / 160) * 4) + 0.5f)))];
-    }
-
     /// <summary>A link of views passes over a panel in three dimensions (Issue #373 Decision 2), and the panels of two dimensions share theirs.</summary>
     /// <remarks>
     /// Preconditions:
