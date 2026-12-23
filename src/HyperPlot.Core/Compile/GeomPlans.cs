@@ -22,7 +22,7 @@ internal sealed class LinePlan : LayerPlan
 
     public override LayerReadiness Poll(LayerIndexes indexes) => indexes.XStats(Columns[0]);
 
-    internal override void Hit(ref HitScan scan) => scan.Series(0, Columns[0], Columns[1], Rows, derived: false);
+    internal override void Hit(ref HitScan scan) => scan.Line(0, Columns[0], Columns[1], Rows, step: null);
 
     internal override Color HitColor(int series) => Stroke(((LineLayerSpec)Spec).Style).Color;
 
@@ -60,7 +60,7 @@ internal sealed class StepPlan : LayerPlan
 
     public override LayerReadiness Poll(LayerIndexes indexes) => indexes.XStats(Columns[0]);
 
-    internal override void Hit(ref HitScan scan) => scan.Series(0, Columns[0], Columns[1], Rows, derived: false);
+    internal override void Hit(ref HitScan scan) => scan.Line(0, Columns[0], Columns[1], Rows, ((StepLayerSpec)Spec).Mode);
 
     internal override Color HitColor(int series) => Stroke(((StepLayerSpec)Spec).Style).Color;
 
@@ -1462,7 +1462,7 @@ internal sealed class PointPlan : LayerPlan
     }
 
     /// <summary>Returns the columns a point layer reads: its positions, its numeric color, and its size and shape columns.</summary>
-    private static Column[] Read(PointLayerSpec spec, Column[] columns) =>
+    internal static Column[] Read(PointLayerSpec spec, Column[] columns) =>
         (spec.SizeBy, spec.ShapeBy) switch
         {
             ({ } size, { } shape) => [.. columns, size.Column, shape.Column],
@@ -1472,7 +1472,7 @@ internal sealed class PointPlan : LayerPlan
         };
 
     /// <summary>Returns a color with its alpha multiplied by an opacity.</summary>
-    private static Color Faded(Color color, double opacity) => opacity >= 1 ? color : color with { A = (byte)Math.Round(color.A * opacity) };
+    internal static Color Faded(Color color, double opacity) => opacity >= 1 ? color : color with { A = (byte)Math.Round(color.A * opacity) };
 
     /// <summary>
     /// Returns a point's color at the layer's opacity, which a point outside the region of the panel's selection takes times

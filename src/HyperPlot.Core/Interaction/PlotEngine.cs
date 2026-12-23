@@ -65,7 +65,8 @@ public sealed partial class PlotEngine : IDisposable
     private bool _quietLinks;
 
     // The last zoom (design §6.2, Issue #633): its panel, pixel, and shares of the primary and the secondary scales, and the
-    // view it left. A zoom at that pixel over that view takes those shares again; a resize or a new spec drops them.
+    // view it left, an axis that follows as none, so that new rows do not drop the shares. A zoom at that pixel over that view
+    // takes those shares again; a resize or a new spec drops them.
     private bool _zoomPinned;
     private PanelId _zoomPanel;
     private Vector2 _zoomPixel;
@@ -279,7 +280,9 @@ public sealed partial class PlotEngine : IDisposable
     /// <summary>
     /// Sets a figure of several plots to draw (design §7.1, rows G6c and I1b): each plot keeps views and a history of its
     /// own. The figure is checked now (design §4.5); its plots are compiled and checked at the next frame. A figure of as many
-    /// plots as the one before keeps their views where the plots' mappings stay, as <see cref="SetPlot"/> does.
+    /// plots as the one before keeps their views where the plots' mappings stay, as <see cref="SetPlot"/> does. One of another
+    /// number, or after a plot alone, starts anew: until its first frame a hit finds nothing, and a call that needs a panel
+    /// throws as before the engine's first frame.
     /// </summary>
     /// <param name="figure">The figure.</param>
     /// <exception cref="ArgumentNullException"><paramref name="figure"/>, a plot, or a cell is null.</exception>
@@ -578,7 +581,7 @@ public sealed partial class PlotEngine : IDisposable
     /// <exception cref="ArgumentNullException"><paramref name="selection"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The selection's panel is not drawn.</exception>
     /// <exception cref="ArgumentException">
-    /// The selection is not a <see cref="Selection2D"/>, its panel is polar, or its content does not fit its kind: a range
+    /// The selection is not a <see cref="Selection2D"/>, its panel is polar or three-dimensional, or its content does not fit its kind: a range
     /// not finite, reversed, or not a finite double wide, a lasso of fewer than 3 or more than 1,024 vertices or of shares not finite, points none.
     /// </exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame, or the call comes from another thread.</exception>
@@ -595,6 +598,8 @@ public sealed partial class PlotEngine : IDisposable
         {
             throw new ArgumentException("A polar panel takes no selection: its pixels do not run along its axes (design §6.4).", nameof(selection));
         }
+
+        ThrowIfSpace(selection.Panel, "selection", nameof(selection));
 
         static bool Range(in ViewRange r) =>
             double.IsFinite(r.Lower) && double.IsFinite(r.Upper) && r.Lower <= r.Upper && ScaleRange.IsFiniteWidth(r.Lower, r.Upper);
@@ -723,10 +728,12 @@ public sealed partial class PlotEngine : IDisposable
     /// <param name="y">The y value, a range of one point.</param>
     /// <returns>The pixel, in device pixels.</returns>
     /// <exception cref="ArgumentOutOfRangeException">The panel is not drawn.</exception>
+    /// <exception cref="ArgumentException">The panel is three-dimensional: an x and a y name a line in it, not a pixel (design §13.2).</exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame, or the call comes from another thread.</exception>
     public Vector2 ViewToPixel(PanelId panel, ViewRange x, ViewRange y)
     {
         CheckPanel(panel);
+        ThrowIfSpace(panel, "map between its pixels and its values", nameof(panel));
         var shown = Resolve(panel.Plot, panel.Panel, _states[panel.Plot].Shown[panel.Panel]);
         var fx = Fraction(x.ToScale(), shown.X);
         var fy = Fraction(y.ToScale(), shown.Y);
@@ -945,7 +952,7 @@ public sealed partial class PlotEngine : IDisposable
     internal bool TryVisibleY(PanelId panel, in ViewRange x, out ViewRange y)
     {
         y = default;
-        if (panel.Plot < 0 || panel.Plot >= PlotCount || PlanOf(panel.Plot) is not { Facet: null } plan || panel.Panel != 0)
+        if (panel.Plot < 0 || panel.Plot >= PlotCount || PlanOf(panel.Plot) is not { Facet: null } plan || panel.Panel != 0 || IsSpace(panel.Plot))
         {
             return false;
         }
@@ -961,6 +968,22 @@ public sealed partial class PlotEngine : IDisposable
 
     internal bool IsPolar(PanelId panel) => PanelOf(panel).Polar is not null;
 
+    /// <summary>
+    /// Throws when a panel is three-dimensional (row K1): its pixels do not stand for one x and one y (Issue #509 Decision
+    /// 27). Row K1d gives such a panel its own view, tools, and hits. The spec drawn decides, not the box placed: a panel too
+    /// small for a box has none.
+    /// </summary>
+    private void ThrowIfSpace(PanelId panel, string what, string parameter)
+    {
+        if (IsSpace(panel.Plot))
+        {
+            throw new ArgumentException($"A three-dimensional panel takes no {what} of two dimensions (design §13.2).", parameter);
+        }
+    }
+
+    /// <summary>Returns whether the plot drawn is three-dimensional: a spec set since the last frame has no layout yet.</summary>
+    private bool IsSpace(int plot) => PlanOf(plot).InSpace;
+
     internal bool Flipped(PanelId panel) => PlanOf(panel.Plot).Guides.Flipped;
 
     internal (int Left, int Top, int Width, int Height) PanelRectangle(PanelId panel)
@@ -973,6 +996,7 @@ public sealed partial class PlotEngine : IDisposable
     internal (ViewRange X, ViewRange Y) PixelToView(PanelId panel, Vector2 pixel)
     {
         CheckPanel(panel);
+        ThrowIfSpace(panel, "map between its pixels and its values", nameof(panel));
         var shown = Resolve(panel.Plot, panel.Panel, _states[panel.Plot].Shown[panel.Panel]);
         var (fx, fy) = Fractions(panel, pixel, secondary: false);
         if (PanelOf(panel).Polar is { } polar)
@@ -1008,7 +1032,7 @@ public sealed partial class PlotEngine : IDisposable
         // At the pixel of the zoom before, over the view it left, the zoom keeps that zoom's shares (design §6.2, Issue
         // #633): the panel the view's tick labels laid out since may have moved under the still pointer.
         var shares =
-            _zoomPinned && _zoomPanel == panel && _zoomPixel == pixel && Same(_zoomView, next)
+            _zoomPinned && _zoomPanel == panel && _zoomPixel == pixel && Same(_zoomView, _states[panel.Plot].Target[panel.Panel])
                 ? _zoomShares
                 : (Fractions(panel, pixel, secondary: false), Fractions(panel, pixel, secondary: true));
         var ((fx, fy), (fx2, fy2)) = shares;
@@ -1020,7 +1044,7 @@ public sealed partial class PlotEngine : IDisposable
         );
         Commit(panel, next, moves, animate, grouped ? HistoryMode.Group : HistoryMode.Push);
         (_zoomPinned, _zoomPanel, _zoomPixel, _zoomShares) = (true, panel, pixel, shares);
-        _zoomView = Resolve(panel.Plot, panel.Panel, _states[panel.Plot].Target[panel.Panel]);
+        _zoomView = _states[panel.Plot].Target[panel.Panel];
     }
 
     internal void Pan(PanelId panel, Vector2 pixels, ViewAxes axes, bool grouped)
@@ -1089,10 +1113,11 @@ public sealed partial class PlotEngine : IDisposable
     internal void SetView(PanelId panel, in ScaleRange x, in ScaleRange y, bool animate)
     {
         CheckPanel(panel);
+        ThrowIfSpace(panel, "view", nameof(panel));
         _active = panel;
         var spec = SpecOf(panel.Plot);
-        var full = Full(panel.Plot, panel.Panel);
-        if (spec.Coord is PolarCoordSpec { Theta: var theta } && !SameRange(theta == PolarTheta.X ? x : y, theta == PolarTheta.X ? full.X : full.Y))
+        var home = Home(panel.Plot, panel.Panel);
+        if (spec.Coord is PolarCoordSpec { Theta: var theta } && !SameRange(theta == PolarTheta.X ? x : y, theta == PolarTheta.X ? home.X : home.Y))
         {
             throw new ArgumentException("The angle of polar coordinates keeps its full turn (design §6.2, row I1b).", nameof(x));
         }
@@ -1116,7 +1141,7 @@ public sealed partial class PlotEngine : IDisposable
         state.Target.CopyTo(state.Work, 0);
         state.Work[panel.Panel] = PanelDomains.None;
         Share(panel.Plot, panel.Panel, state.Work);
-        Apply(panel.Plot, animate && !PlanOf(panel.Plot).FullStale, HistoryMode.Push);
+        Apply(panel.Plot, animate, HistoryMode.Push);
     }
 
     internal void ResetAll(bool animate)
@@ -1134,7 +1159,7 @@ public sealed partial class PlotEngine : IDisposable
             for (var k = 0; k < PlotCount; k++)
             {
                 _states[k].Work.AsSpan().Fill(PanelDomains.None);
-                Apply(k, animate && !PlanOf(k).FullStale, HistoryMode.Push);
+                Apply(k, animate, HistoryMode.Push);
             }
         }
         finally
@@ -1275,7 +1300,7 @@ public sealed partial class PlotEngine : IDisposable
     /// Returns a secondary range moved as its primary moved, by the same shares of each (row I1b): the primary's new ends as
     /// shares of its old range, taken over the secondary's, mirrored when one of the two is reversed and the other not.
     /// </summary>
-    private static ScaleRange Follow(in ScaleRange from, in ScaleRange to, in ScaleRange second, bool sameDirection)
+    internal static ScaleRange Follow(in ScaleRange from, in ScaleRange to, in ScaleRange second, bool sameDirection)
     {
         if (PlotPlan.IsNone(from) || PlotPlan.IsNone(to) || PlotPlan.IsNone(second) || SameRange(from, to))
         {
@@ -1290,14 +1315,17 @@ public sealed partial class PlotEngine : IDisposable
         return new ScaleRange(second.Origin, second.Moved(second.Lower, low), second.Moved(second.Lower, high)).Anchor();
     }
 
-    private static ScaleRange Lerp(in ScaleRange from, in ScaleRange to, in ScaleRange full, double t)
+    /// <summary>
+    /// Returns a range between two targets of an axis, whose ranges are <paramref name="a"/> and <paramref name="b"/>: none while
+    /// the axis has no view in either.
+    /// </summary>
+    private static ScaleRange Lerp(in ScaleRange from, in ScaleRange to, in ScaleRange a, in ScaleRange b, double t)
     {
         if (PlotPlan.IsNone(from) && PlotPlan.IsNone(to))
         {
             return ScaleRange.None;
         }
 
-        var (a, b) = (PlotPlan.IsNone(from) ? full : from, PlotPlan.IsNone(to) ? full : to);
         if (PlotPlan.IsNone(a) || PlotPlan.IsNone(b))
         {
             return to;
@@ -1400,12 +1428,14 @@ public sealed partial class PlotEngine : IDisposable
             var g = guides.PanelAt(p);
             if (x >= g.Left && x < g.Left + g.Width && y >= g.Top && y < g.Top + g.Height)
             {
-                return new HitArea(HitAreaKind.Panel, new PanelId(plot, p));
+                // A panel in three dimensions is the figure's space until row K1d brings its tools: those of two dimensions
+                // act on a panel alone.
+                return new HitArea(IsSpace(plot) ? HitAreaKind.Figure : HitAreaKind.Panel, new PanelId(plot, p));
             }
         }
 
         var (left, top, width, _) = guides.Area;
-        var padding = MathF.Round(SpecOf(plot).Theme.Padding * Scale);
+        var padding = guides.Padding;
         if (guides.TitleBand > 0 && y < top + padding + guides.TitleBand)
         {
             return new HitArea(HitAreaKind.Title, new PanelId(plot, 0));
@@ -1414,6 +1444,12 @@ public sealed partial class PlotEngine : IDisposable
         if (guides.LegendWidth > 0 && x >= left + width - padding - guides.LegendWidth)
         {
             return new HitArea(HitAreaKind.Legend, new PanelId(plot, 0));
+        }
+
+        // The axes of three dimensions lie inside their panels.
+        if (IsSpace(plot))
+        {
+            return new HitArea(HitAreaKind.Figure, new PanelId(plot, 0));
         }
 
         // An axis band: beside the nearest panel along the pixel's row or column, on a side that panel draws an axis on.
@@ -1512,12 +1548,14 @@ public sealed partial class PlotEngine : IDisposable
             PlanOf(k).SetSelection(_selections[k], k < _applied.Length ? _applied[k] : []);
         }
 
+        TakeFollows();
+
         // The versions the recording draws: a selection the frame drops after it (a new mapping) is not in the kept layer.
         _drawnSelections = SelectionVersions();
 
         if (_plot is not null)
         {
-            _renderer.Render(_plot, _states[0].Shown, null);
+            _renderer.Render(_plot, _states[0].Shown, _follows[0]);
         }
         else
         {
@@ -1526,7 +1564,7 @@ public sealed partial class PlotEngine : IDisposable
                 _shownViews[k] = _states[k].Shown;
             }
 
-            _renderer.Render(_figure!, _shownViews, null);
+            _renderer.Render(_figure!, _shownViews, _follows);
         }
 
         _drawn = true;
@@ -1597,6 +1635,8 @@ public sealed partial class PlotEngine : IDisposable
         {
             RequestFrame();
         }
+
+        TellFullRange();
 
         // A frame drawn again finds a range's statistics again: new data, or a provisional answer made final (Issue #390 Decision 9).
         MeasureAgain();
@@ -2409,9 +2449,9 @@ public sealed partial class PlotEngine : IDisposable
     /// <summary>
     /// Passes a proposal for a panel through the constraints and the limits, gives the shared axes to the panels that share
     /// them, and takes it as the target (design §6.2, row I1b). <paramref name="next"/> holds every axis of the panel, those
-    /// that do not move at their target's value.
+    /// that do not move at their target's value; an axis of <paramref name="follows"/> that ends at its range with no view has none.
     /// </summary>
-    private void Commit(PanelId panel, PanelDomains next, ViewAxes moves, bool animate, HistoryMode history)
+    private void Commit(PanelId panel, PanelDomains next, ViewAxes moves, bool animate, HistoryMode history, ViewAxes follows = ViewAxes.None)
     {
         var (plot, p) = (panel.Plot, panel.Panel);
         var state = _states[plot];
@@ -2448,18 +2488,36 @@ public sealed partial class PlotEngine : IDisposable
             return;
         }
 
-        // An axis the proposal leaves where it was keeps its target: a full view stays the spec's, which follows the data.
+        // An axis the proposal leaves where it was keeps its target: one with no view goes on following the data. So does a y
+        // that an AutoRangeY fitted to x: new rows change its fit. Over an x with no row it has nothing to fit yet, and waits for
+        // the rows to come, whatever y was asked for. A table whose rows do not grow has none, and y takes a view.
         var current = state.Target[p];
+        var asked = ViewRange.FromScale(x);
+        var fitted =
+            PlotPlan.IsNone(current.Y)
+            && spec.Data.Rows is not null
+            && PlanOf(plot).YFits
+            && (TryVisibleY(panel, asked, out var fit) ? y == fit.ToScale().Anchor() : PlanOf(plot).ShowsNoRow(asked.ToScale()));
+        var followX = (follows & ViewAxes.X) != 0 && SameRange(x, Home(plot, p).X);
+        var viewX = Kept(followX, x, now.X, current.X);
+        var home = Resolve(plot, p, PanelDomains.None with { X = viewX });
+        var followY = fitted || ((follows & ViewAxes.Y) != 0 && SameRange(y, home.Y));
+        var followY2 = fitted ? PlotPlan.IsNone(current.Y2) && (moves & (ViewAxes.Y | ViewAxes.Y2)) != ViewAxes.Y2 : followY;
         var view = new PanelDomains(
-            SameRange(x, now.X) ? current.X : x,
-            SameRange(y, now.Y) ? current.Y : y,
-            SameRange(x2, now.X2) ? current.X2 : x2,
-            SameRange(y2, now.Y2) ? current.Y2 : y2
+            viewX,
+            Kept(followY, y, now.Y, current.Y),
+            Kept(followX, x2, now.X2, current.X2),
+            Kept(followY2, y2, now.Y2, current.Y2)
         );
         state.Target.CopyTo(state.Work, 0);
         state.Work[p] = view;
         Share(plot, p, state.Work);
         Apply(plot, animate, history);
+
+        static ScaleRange Kept(bool follows, in ScaleRange next, in ScaleRange now, in ScaleRange current) =>
+            follows ? ScaleRange.None
+            : SameRange(next, now) ? current
+            : next;
     }
 
     /// <summary>Gives a panel's shared axes to every panel of a facet that shares them (design §6.2, row I1b).</summary>
@@ -2640,32 +2698,50 @@ public sealed partial class PlotEngine : IDisposable
         var eased = 1 - Math.Pow(1 - Math.Max(t, 0), 3);
         for (var p = 0; p < state.Panels; p++)
         {
-            var (from, to, full) = (state.From[p], state.Target[p], Full(plot, p));
+            var (from, to) = (state.From[p], state.Target[p]);
+            var (start, end) = (Resolve(plot, p, from), Resolve(plot, p, to));
             state.Shown[p] = new PanelDomains(
-                Lerp(from.X, to.X, full.X, eased),
-                Lerp(from.Y, to.Y, full.Y, eased),
-                Lerp(from.X2, to.X2, full.X2, eased),
-                Lerp(from.Y2, to.Y2, full.Y2, eased)
+                Lerp(from.X, to.X, start.X, end.X, eased),
+                Lerp(from.Y, to.Y, start.Y, end.Y, eased),
+                Lerp(from.X2, to.X2, start.X2, end.X2, eased),
+                Lerp(from.Y2, to.Y2, start.Y2, end.Y2, eased)
             );
         }
     }
 
+    /// <summary>
+    /// Makes the states of another number of plots (design §6.2). Until their first frame no plot is drawn, as before the
+    /// engine's first: the layout on the screen is of plots whose states are gone.
+    /// </summary>
     private void NewStates(int count)
     {
+        // The plans of a figure draw the next figure's plots too: what they keep of the selections and the dragged annotations
+        // goes. A plot alone and a figure do not share plans, and the one not set any more has none left here.
+        for (var k = 0; _plot is null && k < PlotCount; k++)
+        {
+            PlanOf(k).SetSelection(null, []);
+            PlanOf(k).SetAnnotationShifts([]);
+        }
+
+        // From here no plot is drawn: a drag held over the plots before ends, and their selections go (row I3a).
+        _drawn = false;
+        CancelCaptured();
+        _ = ClearSelections();
         _states = new PlotState[count];
         for (var k = 0; k < count; k++)
         {
             _states[k] = new PlotState();
         }
 
-        // Another number of plots: the selections of the plots before go (row I3a), and the links' slots are built again.
-        _ = ClearSelections();
         _selections = new Selection2D?[count];
         _selectionVersions = new long[count];
         _applied = [];
+
+        // The links' slots are built again.
         _linksDirty = true;
 
         _shownViews = new PanelDomains[count][];
+        _follows = new FollowRule[count];
         (_active, _inGesture) = (default, false);
         (_shifts, _sources, _dragPlot) = (new AnnotationShift[count][], new AnnotationSpec[count][], -1);
     }
@@ -2678,30 +2754,56 @@ public sealed partial class PlotEngine : IDisposable
 
     private PanelGuide PanelOf(PanelId panel) => PlanOf(panel.Plot).Guides.PanelAt(panel.Panel);
 
-    private PanelDomains Full(int plot, int panel)
+    /// <summary>Returns what a panel's axes show with no view (row C4b): the full range, or the latest one x follows.</summary>
+    private PanelDomains Home(int plot, int panel)
     {
-        var full = PlanOf(plot).Full;
-        return panel < full.Length ? full[panel] : PanelDomains.None;
+        var home = PlanOf(plot).Home;
+        return panel < home.Length ? home[panel] : PanelDomains.None;
     }
 
-    /// <summary>Returns a view with each axis that has none at the full view's range.</summary>
+    /// <summary>
+    /// Returns a view with each axis that has none at its home range: beside a view of x, a y that an <see cref="AutoRangeY"/>
+    /// fits is of that x's rows (row C4b).
+    /// </summary>
     private PanelDomains Resolve(int plot, int panel, in PanelDomains view)
     {
-        var full = Full(plot, panel);
+        var home = Home(plot, panel);
+        if (!PlotPlan.IsNone(view.X) && (PlotPlan.IsNone(view.Y) || PlotPlan.IsNone(view.Y2)))
+        {
+            home = PlanOf(plot).HomeBeside(panel, view.X, home);
+        }
+
         return new PanelDomains(
-            PlotPlan.IsNone(view.X) ? full.X : view.X,
-            PlotPlan.IsNone(view.Y) ? full.Y : view.Y,
-            PlotPlan.IsNone(view.X2) ? full.X2 : view.X2,
-            PlotPlan.IsNone(view.Y2) ? full.Y2 : view.Y2
+            PlotPlan.IsNone(view.X) ? home.X : view.X,
+            PlotPlan.IsNone(view.Y) ? home.Y : view.Y,
+            PlotPlan.IsNone(view.X2) ? home.X2 : view.X2,
+            PlotPlan.IsNone(view.Y2) ? home.Y2 : view.Y2
         );
     }
 
     /// <summary>
     /// Returns the axes an operation may move on a plot (design §6.2, row I1b): of those asked, a cartesian plot's x, y, and
-    /// secondary scales, a polar plot's radius alone. A second axis with no secondary scale is a transform's, which follows
-    /// its primary: asking for it moves the primary.
+    /// secondary scales, a polar plot's radius alone, and none of a plot in three dimensions until row K1d. A second axis with
+    /// no secondary scale is a transform's, which follows its primary: asking for it moves the primary.
     /// </summary>
     private ViewAxes Movable(int plot, ViewAxes axes)
+    {
+        if (IsSpace(plot))
+        {
+            return ViewAxes.None;
+        }
+
+        axes = WithScales(plot, axes);
+        return SpecOf(plot).Coord switch
+        {
+            PolarCoordSpec { Theta: var theta } => axes & (theta == PolarTheta.X ? ViewAxes.Y : ViewAxes.X),
+            Cartesian3DCoordSpec => ViewAxes.None,
+            _ => axes,
+        };
+    }
+
+    /// <summary>Returns axes with each secondary one that has no scale of its own replaced by its primary.</summary>
+    private ViewAxes WithScales(int plot, ViewAxes axes)
     {
         var spec = SpecOf(plot);
         if (spec.ScaleX2 is null && (axes & ViewAxes.X2) != 0)
@@ -2714,7 +2816,7 @@ public sealed partial class PlotEngine : IDisposable
             axes = (axes & ~ViewAxes.Y2) | ViewAxes.Y;
         }
 
-        return spec.Coord is PolarCoordSpec { Theta: var theta } ? axes & (theta == PolarTheta.X ? ViewAxes.Y : ViewAxes.X) : axes;
+        return axes;
     }
 
     /// <summary>
@@ -2736,8 +2838,8 @@ public sealed partial class PlotEngine : IDisposable
         }
         else
         {
-            var across = (pixel.X - g.Left) / (double)g.Width;
-            var up = (g.Top + g.Height - pixel.Y) / (double)g.Height;
+            var across = (pixel.X - g.Left) / (double)Math.Max(g.Width, 1);
+            var up = (g.Top + g.Height - pixel.Y) / (double)Math.Max(g.Height, 1);
             (x, y) = PlanOf(panel.Plot).Guides.Flipped ? (up, across) : (across, up);
         }
 
@@ -2761,7 +2863,7 @@ public sealed partial class PlotEngine : IDisposable
         }
         else
         {
-            var (across, up) = (pixels.X / (double)g.Width, -pixels.Y / (double)g.Height);
+            var (across, up) = (pixels.X / (double)Math.Max(g.Width, 1), -pixels.Y / (double)Math.Max(g.Height, 1));
             (x, y) = PlanOf(panel.Plot).Guides.Flipped ? (up, across) : (across, up);
         }
 
@@ -2836,6 +2938,12 @@ public sealed partial class PlotEngine : IDisposable
         /// <summary>Gets or sets the views a change builds before it is taken; then the target before it.</summary>
         public PanelDomains[] Work { get; set; } = [];
 
+        /// <summary>Gets each panel's full ranges as they were told last (row C4b).</summary>
+        public PanelDomains[] Full { get; private set; } = [];
+
+        /// <summary>Gets or sets what the plot's x axis follows with no view (row C4b): it outlives the views and the mappings.</summary>
+        public XFollow Follow { get; set; }
+
         public int Panels { get; private set; }
 
         public int Count { get; private set; } = 1;
@@ -2865,6 +2973,8 @@ public sealed partial class PlotEngine : IDisposable
                     new PanelDomains[panels]
                 );
                 _history = new PanelDomains[panels];
+                Full = new PanelDomains[panels];
+                Full.AsSpan().Fill(PanelDomains.None);
                 Panels = panels;
             }
 
@@ -2906,7 +3016,7 @@ public sealed partial class PlotEngine : IDisposable
     /// The limits every view keeps, which no application removes (design §6.2): a range wide enough that the panel's
     /// boundaries increase strictly (§4.8), with both ends finite and a finite width (§4.8 "範囲の幅").
     /// </summary>
-    private static class ZoomLimits
+    internal static class ZoomLimits
     {
         // 2^-48 of the panel's pixels: past the boundaries' rounding, which differences in [0, 1) bound by about 2^-52 each.
         private const double Least = 1.0 / (1L << 48);

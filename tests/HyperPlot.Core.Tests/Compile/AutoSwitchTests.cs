@@ -1068,6 +1068,7 @@ public sealed class AutoSwitchTests
         )
         {
             Images = engine.Plan!.Images,
+            Space = new PanelSpace3D(PlotWorkerPool.Shared),
         };
         foreach (var size in new[] { over, band, band })
         {

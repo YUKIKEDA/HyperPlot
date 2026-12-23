@@ -294,6 +294,172 @@ public sealed class EncodedPointTests
     }
 
     /// <summary>
+    /// While the pages of the points and those of their codes hold different steps, every run draws the same points of both:
+    /// the first ones of each block, as many as both hold (design §5.1, §5.5.2 "送り直し").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The layer of the first test, 6 pages, in a budget of 5 pages with their codes; an engine that does not wait, on the
+    ///   null backend, and another over a line on the same backend. The whole view needs more than the budget and a corner of
+    ///   it less.
+    ///
+    /// Steps:
+    /// - Draw the corner until it settles, then the whole view, then the corner again. In each tick the other engine draws
+    ///   first and the rest of the frame's upload is counted as staged but for one page of points: 800,000 bytes in the
+    ///   corner and 400,000 in the whole view, where a page holds half of its points. At each frame look at each run with
+    ///   both slots: the block it begins at in the page of the points and in that of the codes, by the step each page holds.
+    ///
+    /// Expected:
+    /// - The two begin at the same block, at its first point, and the run ends within both pages' blocks: a run of one block
+    ///   draws no more than either holds of it, and a longer run only where both hold the same step.
+    /// - Some runs have points of more than their codes, and some codes of more than their points.
+    /// </remarks>
+    [Fact]
+    public void Runs_OfPagesAtDifferentSteps_DrawTheSamePointsOfBoth()
+    {
+        using var scene = new Scene(Count);
+        var backend = new NullBackend { Images = new ResidencyCache(5L * Page * 16) };
+        using var engine = new PlotEngine(backend, 640, 360);
+        using var other = new PlotEngine(backend, 640, 360);
+        var line = DataTable.Create().Add("x", Column.Uniform(0, 1, 10)).Add("y", Column.Wrap(new double[10])).Build();
+        other.SetPlot(Plot.Create(line).Line(line.Col<double>("x"), line.Col<double>("y")).Build());
+        engine.SetPlot(scene.Spec());
+        var (finerPoints, finerCodes, frames) = (0, 0, 0);
+        foreach (var end in (double[])[40, 100, 40])
+        {
+            engine.RenderFrame();
+            engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(0, end), ViewRange.FromValues(0, end)));
+            var room = end < 100 ? 800_000 : 400_000;
+            Eventually.True(
+                () =>
+                {
+                    var mark = TimeSpan.FromSeconds(++frames);
+                    backend.Images.Sent();
+                    other.RenderFrame(mark);
+                    backend.Images.Count(ResidencyCache.FrameUpload - room);
+                    engine.RenderFrame(mark);
+                    Look();
+                    _ = backend.Images.Points.AwaitReads();
+                    return !engine.IsProvisional;
+                },
+                "the pages of the view"
+            );
+            Assert.Equal(end < 100 ? 0 : 1, ((IndexedPointPlan)engine.Plan!.Layers[0]).DrawnStep);
+        }
+
+        Assert.True(finerPoints > 0 && finerCodes > 0, $"points finer: {finerPoints}, codes finer: {finerCodes}");
+
+        void Look()
+        {
+            if (engine.Plan!.Layers[0] is not IndexedPointPlan plan)
+            {
+                return;
+            }
+
+            var (pages, perHalving) = (backend.Images.Points, backend.Images.StepsPerHalving);
+            foreach (var run in backend.LastList!.ResidentRuns)
+            {
+                if (run.Slot < 0)
+                {
+                    continue;
+                }
+
+                var (step, codeStep) = (pages.StepOf(run.Slot), pages.StepOf(run.Codes.Slot));
+                var (held, codesHeld) = (PointPages.Kept(plan.Block, step, perHalving), PointPages.Kept(plan.Block, codeStep, perHalving));
+                Assert.Equal((0, 0), (run.First % held, run.Codes.First % codesHeld));
+                Assert.Equal(run.First / held, run.Codes.First / codesHeld);
+                Assert.True(step == codeStep || run.Count <= Math.Min(held, codesHeld), $"{run.Count} points of {held} with {codesHeld} codes");
+                finerPoints += step < codeStep ? 1 : 0;
+                finerCodes += codeStep < step ? 1 : 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A hit on the raw points is provisional from the frame a color value changes until the new codes are drawn (design §6.3).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The layer of the first test, drawn until no frame is provisional by an engine that does not wait.
+    ///
+    /// Steps:
+    /// - Hit test at the panel's center. Change a color value, draw one frame, and hit test again; then draw until no frame is
+    ///   provisional, and hit test once more.
+    ///
+    /// Expected:
+    /// - The first and the last answers are not provisional; the one between, when there is one, is.
+    /// </remarks>
+    [Fact]
+    public void RawPoints_HitWhileTheCodesAreOld_IsProvisional()
+    {
+        using var scene = new Scene(Count);
+        var backend = new NullBackend();
+        using var engine = new PlotEngine(backend, 640, 360);
+        engine.SetPlot(scene.Spec());
+        Settle(engine, backend);
+        var panel = engine.Plan!.Guides.PanelAt(0);
+        var center = new Vector2(panel.Left + (panel.Width / 2), panel.Top + (panel.Height / 2));
+        var hits = new SeriesHit[1];
+        Assert.Equal((1, false), (engine.HitTest(center, 20, HitMode.XY, hits), hits[0].Provisional));
+
+        scene.Values[7] = 0.123;
+        scene.V.Invalidate(7, 1);
+        backend.Images.Sent();
+        engine.RenderFrame();
+        Assert.True(engine.HitTest(center, 20, HitMode.XY, hits) == 0 || hits[0].Provisional);
+
+        Settle(engine, backend);
+        Assert.Equal((1, false), (engine.HitTest(center, 20, HitMode.XY, hits), hits[0].Provisional));
+    }
+
+    /// <summary>
+    /// A figure's plot that does not change keeps the pages of its codes beside those of its points without recording (design
+    /// §5.5.2 "予算"): another plot's pages let go of others.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Plot 0: 3 pages of points with their codes. Plot 1: two plain layers of 4 pages, (x, y) and (y, x), the first drawn
+    ///   as points and the second as a density, then the other way round. A budget of plot 0's pages and one of plot 1's
+    ///   layers, under which no face of a density is sent.
+    ///
+    /// Steps:
+    /// - Render the figure headless, then again with plot 1's layers swapped, plot 0 unchanged. Ask for the pages of plot 0's
+    ///   codes.
+    ///
+    /// Expected:
+    /// - Plot 0 did not record, and its codes' pages are in the slots its list names.
+    /// </remarks>
+    [Fact]
+    public void Figure_PlotThatDoesNotChange_KeepsThePagesOfItsCodes()
+    {
+        using var colored = new Scene(3 * Page);
+        using var plain = new Scene(4 * Page);
+        var still = colored.Spec();
+        var backend = new NullBackend { Images = new ResidencyCache((3L * Page * 16) + (4L * Page * 12)) };
+        using var renderer = new HeadlessRenderer(backend, 640, 360);
+        renderer.Render(Figure.HConcat(still, Pair(PointDraw.Points, PointDraw.Density)));
+        var plan = renderer.Figure!.Plans[0];
+        var (recordings, layer) = (plan.Recordings, (IndexedPointPlan)plan.Layers[0]);
+        int[] slots = [.. plan.List.ResidentRuns.ToArray().Select(run => run.Codes.Slot)];
+        Assert.Equal(3, slots.Distinct().Count(slot => slot >= 0));
+
+        renderer.Render(Figure.HConcat(still, Pair(PointDraw.Density, PointDraw.Points)));
+        Assert.Equal(recordings, plan.Recordings);
+        var snapshot = layer.SpatialIndex!.Acquire();
+        int[] kept = [.. Enumerable.Range(0, 3).Select(page => backend.Images.Points.Request(snapshot, page, layer.Block, 0, layer.Codes))];
+        snapshot.Release();
+        Assert.Equal(slots, kept);
+
+        // Both layers stay in the plot, so that the pages of the one no longer drawn as points are let go of only for room.
+        PlotSpec Pair(PointDraw first, PointDraw second)
+        {
+            var spec = plain.Spec(p => p with { ColorBy = null, SizeBy = null, Draw = first });
+            var layer = (PointLayerSpec)spec.Layers[0];
+            return spec with { Layers = [layer, layer with { X = layer.Y, Y = layer.X, Draw = second }] };
+        }
+    }
+
+    /// <summary>
     /// A point outside the panel is drawn when a marker of the layer's greatest diameter reaches the panel (design §5.5.2
     /// "ページの選び方").
     /// </summary>

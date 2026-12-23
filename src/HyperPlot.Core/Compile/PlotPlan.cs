@@ -107,13 +107,19 @@ internal sealed partial class PlotPlan : IDisposable
     // The machine's time scale changed since the last recording, which then records again (design §5.5.2 "ほかの機械").
     private bool _timeScaleChanged;
     private PanelDomains[] _views = [];
-    private PanelDomains[] _full = [];
     private bool _viewChanged;
     private bool _placed;
     private IScale? _yTransform;
+    private IScale? _zTransform;
     private IScale? _xTransform2;
     private IScale? _yTransform2;
     private PlotSpec? _spec;
+
+    /// <summary>
+    /// Gets a value indicating whether the plot last drawn is three-dimensional (row K1): of the spec its frame drew, whose
+    /// layout the pixels are read by, not of one set since. A panel too small for a box is, and one whose layers are being made.
+    /// </summary>
+    internal bool InSpace { get; private set; }
 
     // The panels (design §4.5, row G6b): one without a facet. Each holds its layers, batches, boundaries, and domains.
     private PlotPanel[] _panels = [new PlotPanel()];
@@ -151,7 +157,11 @@ internal sealed partial class PlotPlan : IDisposable
         _scale = scale;
         _guides = new PlotGuides(text, scale, width, height);
         _text = text;
-        _context = new RecordContext(_guides, new M4Batch(), _list, new GeomFrame()) { Images = images ?? new ResidencyCache() };
+        _context = new RecordContext(_guides, new M4Batch(), _list, new GeomFrame())
+        {
+            Images = images ?? new ResidencyCache(),
+            Space = new PanelSpace3D(pool),
+        };
         _ownImages = images is null;
         _sharing = _inFigure ? null : _context.Images.Register();
         GatherBatches();
@@ -191,6 +201,12 @@ internal sealed partial class PlotPlan : IDisposable
 
     /// <summary>Gets the timestamp ticks the last recording of the panels' layers took, after the scan. Measurements only.</summary>
     internal long RecordTicks { get; private set; }
+
+    /// <summary>
+    /// Gets the timestamp ticks the last recording took to scan and record the layers that stand by (design §4.8 "伸びる表"), which
+    /// no frame draws yet; 0 when none did. Measurements only.
+    /// </summary>
+    internal long RecordAsideTicks { get; private set; }
 
     /// <summary>
     /// Gets the timestamp ticks the last Render of a plot alone took to keep its list (design §5.5.2 "キャッシュを分け合う計画"):
@@ -427,16 +443,6 @@ internal sealed partial class PlotPlan : IDisposable
     /// </summary>
     internal bool MappingChanged { get; private set; }
 
-    /// <summary>
-    /// Gets each panel's domains with no view, after nice (rows I1a, I1b): the full view of design §6.2. An axis's is updated
-    /// by each <see cref="Prepare"/> that draws it with no view; <see cref="FullStale"/> tells when the learned domains moved
-    /// since.
-    /// </summary>
-    internal ReadOnlySpan<PanelDomains> Full => _full;
-
-    /// <summary>Gets a value indicating whether the plot learned again while an axis had a view, so that <see cref="Full"/> may be out of date.</summary>
-    internal bool FullStale { get; private set; }
-
     /// <summary>Gets the number of times the plot learned its domains, for the tests of the view stage (row I1a).</summary>
     internal int Learnings { get; private set; }
 
@@ -474,17 +480,37 @@ internal sealed partial class PlotPlan : IDisposable
     /// Returns the y range of the rows a view of x shows (row I1a, design §6.2: the y of the visible x): the union, over the
     /// lines, steps, and areas of the first panel with an x of no transform, of each layer's least and greatest y between the
     /// view's ends, read from the layer's pyramid in O(log n), an area's baseline included, mapped into the y scale's space.
-    /// False when no such layer has a row there.
+    /// Rows of one value show a width around it. False when no such layer has a row there. A layer on a secondary scale is passed
+    /// over: its x or y is another scale's.
     /// </summary>
     internal bool TryVisibleY(in ScaleRange x, out ScaleRange y)
     {
         y = ScaleRange.None;
-        if (_spec is null || _xTransform is not null || IsNone(x))
+        return _spec is not null && VisibleY(x, zero: false, out y, out _);
+    }
+
+    /// <summary>
+    /// Returns whether a view of x shows no value to fit y to though the plot has a layer that y fits (design §6.2 "追従"): past the
+    /// rows of a table that grows, or in a gap of them. A y that follows waits there for the rows to come. False where no layer's
+    /// rows can be asked for, as over an x with a transform.
+    /// </summary>
+    internal bool ShowsNoRow(in ScaleRange x) => _spec is not null && !VisibleY(x, zero: false, out _, out var isEmpty) && isEmpty;
+
+    /// <summary>
+    /// The work of <see cref="TryVisibleY"/>, for the layers of the frame being prepared too (row C4b), with 0 in the range when
+    /// asked and the scale has a place for it. Rows of one value take the width a learned domain of one value has (design §4.2).
+    /// <paramref name="isEmpty"/> tells that there are layers to fit and none has a value there.
+    /// </summary>
+    private bool VisibleY(in ScaleRange x, bool zero, out ScaleRange y, out bool isEmpty)
+    {
+        y = ScaleRange.None;
+        isEmpty = false;
+        if (_xTransform is not null || IsNone(x))
         {
             return false;
         }
 
-        var (min, max, found) = (double.PositiveInfinity, double.NegativeInfinity, false);
+        var (min, max, found, asked) = (double.PositiveInfinity, double.NegativeInfinity, false, false);
         foreach (var layer in _panels[0].Layers)
         {
             // By the plan, not the spec: a split layer and a stat layer have the same specs, and keep the y (design §6.2).
@@ -495,11 +521,12 @@ internal sealed partial class PlotPlan : IDisposable
                 (AreaPlan, AreaLayerSpec area) => (area.X.Column, area.Y.Column, area.Baseline),
                 _ => (null, null, double.NaN),
             };
-            if (columnX is null || columnY is null || _store.Find(columnY) is not { } pyramid)
+            if (columnX is null || columnY is null || layer.Spec.SecondaryX || layer.Spec.SecondaryY || _store.Find(columnY) is not { } pyramid)
             {
                 continue;
             }
 
+            asked = true;
             var first = columnX.LowerBound(x.Lower, x.Origin, layer.Rows);
             var end = columnX.LowerBound(Math.BitIncrement(x.Upper), x.Origin, layer.Rows);
             if (end > first && pyramid.TryRange(first, end - first, out var low, out var high))
@@ -512,30 +539,28 @@ internal sealed partial class PlotPlan : IDisposable
             }
         }
 
-        if (!found || !(min < max))
+        if (!found)
         {
+            isEmpty = asked;
             return false;
         }
 
-        if (_yTransform is { } transform)
+        Span<double> ends = [min, max, 0];
+        _yTransform?.Forward(ends, ends);
+        (min, max) = (Math.Min(ends[0], ends[1]), Math.Max(ends[0], ends[1]));
+        if (zero && double.IsFinite(ends[2]))
         {
-            Span<double> values = [min, max];
-            transform.Forward(values, values);
-            (min, max) = (Math.Min(values[0], values[1]), Math.Max(values[0], values[1]));
-            if (!double.IsFinite(min) || !double.IsFinite(max) || !(min < max))
-            {
-                return false;
-            }
+            (min, max) = (Math.Min(min, ends[2]), Math.Max(max, ends[2]));
         }
 
         // A y range past double keeps the previous y (design §6.2 "Y の自動範囲", §4.8 "範囲の幅").
-        if (!ScaleRange.IsFiniteWidth(min, max))
+        if (!double.IsFinite(min) || !double.IsFinite(max) || !ScaleRange.IsFiniteWidth(min, max))
         {
             return false;
         }
 
-        y = ScaleRange.FromDouble(min, max);
-        return true;
+        y = min < max ? ScaleRange.FromDouble(min, max) : OneValue(min);
+        return y.Lower < y.Upper;
     }
 
     /// <summary>Returns the flags of the axes a view gives a range (<see cref="PanelDomains.Viewed"/>).</summary>
@@ -613,6 +638,7 @@ internal sealed partial class PlotPlan : IDisposable
         CheckTextSizes(spec);
         CheckAnnotations(spec);
         (spec.Coord as PolarCoordSpec)?.Validate();
+        (spec.Coord as Cartesian3DCoordSpec)?.Validate();
     }
 
     private void CompileChecked(PlotSpec spec, PlotSpec? previous)
@@ -628,6 +654,7 @@ internal sealed partial class PlotPlan : IDisposable
             previous is null
             || !SameMapping(previous.ScaleX, spec.ScaleX)
             || !SameMapping(previous.ScaleY, spec.ScaleY)
+            || !SameMapping(previous.ScaleZ, spec.ScaleZ)
             || !SameMapping(previous.ScaleX2, spec.ScaleX2)
             || !SameMapping(previous.ScaleY2, spec.ScaleY2)
             || CoordMappingChanged(previous.Coord, spec.Coord)
@@ -638,6 +665,7 @@ internal sealed partial class PlotPlan : IDisposable
             || NodesChanged(previous!, spec)
             || OptionsChanged(previous!.ScaleX, spec.ScaleX)
             || OptionsChanged(previous!.ScaleY, spec.ScaleY)
+            || OptionsChanged(previous!.ScaleZ, spec.ScaleZ)
             || !string.Equals(previous.Title, spec.Title, StringComparison.Ordinal)
             || !string.Equals(previous.Subtitle, spec.Subtitle, StringComparison.Ordinal)
             || !string.Equals(previous.Caption, spec.Caption, StringComparison.Ordinal)
@@ -660,8 +688,9 @@ internal sealed partial class PlotPlan : IDisposable
             // A band scale has no transform: its axis is the space of category positions (design §4.2, row G7b).
             (_xTransform, _yTransform) = (
                 (spec.ScaleX as ContinuousScaleSpec)?.CreateTransform(),
-                ((ContinuousScaleSpec)spec.ScaleY).CreateTransform()
+                (spec.ScaleY as ContinuousScaleSpec)?.CreateTransform()
             );
+            _zTransform = (spec.ScaleZ as ContinuousScaleSpec)?.CreateTransform();
             (_xTransform2, _yTransform2) = (spec.ScaleX2?.CreateTransform(), spec.ScaleY2?.CreateTransform());
             foreach (var panel in _panels)
             {
@@ -844,6 +873,7 @@ internal sealed partial class PlotPlan : IDisposable
     internal bool Prepare()
     {
         var (spec, scales, ranges, looks, flipped) = (_pendingSpec!, _pendingScales, _pendingRanges, _pendingLooks, _pendingFlipped);
+        InSpace = spec.Coord is Cartesian3DCoordSpec;
         if (_whole is not null)
         {
             // Every layer is being made (row W1b2): the background and the title only (Issue #291 Decision 5).
@@ -856,6 +886,7 @@ internal sealed partial class PlotPlan : IDisposable
         PollIndexes();
         ViewsDropped = false;
         MappingChanged = scales || _views.Length != _panels.Length;
+        _fittedY = MappingChanged ? ScaleRange.None : _fittedY;
         if (MappingChanged && AnyView())
         {
             // A view over the old mapping, or of other panels, no longer means the same values: the full view (design §6.2).
@@ -877,7 +908,7 @@ internal sealed partial class PlotPlan : IDisposable
             // A user's geom learns only when an axis learns: with both domains given, nothing would read its ranges.
             if (
                 (spec.ScaleX is ContinuousScaleSpec x && Learns(x))
-                || Learns((ContinuousScaleSpec)spec.ScaleY)
+                || (spec.ScaleY is ContinuousScaleSpec y && Learns(y))
                 || (spec.ScaleX2 is { } x2 && Learns(x2))
                 || (spec.ScaleY2 is { } y2 && Learns(y2))
             )
@@ -894,7 +925,13 @@ internal sealed partial class PlotPlan : IDisposable
             // A shared direction learns once from every panel; a free one a panel each (design §4.5, row G6b). A band scale
             // keeps all its categories.
             var (freeX, freeY) = (_facet?.Arrangement.FreeXOf(spec.ScaleX) == true, _facet?.Arrangement is { FreeY: true });
-            for (var p = 0; p < _panels.Length; p++)
+            var flat = spec.Coord is not Cartesian3DCoordSpec;
+            if (!flat)
+            {
+                LearnSpace(spec);
+            }
+
+            for (var p = 0; flat && p < _panels.Length; p++)
             {
                 var panel = _panels[p];
                 var first = _panels[0];
@@ -963,17 +1000,25 @@ internal sealed partial class PlotPlan : IDisposable
                 LearnSize(spec);
             }
 
-            // The layout chooses the ticks, which nice may widen the domains to (design §4.6, §4.8).
+            // The layout chooses the ticks, which nice may widen the domains to (design §4.6, §4.8). An axis with no view takes
+            // its learned domain, or the latest range, as a view's (row C4b).
+            _rangesDue |= learn || looks;
+            _unviewed = _unviewed.Length == _panels.Length ? _unviewed : new PanelDomains[_panels.Length];
             for (var p = 0; p < _panels.Length; p++)
             {
                 var panel = _panels[p];
-                var view = p < _views.Length ? _views[p] : PanelDomains.None;
+                var view = ViewOf(p);
+                var home = Unviewed(spec, panel);
+                _rangesDue |= home != _unviewed[p];
+                _unviewed[p] = home;
+                home = Beside(spec, panel, view, home);
                 _learned[p] = new PanelDomains(
-                    IsNone(view.X) ? panel.LearnedX : view.X,
-                    IsNone(view.Y) ? panel.LearnedY : view.Y,
-                    IsNone(view.X2) ? panel.LearnedX2 : view.X2,
-                    IsNone(view.Y2) ? panel.LearnedY2 : view.Y2,
-                    Flags(view)
+                    IsNone(view.X) ? home.X : view.X,
+                    IsNone(view.Y) ? home.Y : view.Y,
+                    IsNone(view.X2) ? home.X2 : view.X2,
+                    IsNone(view.Y2) ? home.Y2 : view.Y2,
+                    (byte)(Flags(view) | home.Viewed),
+                    panel.LearnedZ
                 );
             }
 
@@ -988,32 +1033,14 @@ internal sealed partial class PlotPlan : IDisposable
                 _xTransform2,
                 _yTransform2,
                 _facet?.Arrangement,
-                _learned
+                _learned,
+                spec.Coord is Cartesian3DCoordSpec ? SpaceAxes(spec) : default
             );
 
-            // The full view: what the plot draws with no view (row I1a). An axis with a view keeps the last one it drew, which
-            // a learning since may have moved.
+            // The full range, and what an axis with no view shows (rows I1a, C4b), whether each has a view or not.
             if (!_guides.Empty)
             {
-                if (_full.Length != _panels.Length)
-                {
-                    _full = new PanelDomains[_panels.Length];
-                    _full.AsSpan().Fill(PanelDomains.None);
-                }
-
-                for (var p = 0; p < _panels.Length; p++)
-                {
-                    var (guide, flags) = (_guides.PanelAt(p), _learned[p].Viewed);
-                    var old = _full[p];
-                    _full[p] = new PanelDomains(
-                        (flags & 1) == 0 ? guide.X.FinalDomain : old.X,
-                        (flags & 2) == 0 ? guide.Y.FinalDomain : old.Y,
-                        (flags & 4) == 0 && spec.ScaleX2 is not null ? guide.X2.FinalDomain : old.X2,
-                        (flags & 8) == 0 && spec.ScaleY2 is not null ? guide.Y2.FinalDomain : old.Y2
-                    );
-                }
-
-                FullStale = AnyView() && (FullStale || learn);
+                TakeRanges(spec);
             }
 
             Color?.CheckMiddle();
@@ -1036,6 +1063,13 @@ internal sealed partial class PlotPlan : IDisposable
                 var (panel, guide) = (_panels[p], _guides.PanelAt(p));
                 var x = guide.X.FinalDomain;
                 panel.Y = guide.Y.FinalDomain;
+                if (guide.Box is not null)
+                {
+                    // Three dimensions have no pixel columns (row K1).
+                    (panel.X, panel.Z) = (x, guide.Z.FinalDomain);
+                    continue;
+                }
+
                 var along =
                     guide.Polar is { } polar ? polar.AlongSize
                     : flipped ? guide.Height
@@ -1065,6 +1099,11 @@ internal sealed partial class PlotPlan : IDisposable
                 {
                     foreach (var layer in panel.Layers)
                     {
+                        if (!layer.HasPixelColumns)
+                        {
+                            continue;
+                        }
+
                         var pair = Pair(layer.Spec);
                         (_allOrigins[at], _allBoundaries[at]) = (OriginOf(panel, pair), (pair & 1) != 0 ? panel.Boundaries2 : panel.Boundaries);
                         at++;
@@ -1448,12 +1487,23 @@ internal sealed partial class PlotPlan : IDisposable
             LayerPlan.CheckRows(plot.Data, layer, i, plot.Coord);
         }
 
+        CheckSpace(plot);
         CheckTextRows(plot);
         CheckImages(plot);
         CheckAxes(plot);
         FacetData.Check(plot);
-        CheckScale(plot, plot.ScaleX, _spec?.ScaleX, "ScaleX", ofX: true, secondary: false);
-        CheckScale(plot, plot.ScaleY, _spec?.ScaleY, "ScaleY", ofX: false, secondary: false);
+        if (plot.Coord is Cartesian3DCoordSpec)
+        {
+            CheckSpaceScale(plot, plot.ScaleX, _spec?.ScaleX, axis: 0);
+            CheckSpaceScale(plot, plot.ScaleY, _spec?.ScaleY, axis: 1);
+            CheckSpaceScale(plot, plot.ScaleZ ?? DefaultZ, _spec?.ScaleZ, axis: 2);
+        }
+        else
+        {
+            CheckScale(plot, plot.ScaleX, _spec?.ScaleX, "ScaleX", ofX: true, secondary: false);
+            CheckScale(plot, plot.ScaleY, _spec?.ScaleY, "ScaleY", ofX: false, secondary: false);
+        }
+
         if (plot.ScaleX2 is { } x2)
         {
             CheckScale(plot, x2, _spec?.ScaleX2, "ScaleX2", ofX: true, secondary: true);
@@ -2037,7 +2087,7 @@ internal sealed partial class PlotPlan : IDisposable
 
     /// <summary>
     /// Returns whether a change of coordinate system changes the axes' lengths (design §4.8): its kind, a flip, a polar
-    /// theta, or a polar hole. The same node, or equal values, change nothing.
+    /// theta, a polar hole, or the ratio of a box's sides. The same node, or equal values, change nothing.
     /// </summary>
     private static bool CoordMappingChanged(CoordSpec before, CoordSpec after) =>
         before.Id != after.Id
@@ -2045,12 +2095,19 @@ internal sealed partial class PlotPlan : IDisposable
         {
             (CartesianCoordSpec b, CartesianCoordSpec a) => b.Flip != a.Flip,
             (PolarCoordSpec b, PolarCoordSpec a) => b.Theta != a.Theta || !b.InnerRadius.Equals(a.InnerRadius),
+            (Cartesian3DCoordSpec b, Cartesian3DCoordSpec a) => b.BoxRatio != a.BoxRatio,
             _ => true,
         };
 
-    /// <summary>Returns whether a polar system's start or direction changed, which only lays out and records again (design §4.8).</summary>
+    /// <summary>Returns whether a polar system's start or direction, or a camera, changed, which only lays out and records again (design §4.8).</summary>
     private static bool CoordLooksChanged(CoordSpec before, CoordSpec after) =>
-        before.Id != after.Id && before is PolarCoordSpec b && after is PolarCoordSpec a && (!b.Start.Equals(a.Start) || b.Clockwise != a.Clockwise);
+        before.Id != after.Id
+        && (before, after) switch
+        {
+            (PolarCoordSpec b, PolarCoordSpec a) => !b.Start.Equals(a.Start) || b.Clockwise != a.Clockwise,
+            (Cartesian3DCoordSpec b, Cartesian3DCoordSpec a) => b.Camera != a.Camera,
+            _ => false,
+        };
 
     /// <summary>
     /// Throws unless a band scale's values are in range and every layer's x is a categorical column with the same categories
@@ -2245,7 +2302,15 @@ internal sealed partial class PlotPlan : IDisposable
     /// column, and as <see cref="double"/> once a floating-point one comes in. With a transform it is in the scale space: the
     /// ends are mapped, and the cases of no value and one value are taken there.
     /// </summary>
-    private ScaleRange Learn(PlotSpec spec, ContinuousScaleSpec scale, IScale? transform, bool ofX, bool secondary, ReadOnlySpan<PlotPanel> panels)
+    private ScaleRange Learn(
+        PlotSpec spec,
+        ContinuousScaleSpec scale,
+        IScale? transform,
+        bool ofX,
+        bool secondary,
+        ReadOnlySpan<PlotPanel> panels,
+        bool ofZ = false
+    )
     {
         if (scale is TimeScaleSpec { Domain: { } time })
         {
@@ -2274,7 +2339,15 @@ internal sealed partial class PlotPlan : IDisposable
                 var before = _sink.Save();
                 try
                 {
-                    layer.AddRanges(_sink, ofX, panel.Table ?? spec.Data);
+                    if (ofZ)
+                    {
+                        layer.AddRangesZ(_sink, panel.Table ?? spec.Data);
+                    }
+                    else
+                    {
+                        layer.AddRanges(_sink, ofX, panel.Table ?? spec.Data);
+                    }
+
                     CheckDomain(scale, transform);
                 }
                 catch (Exception exception) when (!Waits)
@@ -2346,7 +2419,7 @@ internal sealed partial class PlotPlan : IDisposable
 
         if (!integer)
         {
-            return min == max ? ScaleRange.FromDouble(min - 0.5, max + 0.5) : ScaleRange.FromDouble(min, max);
+            return min == max ? OneValue(min) : ScaleRange.FromDouble(min, max);
         }
 
         // One value v gives [v - 0.5, v + 0.5], taken as differences from v so that a v past 2^53 stays exact.
@@ -2399,8 +2472,17 @@ internal sealed partial class PlotPlan : IDisposable
         Span<double> mapped = stackalloc double[1];
         transform.Forward(end, mapped);
         CheckMapped(value, mapped[0], name);
-        return ScaleRange.FromDouble(mapped[0] - 0.5, mapped[0] + 0.5);
+        return OneValue(mapped[0]);
     }
+
+    /// <summary>
+    /// Returns [v − 0.5, v + 0.5] for the rows of one value v of the scale space, learned or shown (design §4.2, §6.2): from an
+    /// origin at v when it is an integer, so that a v past 2^53 has the width too.
+    /// </summary>
+    private static ScaleRange OneValue(double value) =>
+        Math.Abs(value) < 9223372036854775808.0 && value == Math.Floor(value)
+            ? new ScaleRange((long)value, -0.5, 0.5).Anchor()
+            : ScaleRange.FromDouble(value - 0.5, value + 0.5);
 
     private static void CheckMapped(double value, double mapped, string name)
     {
@@ -2532,14 +2614,18 @@ internal sealed partial class PlotPlan : IDisposable
 
     /// <summary>
     /// Gathers every panel's layers' batches into the arrays M4 extracts together (row W1b2: a batch a layer, so that a layer
-    /// is replaced alone), made again when the layers change.
+    /// is replaced alone), made again when the layers change. A layer in three dimensions has no pixel columns, and gives
+    /// none (row K1).
     /// </summary>
     private void GatherBatches()
     {
         var count = 0;
         foreach (var panel in _panels)
         {
-            count += panel.Layers.Length;
+            foreach (var layer in panel.Layers)
+            {
+                count += layer.HasPixelColumns ? 1 : 0;
+            }
         }
 
         if (_allBatches.Length != count)
@@ -2552,7 +2638,10 @@ internal sealed partial class PlotPlan : IDisposable
         {
             foreach (var layer in panel.Layers)
             {
-                _allBatches[at++] = layer.Batch;
+                if (layer.HasPixelColumns)
+                {
+                    _allBatches[at++] = layer.Batch;
+                }
             }
         }
     }
@@ -3010,7 +3099,8 @@ internal sealed partial class PlotPlan : IDisposable
         RecordTicks = TimeProvider.System.GetTimestamp() - recorded;
 
         _guides.RecordOver(_list, spec);
-        RecordAside(spec, flipped);
+        recorded = TimeProvider.System.GetTimestamp();
+        RecordAsideTicks = RecordAside(spec, flipped) ? TimeProvider.System.GetTimestamp() - recorded : 0;
     }
 
     /// <summary>
@@ -3288,7 +3378,12 @@ internal sealed partial class PlotPlan : IDisposable
     /// <summary>Records a panel's layers inside its clip, mapped by its axes (row G6b).</summary>
     private void RecordPanel(PlotSpec spec, int index, PlotPanel panel, PanelGuide guide, bool flipped)
     {
-        var yScale = (ContinuousScaleSpec)spec.ScaleY;
+        if (guide.Box is { } box)
+        {
+            RecordSpace(spec, panel, guide, box);
+            return;
+        }
+
         var (xReverse, xClamp, band) = AxisOfX(spec);
         var (left, top, width, height) = (guide.Left, guide.Top, guide.Width, guide.Height);
         if (guide.Polar is { } polar)

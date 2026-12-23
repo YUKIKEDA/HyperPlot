@@ -24,12 +24,14 @@ internal static class ElementsScene
     private static readonly PanelId Panel = new(0, 0);
 
     /// <summary>Runs the scene and prints its figures; returns the exit code.</summary>
-    /// <param name="args">The geom, the count, the frames of a sequence (300 by default), the way of drawing ("auto" by default), and the rounds after the warm-up one (3 by default); or "steps" for the way, and the width of the error bars' lines.</param>
+    /// <param name="args">The geom, the count, the frames of a sequence (300 by default), the way of drawing ("auto" by default), and the rounds after the warm-up one (3 by default); or "steps" for the way, and the width of the error bars' lines; or "grow", and the rows appended before a frame.</param>
     public static int Run(ReadOnlySpan<string> args)
     {
         if (args.Length < 2 || args[0] is not ("rect" or "segment" or "bar" or "rule" or "errorbar"))
         {
-            Console.Error.WriteLine("elements <rect|segment|bar|rule|errorbar> <count> [frames] [auto|elements|density|steps] [rounds|stroke]");
+            Console.Error.WriteLine(
+                "elements <rect|segment|bar|rule|errorbar> <count> [frames] [auto|elements|density|steps|grow] [rounds|stroke|rows a frame]"
+            );
             return 2;
         }
 
@@ -39,6 +41,11 @@ internal static class ElementsScene
         if (args.Length > 3 && args[3] == "steps")
         {
             return Steps(geom, count, frames, args.Length > 4 ? float.Parse(args[4], CultureInfo.InvariantCulture) : null);
+        }
+
+        if (args.Length > 3 && args[3] == "grow")
+        {
+            return Grow(geom, count, frames, args.Length > 4 ? int.Parse(args[4], CultureInfo.InvariantCulture) : 200);
         }
 
         var draw = args.Length > 3 ? Enum.Parse<ElementDraw>(args[3], ignoreCase: true) : ElementDraw.Auto;
@@ -215,6 +222,93 @@ internal static class ElementsScene
         }
     }
 
+    /// <summary>
+    /// Times the frames of a table that grows before each of them, in a view of two fifths of x, as the p50, the p95, and the
+    /// largest: apart, the frames that draw single elements and those that draw the density, and of each the frames that also
+    /// record the layer that stands by (design §4.8 "伸びる表").
+    /// </summary>
+    private static int Grow(string geom, int count, int frames, int batch)
+    {
+        if (geom is not ("rect" or "segment"))
+        {
+            Console.Error.WriteLine("grow takes rect or segment: the x of the others is that of a count known before.");
+            return 2;
+        }
+
+        var values = Values(geom, count + (frames * batch));
+        using var table = AppendableTable.Create().Add<float>("a").Add<float>("b").Add<float>("c").Add<float>("d").Add<float>("v").Build();
+        Append(count);
+        using var inner = D3D11Backend.Create();
+        var backend = new PointsScene.CountingBackend(inner);
+        using var engine = new PlotEngine(backend, 1920, 1080);
+        var gpu = new Dictionary<long, double>();
+        inner.Timer.TestTimed = time => gpu[time.Frame] = time.Duration.TotalMilliseconds;
+        TickTimer.Begin();
+        try
+        {
+            engine.SetPlot(Spec(geom, table.Table, count, ElementDraw.Auto, null));
+            engine.RenderFrame();
+            _ = Settle(engine, new(ViewRange.FromValues(0, 0.4), ViewRange.FromValues(0, 1)));
+            var rows = new List<(long Frame, bool Singles, double Cpu, double Aside)>();
+            var (began, mark, replaced, layer) = (Stopwatch.GetTimestamp(), MachineLoad.Now(), 0, engine.Plan!.Layers[0]);
+            for (var f = 0; f < frames; f++)
+            {
+                Append(batch);
+                _ = engine.CheckRows();
+                var (frame, stages) = Timed(engine, backend, ref began);
+                var drawn = (IndexedElementPlan)engine.Plan!.Layers[0];
+                rows.Add((frame, drawn.Panel.ShowsElements, stages[0], engine.Plan.RecordAsideTicks * 1000.0 / Stopwatch.Frequency));
+                (layer, replaced) = (drawn, ReferenceEquals(layer, drawn) ? replaced : replaced + 1);
+            }
+
+            var (others, _) = MachineLoad.CoresSince(mark);
+            for (var f = 0; f < 4; f++)
+            {
+                _ = Timed(engine, backend, ref began);
+            }
+
+            Print($"grow geom={geom} rows={count}..{table.Length} batch={batch} frames={frames} replaced={replaced} other={others:F1}");
+            foreach (var kind in rows.GroupBy(static row => (row.Singles, Aside: row.Aside > 0)).OrderBy(static kind => kind.Key))
+            {
+                var sums = kind.Select(row => row.Cpu + gpu.GetValueOrDefault(row.Frame, double.NaN)).Where(double.IsFinite).ToArray();
+                Print(
+                    $"grow {(kind.Key.Singles ? "elements" : "density")} {(kind.Key.Aside ? "aside" : "plain")} n={kind.Count()} cpu={Of(kind.Select(static row => row.Cpu))} aside={Of(kind.Select(static row => row.Aside))} cpu+gpu={Of(sums)} timed={sums.Length} over16={sums.Count(static sum => sum > 16)}"
+                );
+            }
+
+            return 0;
+        }
+        finally
+        {
+            inner.Timer.TestTimed = null;
+            _ = TickTimer.Report();
+            TickTimer.End();
+        }
+
+        void Append(int rows)
+        {
+            var first = (int)table.Length;
+            using var write = table.BeginAppend(rows);
+            for (var i = 0; i < values.Length; i++)
+            {
+                write.Write(table.Table.Col<float>("abcdv".Substring(i, 1)), values[i].AsSpan(first, rows));
+            }
+
+            write.Commit();
+        }
+
+        static string Of(IEnumerable<double> values)
+        {
+            var sorted = values.Order().ToArray();
+            return sorted.Length == 0
+                ? "none"
+                : string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{PointsScene.Percentile(sorted, 0.5):F2}/{PointsScene.Percentile(sorted, 0.95):F2}/{sorted[^1]:F2}"
+                );
+        }
+    }
+
     // Draws a frame a period after the last one: its number, and its milliseconds in all, in the choice of the drawing, the
     // recording, the sending and the draw calls, the closing, the rest, and the collector's pauses.
     private static (long Frame, double[] Stages) Timed(PlotEngine engine, PointsScene.CountingBackend backend, ref long began)
@@ -354,6 +448,20 @@ internal static class ElementsScene
     // The shapes of HyperPlot.DataPath's element scene, over [0, 1]², x of the bars, rules, and error bars in order.
     private static PlotSpec Make(string geom, int count, ElementDraw draw, float? stroke = null)
     {
+        var values = Values(geom, count);
+        var table = DataTable
+            .Create()
+            .Add("a", Column.Wrap(values[0]))
+            .Add("b", Column.Wrap(values[1]))
+            .Add("c", Column.Wrap(values[2]))
+            .Add("d", Column.Wrap(values[3]))
+            .Add("v", Column.Wrap(values[4]))
+            .Build();
+        return Spec(geom, table, count, draw, stroke);
+    }
+
+    private static float[][] Values(string geom, int count)
+    {
         var (a, b, c, d, v) = (new float[count], new float[count], new float[count], new float[count], new float[count]);
         Parallel.For(0, (count + BlockLength - 1) / BlockLength, block =>
         {
@@ -372,14 +480,11 @@ internal static class ElementsScene
                 (a[i], b[i], c[i], d[i], v[i]) = ((float)x, (float)y, (float)(x + w), (float)(y + h), (float)random.NextDouble());
             }
         });
-        var table = DataTable
-            .Create()
-            .Add("a", Column.Wrap(a))
-            .Add("b", Column.Wrap(b))
-            .Add("c", Column.Wrap(c))
-            .Add("d", Column.Wrap(d))
-            .Add("v", Column.Wrap(v))
-            .Build();
+        return [a, b, c, d, v];
+    }
+
+    private static PlotSpec Spec(string geom, DataTable table, int count, ElementDraw draw, float? stroke)
+    {
         var (x0, y0, x1, y1, by) = (
             table.Col<float>("a"),
             table.Col<float>("b"),

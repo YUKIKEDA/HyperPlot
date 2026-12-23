@@ -316,10 +316,11 @@ internal sealed partial class PlotPlan
     /// Records the layers that stand by into a list that no frame draws, after the frame's own (design §4.8 "伸びる表"): their
     /// elements are read, their pictures made, and their tiles and pages sent, while the layers they replace are drawn. A
     /// layer that cannot be whole is shown all the same: when the cache is full of the frame's own items, and after
-    /// <see cref="Trial.Longest"/>.
+    /// <see cref="Trial.Longest"/>. Returns whether it recorded any.
     /// </summary>
-    private void RecordAside(PlotSpec spec, bool flipped)
+    private bool RecordAside(PlotSpec spec, bool flipped)
     {
+        var any = false;
         for (var i = 0; i < _standby.Length; i++)
         {
             if (_standby[i] is not { } standby || _trials[i] is not { IsDue: true, Shows: false } trial)
@@ -327,6 +328,7 @@ internal sealed partial class PlotPlan
                 continue;
             }
 
+            any = true;
             var (list, images) = (_context.List, _context.Images);
             _aside ??= new RenderList();
             _aside.Clear();
@@ -375,6 +377,8 @@ internal sealed partial class PlotPlan
                 Shows = whole || isFull || images.Tick.Time.GetElapsedTime(trial.Since!.Value, images.Tick.Now) > Trial.Longest,
             };
         }
+
+        return any;
     }
 
     /// <summary>Begins the context on a panel's axes, those of a layer's pair of scales, for its recording aside.</summary>

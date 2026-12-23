@@ -25,8 +25,10 @@ using HyperPlot.Samples;
 //     x and y files of HyperPlot.DataPath's generate-points (DensityScene).
 //   <dir>/HyperPlot.E2E.exe category-density <count> <categories>: the scene of the
 //     composited densities of a split layer of row R3d1 instead, with no data file (CategoryDensityScene).
-//   <dir>/HyperPlot.E2E.exe depth-3d <time|order> ...: the scene of the lines and markers in three dimensions of row K1b
+//   <dir>/HyperPlot.E2E.exe depth-3d <time|passes|order> ...: the scene of the lines and markers in three dimensions of row K1b
 //     instead, with no data file (Depth3DScene).
+//   <dir>/HyperPlot.E2E.exe space-3d <line|point> <walk|face|half> ...: the engine's frames of a spec in three dimensions of row
+//     K1c instead, with no data file (Space3DScene).
 //   <dir>/HyperPlot.E2E.exe wheel-after-hover <labels> <hover frames> [cycles]: the wheel frame after hover frames of PR
 //     #511 instead, with no data file (WheelAfterHoverScene).
 //   <dir>/HyperPlot.E2E.exe hittest <folder for the data files> <count> <uniform|cluster> [reference seconds a line]
@@ -69,9 +71,10 @@ using HyperPlot.Samples;
 //     numbers on the index path of row R3d2 instead, with no data file (EncodedPointsScene).
 //   <dir>/HyperPlot.E2E.exe groups <series> <rows a series> <runs|mixed|one|color> [frames]: the grouped lines of row R3g
 //     instead, with no data file (GroupScene).
-//   <dir>/HyperPlot.E2E.exe append <uniform|stored|points|numbers> [seconds] [rows an append]: requirement P-7's scene of 16
-//     lines of a table that grows by 625,000 rows a second, the full view following, or of one growing point layer, plain or
-//     colored and sized by a number, of row C4a instead, with no data file (AppendScene).
+//   <dir>/HyperPlot.E2E.exe append <uniform|stored|points|numbers> [seconds] [rows an append] [full|width|rows]: requirement P-7's scene of
+//     16 lines of a table that grows by 625,000 rows a second, the full view following (row C4a) or the latest 10 s of x or
+//     as many rows (row C4b), or of one growing point layer instead,
+//     plain or colored and sized by a number, with no data file (AppendScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
 {
@@ -232,6 +235,13 @@ if (args.Length > 0 && args[0] == "depth-3d")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.Depth3DScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "space-3d")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.Space3DScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "groups")

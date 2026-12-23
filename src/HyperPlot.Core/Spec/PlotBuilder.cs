@@ -14,6 +14,7 @@ public sealed class PlotBuilder
     private readonly List<AnnotationSpec> _annotations = [];
     private ScaleSpec? _scaleX;
     private ScaleSpec? _scaleY;
+    private ScaleSpec? _scaleZ;
     private string? _title;
     private string? _subtitle;
     private string? _caption;
@@ -62,6 +63,34 @@ public sealed class PlotBuilder
     /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
     public PlotBuilder Line<TY>(CategoryRef x, ColumnRef<TY> y, Action<LineBuilder>? configure = null)
         where TY : unmanaged, INumber<TY> => AddLine(x.ToColumnRef(), y, configure);
+
+    /// <summary>
+    /// Adds a line layer in three dimensions (design §13.2, row K1): the rows joined in their order, whatever the order of
+    /// their x. Set the coordinate system with <see cref="HyperPlot.Coord.Cartesian3D()"/>.
+    /// </summary>
+    /// <typeparam name="TX">The element type of the X column.</typeparam>
+    /// <typeparam name="TY">The element type of the Y column.</typeparam>
+    /// <typeparam name="TZ">The element type of the Z column.</typeparam>
+    /// <param name="x">The X column of the plot's table.</param>
+    /// <param name="y">The Y column of the plot's table.</param>
+    /// <param name="z">The Z column of the plot's table. NaN in a column breaks the line.</param>
+    /// <param name="configure">Sets the stroke; called once, here.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentException">
+    /// A reference is <see langword="default"/> or names another table, or the stroke is out of range (design §5.1).
+    /// </exception>
+    /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
+    public PlotBuilder Line<TX, TY, TZ>(ColumnRef<TX> x, ColumnRef<TY> y, ColumnRef<TZ> z, Action<LineBuilder>? configure = null)
+        where TX : unmanaged, INumber<TX>
+        where TY : unmanaged, INumber<TY>
+        where TZ : unmanaged, INumber<TZ>
+    {
+        ThrowIfBuilt();
+        CheckReference(x, nameof(x));
+        CheckReference(y, nameof(y));
+        CheckReference(z, nameof(z));
+        return AddLine(x, y, z, configure);
+    }
 
     /// <summary>Adds a step layer, drawn after the layers added before it (design §5.5.3).</summary>
     /// <typeparam name="TX">The element type of the X column.</typeparam>
@@ -297,12 +326,36 @@ public sealed class PlotBuilder
     public PlotBuilder Point<TY>(CategoryRef x, ColumnRef<TY> y, Action<PointBuilder>? configure = null)
         where TY : unmanaged, INumber<TY> => AddPoint(x.ToColumnRef(), y, configure);
 
+    /// <summary>
+    /// Adds a point layer in three dimensions (design §13.2, row K1): a marker at each x, y, and z, facing the viewer. Set the
+    /// coordinate system with <see cref="HyperPlot.Coord.Cartesian3D()"/>.
+    /// </summary>
+    /// <typeparam name="TX">The element type of the x column.</typeparam>
+    /// <typeparam name="TY">The element type of the y column.</typeparam>
+    /// <typeparam name="TZ">The element type of the z column.</typeparam>
+    /// <param name="x">The column of the points' x.</param>
+    /// <param name="y">The column of the points' y.</param>
+    /// <param name="z">The column of the points' z.</param>
+    /// <param name="configure">Sets the color, the size, the shape, the opacity, and the label; called once, here.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentException">A reference is <see langword="default"/> or names another table.</exception>
+    /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
+    public PlotBuilder Point<TX, TY, TZ>(ColumnRef<TX> x, ColumnRef<TY> y, ColumnRef<TZ> z, Action<PointBuilder>? configure = null)
+        where TX : unmanaged, INumber<TX>
+        where TY : unmanaged, INumber<TY>
+        where TZ : unmanaged, INumber<TZ> => AddPoint(x, y, configure, z);
+
     /// <summary>Adds a point layer over an x of any kind; <see cref="Point{TX, TY}"/> says what it checks.</summary>
-    private PlotBuilder AddPoint(ColumnRef x, ColumnRef y, Action<PointBuilder>? configure)
+    private PlotBuilder AddPoint(ColumnRef x, ColumnRef y, Action<PointBuilder>? configure, ColumnRef? z = null)
     {
         ThrowIfBuilt();
         CheckReference(x, nameof(x));
         CheckReference(y, nameof(y));
+        if (z is { } depth)
+        {
+            CheckReference(depth, nameof(z));
+        }
+
         var point = new PointBuilder();
         configure?.Invoke(point);
         _layers.Add(
@@ -310,6 +363,7 @@ public sealed class PlotBuilder
             {
                 X = x,
                 Y = y,
+                Z = z,
                 Color = point.ColorValue,
                 Size = point.SizeValue,
                 Shape = point.ShapeValue,
@@ -943,6 +997,19 @@ public sealed class PlotBuilder
         return this;
     }
 
+    /// <summary>Sets the scale of z (design §13.2, row K1). Only a <see cref="Cartesian3DCoordSpec"/> takes one.</summary>
+    /// <param name="scale">The scale.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="scale"/> is null.</exception>
+    /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
+    public PlotBuilder ScaleZ(ScaleSpec scale)
+    {
+        ArgumentNullException.ThrowIfNull(scale);
+        ThrowIfBuilt();
+        _scaleZ = scale;
+        return this;
+    }
+
     /// <summary>Sets the title above the plot.</summary>
     /// <param name="title">The title; null or empty for none.</param>
     /// <returns>This builder.</returns>
@@ -1070,6 +1137,7 @@ public sealed class PlotBuilder
             Layers = [.. _layers],
             ScaleX = _scaleX ?? Scale.Linear(),
             ScaleY = _scaleY ?? Scale.Linear(),
+            ScaleZ = _scaleZ,
             Title = _title,
             Subtitle = _subtitle,
             Caption = _caption,
@@ -1170,12 +1238,19 @@ public sealed class PlotBuilder
             );
         }
 
+        return AddLine(x, y, null, configure);
+    }
+
+    /// <summary>Adds a line layer over checked columns, with a Z or without.</summary>
+    private PlotBuilder AddLine(ColumnRef x, ColumnRef y, ColumnRef? z, Action<LineBuilder>? configure)
+    {
         var style = Stroke(configure, groups: true);
         _layers.Add(
             new LineLayerSpec
             {
                 X = x,
                 Y = y,
+                Z = z,
                 Style = style.Style,
                 Label = style.LabelText,
                 ColorBy = Channel(style.ColorByRef),
