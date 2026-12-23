@@ -505,6 +505,24 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
         }
     }
 
+    internal override bool HasDrawing
+    {
+        get
+        {
+            foreach (var part in CollectionsMarshal.AsSpan(_parts))
+            {
+                if (!part.Plan.HasDrawing)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    internal override DensitySwitch? Choice => _parts.Count > 0 ? _parts[0].Plan.Choice : null;
+
     /// <summary>Gets the least share of the points its parts' last recordings drew (design §5.5.2 "`Points` と予算").</summary>
     public override double DrawnFraction
     {
@@ -1005,7 +1023,7 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
 
     /// <summary>
     /// Returns whether two nodes of the same layer draw alike (row G7c): the same kind, label, and looks (stroke, fill, outline,
-    /// baseline, width, mode, caps, and a point layer's density, row R3b1). Their channels are the same, or the diff would have
+    /// baseline, width, mode, caps, a point layer's density, row R3b1, and the choice of a density, row R3e3). Their channels are the same, or the diff would have
     /// made the layer again.
     /// </summary>
     internal static bool SameLooks(LayerSpec before, LayerSpec after) =>
@@ -1018,11 +1036,11 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
             (StepLayerSpec b, StepLayerSpec a) => b.Style == a.Style && b.Mode == a.Mode,
             (AreaLayerSpec b, AreaLayerSpec a) => b.Fill == a.Fill && b.Outline == a.Outline && b.Baseline.Equals(a.Baseline),
             (BandLayerSpec b, BandLayerSpec a) => b.Fill == a.Fill && b.Outline == a.Outline,
-            (BarLayerSpec b, BarLayerSpec a) => b.Fill == a.Fill && b.Baseline.Equals(a.Baseline) && b.Width == a.Width,
-            (ErrorBarLayerSpec b, ErrorBarLayerSpec a) => b.Style == a.Style && b.CapWidth.Equals(a.CapWidth),
-            (RuleLayerSpec b, RuleLayerSpec a) => b.Style == a.Style,
-            (RectLayerSpec b, RectLayerSpec a) => b.Fill == a.Fill,
-            (SegmentLayerSpec b, SegmentLayerSpec a) => b.Style == a.Style,
+            (BarLayerSpec b, BarLayerSpec a) => b.Fill == a.Fill && b.Baseline.Equals(a.Baseline) && b.Width == a.Width && b.Draw == a.Draw,
+            (ErrorBarLayerSpec b, ErrorBarLayerSpec a) => b.Style == a.Style && b.CapWidth.Equals(a.CapWidth) && b.Draw == a.Draw,
+            (RuleLayerSpec b, RuleLayerSpec a) => b.Style == a.Style && b.Draw == a.Draw,
+            (RectLayerSpec b, RectLayerSpec a) => b.Fill == a.Fill && b.Draw == a.Draw,
+            (SegmentLayerSpec b, SegmentLayerSpec a) => b.Style == a.Style && b.Draw == a.Draw,
             (PointLayerSpec b, PointLayerSpec a) => b.Color == a.Color
                 && b.Size.Equals(a.Size)
                 && b.Shape == a.Shape

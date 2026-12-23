@@ -568,6 +568,40 @@ public sealed class ResidencyCache
     internal void ForgetDensity(SpatialSnapshot snapshot) => _pools[(int)Format.Float].Forget(snapshot, Frame);
 
     /// <summary>
+    /// Returns the slot of a tile of a picture that the workers made of one view (design §5.5.3 "1 つの画面の密度"), sending it
+    /// when it is not there and the frame's budget allows, as <see cref="Request"/> does for a raster's: the slot of the
+    /// <see cref="Format.Rgba"/> pool, or −1.
+    /// </summary>
+    /// <param name="picture">The picture, which nothing writes any more.</param>
+    /// <param name="column">The tile's column.</param>
+    /// <param name="row">The tile's row.</param>
+    /// <returns>The slot, or −1.</returns>
+    internal int RequestPicture(ViewPicture picture, int column, int row)
+    {
+        var key = new DensityKey(picture, 0, (ulong)(((long)row * picture.Columns) + column));
+        var pool = _pools[(int)Format.Rgba];
+        if (pool.DensitySlots.TryGetValue(key, out var slot))
+        {
+            pool.Use(slot, Frame);
+            return slot;
+        }
+
+        slot = Take(Format.Rgba, out var offset);
+        if (slot < 0)
+        {
+            return -1;
+        }
+
+        picture.CopyTile(column, row, _staging.AsSpan(offset, FaceTexels));
+        Staged(Format.Rgba, slot, offset);
+        pool.Assign(slot, key, Frame);
+        return slot;
+    }
+
+    /// <summary>Lets go of the tiles of a picture that is given up, as <see cref="ForgetDensity"/> does of a snapshot's.</summary>
+    internal void ForgetPicture(ViewPicture picture) => _pools[(int)Format.Rgba].Forget(picture, Frame);
+
+    /// <summary>
     /// Returns the slot of a tile that is there, or −1, sending nothing (row W1b3): a mipmap being updated is written over,
     /// so that only the tiles already sent are drawn (design §5.5.3, Issue #314 Decision 2).
     /// </summary>
@@ -703,9 +737,9 @@ public sealed class ResidencyCache
     /// <summary>
     /// What a slot of a density tile holds (design §5.1 "密度タイル", row R3b1): the snapshot, which stands for the index and
     /// its version, and the level and the code of the tile's cell; the level <see cref="CoarseDensityLevel"/> is the
-    /// snapshot's coarse density. A key of its own type, so that a density tile is never taken for a raster tile.
+    /// snapshot's coarse density. A <see cref="ViewPicture"/> owns the tiles of its own, numbered row by row. A key of its own type, so that a density tile is never taken for a raster tile.
     /// </summary>
-    internal readonly record struct DensityKey(SpatialSnapshot Snapshot, int Level, ulong Code);
+    internal readonly record struct DensityKey(object Owner, int Level, ulong Code);
 
     /// <summary>A tile to send: its format, its slot, and its texels' offset in the staging.</summary>
     internal readonly record struct Upload(Format Format, int Slot, int Offset);
@@ -876,12 +910,12 @@ public sealed class ResidencyCache
             Used++;
         }
 
-        /// <summary>Frees the slots of a snapshot's density tiles.</summary>
-        public void Forget(SpatialSnapshot snapshot, long frame)
+        /// <summary>Frees the slots of the tiles of a snapshot or of a picture.</summary>
+        public void Forget(object owner, long frame)
         {
             for (var slot = 0; slot < _densityKeys.Length; slot++)
             {
-                if (_densityKeys[slot] is { } key && ReferenceEquals(key.Snapshot, snapshot))
+                if (_densityKeys[slot] is { } key && ReferenceEquals(key.Owner, owner))
                 {
                     Free(slot, frame);
                 }

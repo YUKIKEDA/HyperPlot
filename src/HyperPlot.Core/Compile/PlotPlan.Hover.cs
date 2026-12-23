@@ -365,7 +365,15 @@ internal sealed partial class PlotPlan
             written += (layer.SecondaryY ? guide.Y2 : guide.Y).WriteValue(hit.Y, destination[written..]);
 
             // A density's bin (row R3c, Issue #471 Decision 10): its center, then its points as a whole number.
-            if (hit.Row < 0)
+            // One of a density of elements counts none: it has the mean of their color values (row R3e3, Issue #504 Decision 23).
+            if (hit.MeanValue is { } mean)
+            {
+                written += Append(", mean = ", destination[written..]);
+                written += mean.TryFormat(destination[written..], out var digits, "G6", System.Globalization.CultureInfo.InvariantCulture)
+                    ? digits
+                    : 0;
+            }
+            else if (hit.Row < 0 && hit.Count > 0)
             {
                 written += Append(", n = ", destination[written..]);
                 written += hit.Count.TryFormat(destination[written..], out var digits, provider: System.Globalization.CultureInfo.InvariantCulture)
