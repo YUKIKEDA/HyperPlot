@@ -243,7 +243,7 @@ internal sealed class SurfaceBlock
         if (!double.IsFinite(slope0 + slope1 + rise0 + rise1))
         {
             // A corner outside the block is not finite, and the cell is not drawn (SurfaceHoles has its hole); or heights near
-            // the end of double overflow, and no plane can be compared with them.
+            // the end of double, or steps near 0, overflow, and no plane can be compared with them.
             var drawn = double.IsFinite(z00) && double.IsFinite(z10) && double.IsFinite(z01) && double.IsFinite(z11);
             node.Deviation = drawn ? float.PositiveInfinity : node.Deviation;
             return;

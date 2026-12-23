@@ -258,8 +258,8 @@ public sealed class SurfaceChoiceTests : IDisposable
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - The holes of <see cref="SurfaceScene.Punch"/>, along the columns and along the rows: a mask beside a jagged line, one
-    ///   NaN at a corner of cells wider than a block of 64 cells (8 levels), and seeded holes (9 levels). A camera with
+    /// - The holes of <see cref="SurfaceScene.Punch"/>, along the columns and along the rows: a mask beside a jagged line, NaN
+    ///   at corners of cells wider than a block of 64 cells (8 levels), and seeded holes (9 levels). A camera with
     ///   perspective and one without.
     /// - Limits of 1 and 40 pixels without a budget, and budgets of 1 and 5 tiles, where levels 7 and 8 are drawn.
     ///

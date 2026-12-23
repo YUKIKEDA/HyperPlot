@@ -60,7 +60,8 @@ internal sealed class SurfaceScene : IDisposable
     /// <param name="holes">
     /// "mask": everything from the 67th line on, and the line before it alternates between 100 and 0: at every level that line
     /// is the common edge of a drawn cell and a hole. "corner": the one vertex (128, 0), a corner of the cells of level 6 and
-    /// above on both sides of it. "random": seeded single vertices, vertices that the levels 5 to 8 keep, and rectangles that
+    /// above on both sides of it, and one 64 past the middle, where two tiles of level 6 meet: a corner of the triangles that stitch
+    /// them. "random": seeded single vertices, vertices that the levels 5 to 8 keep, and rectangles that
     /// start and end at such vertices or one beside, some with a few finite vertices left inside.
     /// </param>
     /// <param name="seed">The seed of "random".</param>
@@ -84,6 +85,7 @@ internal sealed class SurfaceScene : IDisposable
                 break;
             case "corner":
                 At(128, 0) = float.NaN;
+                At((length / 2) + 64, 0) = float.NaN;
                 break;
             case "random":
                 for (var rectangle = 0; rectangle < 4; rectangle++)

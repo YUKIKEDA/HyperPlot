@@ -14,8 +14,9 @@ public sealed class SurfaceHolesTests : IDisposable
     /// <remarks>
     /// Preconditions:
     /// - Surfaces of waves, noise, and spikes, along the columns and along the rows: 129 × 129 vertices with a straight mask
-    ///   beside a jagged line (a hole's cell shares the line, and no cell under it is drawn); 8,193 × 70 with one NaN at a
-    ///   corner of cells wider than a block, 8 levels; 8,300 × 70 and 1,100 × 700 with seeded holes at any place and at the
+    ///   beside a jagged line (a hole's cell shares the line, and no cell under it is drawn); 8,193 × 70 with a NaN at a
+    ///   corner of cells wider than a block and one at a corner of a stitched edge between such cells, 8 levels; 8,300 × 70
+    ///   and 1,100 × 700 with seeded holes at any place and at the
     ///   vertices that coarse levels keep, 9 and 6 levels. Even and uneven steps, and x falling.
     ///
     /// Steps:
@@ -135,11 +136,12 @@ public sealed class SurfaceHolesTests : IDisposable
     }
 
     /// <summary>
-    /// Heights whose differences overflow a double give an infinite deviation, not NaN, which no limit would be below.
+    /// Heights whose differences or slopes overflow a double give an infinite deviation, not NaN, which no limit would be below.
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - 8,193 × 70 heights of ±1e308 with seeded signs, on even and on uneven columns: 8 levels.
+    /// - Heights of ±1 on columns 1e-310 apart, whose differences are small and whose slopes overflow.
     ///
     /// Steps:
     /// - Build the levels and read every tile above level 0.
@@ -148,15 +150,18 @@ public sealed class SurfaceHolesTests : IDisposable
     /// - Deviation is +∞; no EdgeDeviation is NaN; no tile has a hole.
     /// </remarks>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Deviations_OfHeightsThatOverflow_AreInfinite(bool even)
+    [InlineData(true, 1e308, null)]
+    [InlineData(false, 1e308, null)]
+    [InlineData(false, 1.0, 1e-310)]
+    public void Deviations_OfHeightsThatOverflow_AreInfinite(bool even, double height, double? step)
     {
         var random = new Random(11);
-        using var heights = Column.Wrap([.. Enumerable.Range(0, 8193 * 70).Select(_ => random.Next(2) == 0 ? 1e308 : -1e308)]);
+        using var heights = Column.Wrap([.. Enumerable.Range(0, 8193 * 70).Select(_ => random.Next(2) == 0 ? height : -height)]);
         using var levels = SurfaceLevels.Of(heights, 8193);
         using var scene = new SurfaceScene(8193, 70, even, seed: 12);
-        levels.Update(_pool, scene.Space, wait: true);
+        using var positions = Column.Wrap([.. Enumerable.Range(0, 8193).Select(i => i * (step ?? 1))]);
+        var space = step is null ? scene.Space : new SurfaceSpace(new SurfaceAxis(positions, 0, null), scene.Y, 0, null);
+        levels.Update(_pool, space, wait: true);
         for (var at = levels.Layout.Node(1, 0, 0); at < levels.Layout.NodeCount; at++)
         {
             var node = levels.Nodes!.Items[at];
