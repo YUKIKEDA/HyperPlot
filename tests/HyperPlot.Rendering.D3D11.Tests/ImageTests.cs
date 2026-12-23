@@ -20,7 +20,8 @@ public sealed class ImageTests : IDisposable
 
     /// <summary>
     /// A number is painted at the index ColorMap.Map takes, through each transform (design §4.2): linear, log, symlog, pow,
-    /// diverging around its middle, reversed; NaN and a value that does not map are transparent.
+    /// diverging around its middle, reversed; NaN and a value that does not map, 0 ÷ 0 in a domain of no width too, are
+    /// transparent.
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -39,6 +40,7 @@ public sealed class ImageTests : IDisposable
     [InlineData(3u, 0.5, 0.0, 3.0, 0.0, false, false, new[] { 0.0, 1.0, 4.0, 7.5, double.NaN, 9.0 })]
     [InlineData(0u, 0.0, -2.0, 6.0, 1.0, true, false, new[] { -2.0, -0.5, 1.0, 2.5, 6.0, 4.0 })]
     [InlineData(0u, 0.0, 0.0, 1.0, 0.0, false, true, new[] { 0.1, 0.3, 0.5, 0.7, 0.9, 1.0 })]
+    [InlineData(0u, 0.0, 1.0, 1.0, 0.0, false, false, new[] { 0.0, 1.0, 2.0, double.NaN, 1.0, 0.5 })]
     public void Paint_AsTheColorMapIndex(
         uint kind,
         double constant,
@@ -114,6 +116,48 @@ public sealed class ImageTests : IDisposable
             var value = Math.Clamp(at - 0.5, 0, Columns - 1);
             var index = Index((value - 250) / 12);
             AssertPixel(pixels, Width, x, Height / 2, [map[Math.Max(0, index - 1)], map[index], map[Math.Min(255, index + 1)]]);
+        }
+    }
+
+    /// <summary>
+    /// Bilinear leaves a NaN texel's weight out (design §5.3): its neighbors are painted by the texels that are there, and a pixel
+    /// is transparent only where every texel it reads is NaN.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A raster of 6 values, 3 of them NaN: one between two numbers, and two side by side; each texel 16 pixels wide; viridis
+    ///   over [0, 1].
+    ///
+    /// Steps:
+    /// - Draw bilinear; read every pixel along the middle row.
+    ///
+    /// Expected:
+    /// - Each pixel the color of the mean of the numbers among its two texels by their weights, within an index of the table;
+    ///   the background between the centers of the two NaN side by side.
+    /// </remarks>
+    [Fact]
+    public void Bilinear_LeavesNaNOut()
+    {
+        double[] values = [0.2, double.NaN, 0.6, double.NaN, double.NaN, 0.9];
+        var map = ColorMaps.Viridis;
+        var (pixels, width) = Draw(values, 0, 0, 0, 1, 0, false, false, map, bilinear: true, opacity: 1);
+        for (var x = 0; x < width; x++)
+        {
+            var corner = ((x + 0.5) / 16) - 0.5;
+            var first = (int)Math.Floor(corner);
+            var weight = corner - first;
+            var read = new[] { (Texel: first, Weight: 1 - weight), (Texel: first + 1, Weight: weight) }
+                .Select(r => (Value: values[Math.Clamp(r.Texel, 0, values.Length - 1)], r.Weight))
+                .Where(r => !double.IsNaN(r.Value))
+                .ToArray();
+            if (read.Length == 0)
+            {
+                AssertPixel(pixels, width, x, Height / 2, Background, 0);
+                continue;
+            }
+
+            var index = Index(read.Sum(r => r.Value * r.Weight) / read.Sum(r => r.Weight));
+            AssertPixel(pixels, width, x, Height / 2, [map[Math.Max(0, index - 1)], map[index], map[Math.Min(255, index + 1)]]);
         }
     }
 
