@@ -63,6 +63,8 @@ using HyperPlot.Samples;
 //     (SegmentColorsScene).
 //   <dir>/HyperPlot.E2E.exe elements <rect|segment|bar|rule|errorbar> <count> [frames] [auto|elements|density|steps] [rounds|stroke]: the
 //     layer of many elements colored by a number of row R3e3 instead, with no data file (ElementsScene).
+//   <dir>/HyperPlot.E2E.exe rect-fill <rect|bar|row|errorbar> <number|one> <opaque|half> <count> <percent each> [seconds|step]:
+//     the large elements of row R3e5 instead, with no data file (RectFillScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
 {
@@ -202,6 +204,13 @@ if (args.Length > 0 && args[0] == "elements")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.ElementsScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "rect-fill")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.RectFillScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "selection")
