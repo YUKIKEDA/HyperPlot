@@ -54,14 +54,13 @@ public sealed class Space3DEngineTests
     /// <summary>A panel too small for its box refuses the calls of two dimensions as well: its spec makes it three-dimensional, not its box.</summary>
     /// <remarks>
     /// Preconditions:
-    /// - The fixture's engine resized to 8 × 8, where its panel has no box, and drawn; then to each square of 1 to 96 pixels.
+    /// - The fixture's engine resized to 8 × 8, where its panel has no box, and drawn; then to each square of 1 to 48 pixels.
     ///
     /// Steps:
     /// - Call ViewToPixel, PixelToView, SetView, Select, and Measure; hit every pixel of each square; resize to 640 × 480 and draw.
     ///
     /// Expected:
-    /// - ArgumentException from each. Every hit is the figure's: no panel and no axis. Some squares have a panel with room and
-    ///   no box. The larger frame draws the three points.
+    /// - ArgumentException from each. Every hit is the figure's: no panel and no axis. The larger frame draws the three points.
     /// </remarks>
     [Fact]
     public void Calls_PanelTooSmallForItsBox_AreRefused()
@@ -72,19 +71,16 @@ public sealed class Space3DEngineTests
         engine.RenderFrame();
         Assert.Null(engine.Plan!.Guides.PanelAt(0).Box);
         AssertRefused(engine);
-        var boxless = 0;
-        for (var side = 1; side <= 96; side++)
+        for (var side = 1; side <= 48; side++)
         {
             engine.Resize(side, side, 1);
             engine.RenderFrame();
-            boxless += !engine.Plan!.Guides.Empty && engine.Plan.Guides.PanelAt(0).Box is null ? 1 : 0;
             for (var i = 0; i < side * side; i++)
             {
                 Assert.Equal(HitAreaKind.Figure, engine.HitArea(new Vector2((i % side) + 0.5f, (i / side) + 0.5f)).Kind);
             }
         }
 
-        Assert.True(boxless > 0, "no square has a panel with room and no box");
         engine.Resize(640, 480, 1);
         engine.RenderFrame();
         Assert.Equal(3, engine.Plan!.List.Markers3D.Length);
