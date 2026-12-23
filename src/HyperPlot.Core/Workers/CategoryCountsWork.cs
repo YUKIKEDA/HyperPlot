@@ -58,6 +58,7 @@ internal sealed class CategoryCountsWork : PoolWork
     private int _next;
     private int _chunk;
     private int _remaining;
+    private WorkFault _fault;
 
     /// <summary>Initializes a new instance of the <see cref="CategoryCountsWork"/> class.</summary>
     /// <param name="pool">The pool.</param>
@@ -112,11 +113,14 @@ internal sealed class CategoryCountsWork : PoolWork
     {
         try
         {
-            Fill(chunk);
+            if (!_fault.Any)
+            {
+                Fill(chunk);
+            }
         }
         catch (Exception exception)
         {
-            _result.Source.TrySetException(exception);
+            _fault.Keep(exception);
         }
 
         if (Interlocked.Decrement(ref _remaining) == 0)
@@ -182,7 +186,7 @@ internal sealed class CategoryCountsWork : PoolWork
         _pool.Unregister(this);
         try
         {
-            if (!_result.Completion.IsFaulted)
+            if (!_fault.Any)
             {
                 foreach (var part in _parts)
                 {
@@ -195,14 +199,14 @@ internal sealed class CategoryCountsWork : PoolWork
         }
         catch (Exception exception)
         {
-            _result.Source.TrySetException(exception);
+            _fault.Keep(exception);
         }
         finally
         {
             FreeParts();
         }
 
-        _result.Source.TrySetResult();
+        _fault.End(_result.Source);
     }
 
     private void FreeParts()

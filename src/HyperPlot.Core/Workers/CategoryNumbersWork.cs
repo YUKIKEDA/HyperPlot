@@ -37,6 +37,7 @@ internal sealed class CategoryNumbersWork : PoolWork
     private readonly CategoryNumbers _result;
     private int _next;
     private int _remaining;
+    private WorkFault _fault;
 
     internal CategoryNumbersWork(PlotWorkerPool pool, CategoricalColumn x, CategoryNumbers result)
     {
@@ -70,13 +71,13 @@ internal sealed class CategoryNumbersWork : PoolWork
         }
         catch (Exception exception)
         {
-            _result.Source.TrySetException(exception);
+            _fault.Keep(exception);
         }
 
         if (Interlocked.Decrement(ref _remaining) == 0)
         {
             _pool.Unregister(this);
-            _result.Source.TrySetResult();
+            _fault.End(_result.Source);
         }
     }
 }
