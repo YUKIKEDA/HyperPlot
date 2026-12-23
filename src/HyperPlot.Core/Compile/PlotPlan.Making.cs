@@ -53,7 +53,7 @@ internal sealed partial class PlotPlan
 
     /// <summary>
     /// Returns whether a spec's layers are made off the frame (row W1b2): a frame that does not wait, and a facet or a layer
-    /// whose making waits for the workers (a stat, a stack over a numeric x, a split by a category).
+    /// whose making waits for the workers (a stat, a stack over a numeric x, a split by a category or a group).
     /// </summary>
     private bool MakesOffFrame(PlotSpec spec)
     {
@@ -76,7 +76,7 @@ internal sealed partial class PlotPlan
                 || (
                     LayerPlan.Stacks(LayerPlan.PositionOf(layer))
                         ? layer is not BarLayerSpec { X.Column: CategoricalColumn }
-                        : SplitPlan.Splits(layer)
+                        : SplitPlan.Splits(layer) || GroupPlan.GroupOf(layer) is not null
                 );
             if (made)
             {
@@ -746,7 +746,12 @@ internal sealed partial class PlotPlan
 
             PlotPyramid Pyramid(Column y)
             {
-                columns.Add(y);
+                // The series of a grouped layer share one column, and name it one after the other (row R3g).
+                if (columns.Count == 0 || !ReferenceEquals(columns[^1], y))
+                {
+                    columns.Add(y);
+                }
+
                 if (reserved.Add(y))
                 {
                     _plan.BeforeReserve?.Invoke();

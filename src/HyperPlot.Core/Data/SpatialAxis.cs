@@ -90,4 +90,26 @@ internal readonly struct SpatialAxis
             : cell > 0 ? (uint)cell
             : 0;
     }
+
+    /// <summary>
+    /// Returns the grid cell of a difference with 32 more bits below it, of a grid of at most 21 bits: the upper bits are
+    /// <see cref="CellOfDifference"/>, for a product by a power of two is exact (design §13.3 "写しの位置").
+    /// </summary>
+    /// <param name="difference">The difference from the origin: not NaN.</param>
+    /// <returns>The place, from 0 to 2^(bits + 32) − 1.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ulong FineCellOfDifference(double difference)
+    {
+        const double Parts = 1UL << 32;
+        var v = _halves ? difference / 2 : difference;
+        var place = (v - _low) / _width * _cells * Parts;
+        var last = ((_last + 1) * Parts) - 1;
+
+        // As above, NaN is place 0. The place is not negative, so the cut to an integer is its floor.
+        var held =
+            place >= last ? last
+            : place > 0 ? place
+            : 0;
+        return (ulong)(long)held;
+    }
 }

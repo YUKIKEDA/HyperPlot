@@ -265,6 +265,22 @@ internal abstract class IndexBuild<TJob>
         return true;
     }
 
+    /// <summary>
+    /// Cuts the units of one level of tiles into the groups: each group has whole tiles (design §3.4 "密度タイル"). The caller
+    /// is the one job that runs in the build, and no unit is left to take.
+    /// </summary>
+    /// <param name="levels">The tiles, after a level of them began.</param>
+    public void LayLevel(TileLevels levels)
+    {
+        Span<long> starts = stackalloc long[Groups + 1];
+        for (var group = 0; group <= Groups; group++)
+        {
+            starts[group] = levels.GroupStart(group);
+        }
+
+        LayGroups(levels.UnitCount, starts);
+    }
+
     /// <summary>Frees what the build owns and no snapshot has taken. Called once.</summary>
     private protected abstract void FreeCore();
 

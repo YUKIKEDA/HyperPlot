@@ -371,7 +371,7 @@ public sealed class FacetTests : IDisposable
 
     /// <summary>
     /// Every kind of layer over a panel's run draws as over its rows gathered into a table of their own (design §4.5, §5.5.3):
-    /// a line, a split line, stacked areas and bars over a numeric x, bins, counts, summaries, densities, moving averages, and
+    /// a line, a split line, a grouped line, stacked areas and bars over a numeric x, bins, counts, summaries, densities, moving averages, and
     /// 2D bins, under shared and free scales; and the same with rows of no region between the runs.
     /// </summary>
     /// <remarks>
@@ -405,6 +405,7 @@ public sealed class FacetTests : IDisposable
         {
             yield return Line;
             yield return t => Plot.Create(t).Line(t.Col<double>("t"), t.Col<float>("y"), l => l.ColorBy(t.Cat("channel"))).Build();
+            yield return t => Plot.Create(t).Line(t.Col<double>("t"), t.Col<float>("y"), l => l.Group(t.Cat("channel"))).Build();
             yield return t => Plot.Create(t).Area(t.Col<double>("t"), t.Col<float>("y"), configure: a => a.ColorBy(t.Cat("channel"))).Build();
             yield return t => Plot.Create(t).Bar(t.Col<double>("t"), t.Col<float>("y"), configure: b => b.ColorBy(t.Cat("channel"))).Build();
             yield return t => Plot.Create(t).Histogram(t.Col<float>("y"), configure: h => h.ColorBy(t.Cat("channel"))).Build();

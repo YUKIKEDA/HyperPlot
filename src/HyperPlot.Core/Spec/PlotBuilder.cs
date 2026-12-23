@@ -1170,9 +1170,7 @@ public sealed class PlotBuilder
             );
         }
 
-        var style = new LineBuilder();
-        configure?.Invoke(style);
-        RenderList.ValidateStyle(style.Style.Resolve(default));
+        var style = Stroke(configure, groups: true);
         _layers.Add(
             new LineLayerSpec
             {
@@ -1181,6 +1179,7 @@ public sealed class PlotBuilder
                 Style = style.Style,
                 Label = style.LabelText,
                 ColorBy = Channel(style.ColorByRef),
+                Group = Channel(style.GroupRef),
                 Position = style.PositionValue,
             }
         );
@@ -1200,7 +1199,7 @@ public sealed class PlotBuilder
             throw new ArgumentOutOfRangeException(nameof(mode), mode, "The mode is a named value.");
         }
 
-        var style = Stroke(configure);
+        var style = Stroke(configure, groups: true);
         _layers.Add(
             new StepLayerSpec
             {
@@ -1210,6 +1209,7 @@ public sealed class PlotBuilder
                 Mode = mode,
                 Label = style.LabelText,
                 ColorBy = Channel(style.ColorByRef),
+                Group = Channel(style.GroupRef),
                 Position = style.PositionValue,
             }
         );
@@ -1217,10 +1217,19 @@ public sealed class PlotBuilder
         return this;
     }
 
-    private static LineBuilder Stroke(Action<LineBuilder>? configure)
+    /// <summary>Returns the stroke a configure sets; throws for a Group on a geom that is not split into lines (row R3g).</summary>
+    private static LineBuilder Stroke(Action<LineBuilder>? configure, bool groups = false)
     {
         var style = new LineBuilder();
         configure?.Invoke(style);
+        if (!groups && style.GroupRef is not null)
+        {
+            throw new ArgumentException(
+                "Group splits a line or a step into series; rules, segments, error bars, densities, and moving averages have none (design §4.1).",
+                nameof(configure)
+            );
+        }
+
         RenderList.ValidateStyle(style.Style.Resolve(default));
         return style;
     }

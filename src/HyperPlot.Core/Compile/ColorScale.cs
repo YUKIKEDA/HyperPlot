@@ -40,6 +40,9 @@ internal sealed class ColorScale
     /// <summary>Gets the middle of a diverging scale in the scale's space, set by <see cref="CheckMiddle"/>.</summary>
     public double Middle { get; private set; }
 
+    /// <summary>Gets the map from the scale's space to the positions, before the inner scale's Reverse.</summary>
+    public ColorAxis Axis => new(Domain.Origin + Domain.Lower, Domain.Origin + Domain.Upper, Diverging ? Middle : null);
+
     /// <summary>Takes a spec and the plot's palette; the domain comes after the learning.</summary>
     public void Set(ColorScaleSpec spec, Palette themePalette, CategoricalColumn? categories)
     {
@@ -117,10 +120,7 @@ internal sealed class ColorScale
     /// <summary>Returns the position from 0 to 1 of a value of the scale's space: below 0 or above 1 outside the domain.</summary>
     public double Position(double s)
     {
-        var (low, high) = (Domain.Origin + Domain.Lower, Domain.Origin + Domain.Upper);
-        var t = Diverging
-            ? (s <= Middle ? 0.5 * (s - low) / (Middle - low) : 0.5 + (0.5 * (s - Middle) / (high - Middle)))
-            : (s - low) / (high - low);
+        var t = Axis.Position(s);
         return Inner!.Reverse ? 1 - t : t;
     }
 
