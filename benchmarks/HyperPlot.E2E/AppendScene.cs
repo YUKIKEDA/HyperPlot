@@ -166,13 +166,13 @@ internal static class AppendScene
                             }
 
                             var there = numbers ? PointsThere(engine.Plan) : drawn;
-                            var view = engine.Plan.Guides.PanelAt(0).X.FinalDomain;
+                            var shown = engine.Plan.Guides.PanelAt(0).X.FinalDomain;
                             if (there < drawn && views.Count < 8)
                             {
-                                views.Add($"rows {before} -> {drawn}, there {there}, x to {seenTo:F3} -> {view.Origin + view.Upper:F3}");
+                                views.Add($"rows {before} -> {drawn}, there {there}, x to {seenTo:F3} -> {shown.Origin + shown.Upper:F3}");
                             }
 
-                            seenTo = view.Origin + view.Upper;
+                            seenTo = shown.Origin + shown.Upper;
                             lackingOld += there < before ? 1 : 0;
                             if (there < drawn)
                             {
