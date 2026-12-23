@@ -343,11 +343,8 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// </summary>
     internal bool ScannedFull(long stage) => _scanFrame == stage && _scanFull;
 
-    /// <summary>
-    /// Gets a value indicating whether the last recording drew the part whole. A density before its tiles are made, which draws
-    /// its cells as flat fills, is none (design §4.8 "伸びる表").
-    /// </summary>
-    internal override bool HasDrawing => !_missing && (!_drawsDensity || _snapshot is { Tiles: not null });
+    /// <inheritdoc />
+    internal override bool HasDrawing => !_missing;
 
     /// <inheritdoc />
     internal override DensitySwitch? Choice => _switch;
