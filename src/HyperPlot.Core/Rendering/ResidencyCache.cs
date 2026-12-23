@@ -792,6 +792,12 @@ public sealed class ResidencyCache
         public double TimeAtFour { get; set; }
 
         /// <summary>
+        /// Gets or sets the times of recording element by element, in ms, of the layers the plan's last choice drew so (design
+        /// §5.5.3 "塗る画素と記録の時間"), which every plan's choice adds after the scale. Written as <see cref="Auto"/> is.
+        /// </summary>
+        public double Cpu { get; set; }
+
+        /// <summary>
         /// Gets or sets the round of posts of the outermost frame the plan last posted its estimate in (design §5.5.2 "比を取る
         /// フレーム", <see cref="FrameTick.Post"/>): the tick's, so that a later post in the same frame replaces it.
         /// </summary>
