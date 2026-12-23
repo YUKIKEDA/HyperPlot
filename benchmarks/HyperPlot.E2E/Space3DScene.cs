@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Numerics;
 using HyperPlot.Benchmarks.Shared;
 using HyperPlot.Interaction;
 using HyperPlot.Rendering;
@@ -8,8 +9,8 @@ using HyperPlot.Rendering.D3D11;
 namespace HyperPlot.E2E;
 
 /// <summary>
-/// The scene of a spec in three dimensions of row K1c (design §9 "3D の小さい道（行 K1）", Issue #857): layers of 131,072 rows
-/// with axes, drawn by the engine from a camera that turns, a frame every 16.7 ms.
+/// The scene of a spec in three dimensions of rows K1c and K1d (design §9 "3D の小さい道（行 K1）", Issues #857 and #875): layers
+/// of 131,072 rows with axes, whose camera a left drag turns through the engine's input, one move and one frame every 16.7 ms.
 /// </summary>
 internal static class Space3DScene
 {
@@ -72,27 +73,27 @@ internal static class Space3DScene
             .ScaleX(domain.WithTitle("x"))
             .ScaleY(domain.WithTitle("y"))
             .ScaleZ(domain.WithTitle("z"))
-            .Coord(Coord.Cartesian3D())
+            .Coord(Coord.Cartesian3D(new Camera3D(0, Math.PI / 6, Projection3D.Perspective(Math.PI / 4))))
             .Build();
 
-        // The specs of a whole turn are made before the frames: a new camera is a new spec until row K1d gives it a view.
-        PlotSpec[] turn =
-        [
-            .. Enumerable
-                .Range(0, Turn)
-                .Select(f =>
-                    spec with
-                    {
-                        Coord = Coord.Cartesian3D(new Camera3D(Math.Tau * f / Turn, Math.PI / 6, Projection3D.Perspective(Math.PI / 4))),
-                    }
-                ),
-        ];
         using var backend = D3D11Backend.Create();
         using var engine = new PlotEngine(backend, width, height) { WaitsForIndexes = true };
         var total = Warmup + frames + 8;
         var (cpu, gpu) = (new double[total], new double[total]);
         Array.Fill(gpu, double.NaN);
-        engine.SetPlot(turn[^1]);
+        engine.SetPlot(spec);
+        engine.RenderFrame();
+        var guides = engine.Plan!.Guides;
+        var middle = new Vector2(guides.Left + (guides.Width / 2f), guides.Top + (guides.Height / 2f));
+        var step = 2f * guides.Width / Turn;
+        double azimuth = 0;
+        engine.ViewChanged += (in ViewChange change) => azimuth = change.TryGet3D(out _, out _, out _, out var camera) ? camera.Azimuth : azimuth;
+
+        // One drag before the frames: its release makes the first entry of the history, which takes the room of all of them
+        // once (design §6.2), about 10 KB.
+        Send(PointerEventKind.Down, 0, PointerButtons.Left);
+        Send(PointerEventKind.Move, Turn, PointerButtons.Left);
+        Send(PointerEventKind.Up, Turn, PointerButtons.None);
         engine.RenderFrame();
         var first = backend.FramesBegun;
         backend.Timer.TestTimed = time =>
@@ -110,7 +111,16 @@ internal static class Space3DScene
         {
             var bytes = GC.GetAllocatedBytesForCurrentThread();
             var start = Stopwatch.GetTimestamp();
-            engine.SetPlot(turn[f % Turn]);
+
+            // A drag a whole turn, of two panel widths (design §13.8); its release and the next press are in one frame.
+            var at = f % Turn;
+            if (at == 0)
+            {
+                Send(PointerEventKind.Up, Turn, PointerButtons.None);
+                Send(PointerEventKind.Down, 0, PointerButtons.Left);
+            }
+
+            Send(PointerEventKind.Move, at, PointerButtons.Left);
             engine.RenderFrame();
             cpu[f] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             allocated += f < Warmup ? 0 : GC.GetAllocatedBytesForCurrentThread() - bytes;
@@ -130,13 +140,26 @@ internal static class Space3DScene
         var timed = Enumerable.Range(Warmup, frames).Where(f => !double.IsNaN(gpu[f])).ToArray();
         var list = engine.Plan!.List;
         Print(
-            $"{args[0]} {args[1]} {stroke} {width}x{height} layers={layers} rows={Rows} warp={backend.IsWarp} frames={timed.Length}/{frames} allocated={allocated} bytes segments={list.Segments3D.Length} markers={list.Markers3D.Length} other_cores={others:F2} own_cores={own:F2}"
+            $"drag {args[0]} {args[1]} {stroke} {width}x{height} layers={layers} rows={Rows} warp={backend.IsWarp} frames={timed.Length}/{frames} allocated={allocated} bytes segments={list.Segments3D.Length} markers={list.Markers3D.Length} turned={azimuth / Math.Tau:F2} other_cores={others:F2} own_cores={own:F2}"
         );
         Show("cpu", f => cpu[f]);
         Show("gpu", f => gpu[f]);
         Show("cpu+gpu", f => cpu[f] + gpu[f]);
         columns.ForEach(c => c.Dispose());
         return 0;
+
+        void Send(PointerEventKind kind, int at, PointerButtons buttons) =>
+            _ = engine.OnPointer(
+                new PointerEvent(
+                    kind,
+                    middle + new Vector2(at * step, 0),
+                    kind == PointerEventKind.Move ? PointerButtons.None : PointerButtons.Left,
+                    buttons,
+                    ModifierKeys.None,
+                    PointerKind.Mouse,
+                    TimeProvider.System.GetTimestamp()
+                )
+            );
 
         void Show(string name, Func<int, double> value)
         {

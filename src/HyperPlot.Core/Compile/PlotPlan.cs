@@ -563,7 +563,7 @@ internal sealed partial class PlotPlan : IDisposable
         return y.Lower < y.Upper;
     }
 
-    /// <summary>Returns the flags of the axes a view gives a range (<see cref="PanelDomains.Viewed"/>).</summary>
+    /// <summary>Returns the flags of the axes a view gives a range, and of its camera (<see cref="PanelDomains.Viewed"/>).</summary>
     private static byte Flags(in PanelDomains view) =>
         (byte)((IsNone(view.X) ? 0 : 1) | (IsNone(view.Y) ? 0 : 2) | (IsNone(view.X2) ? 0 : 4) | (IsNone(view.Y2) ? 0 : 8));
 
@@ -874,6 +874,27 @@ internal sealed partial class PlotPlan : IDisposable
     {
         var (spec, scales, ranges, looks, flipped) = (_pendingSpec!, _pendingScales, _pendingRanges, _pendingLooks, _pendingFlipped);
         InSpace = spec.Coord is Cartesian3DCoordSpec;
+
+        // Before the frames that draw no layer return: the change is told by the first frame of the spec alone. While every
+        // layer is being made, the panels are those of the spec before, and their number says nothing of the views.
+        ViewsDropped = false;
+        MappingChanged = scales || (_whole is null && _views.Length != _panels.Length);
+        _fittedY = MappingChanged ? ScaleRange.None : _fittedY;
+        if (MappingChanged && AnyView())
+        {
+            // A view over the old mapping, or of other panels, no longer means the same values: the full view (design §6.2).
+            (_views, ViewsDropped) = ([], true);
+        }
+
+        if (scales)
+        {
+            // The ranges of the old mapping are no ranges of the new one: until a layout there are none. Views not set yet
+            // change no range, and a frame may be prepared again with no layout.
+            _full.AsSpan().Fill(PanelDomains.None);
+            _home.AsSpan().Fill(PanelDomains.None);
+            _ranged = false;
+        }
+
         if (_whole is not null)
         {
             // Every layer is being made (row W1b2): the background and the title only (Issue #291 Decision 5).
@@ -884,14 +905,6 @@ internal sealed partial class PlotPlan : IDisposable
         }
 
         PollIndexes();
-        ViewsDropped = false;
-        MappingChanged = scales || _views.Length != _panels.Length;
-        _fittedY = MappingChanged ? ScaleRange.None : _fittedY;
-        if (MappingChanged && AnyView())
-        {
-            // A view over the old mapping, or of other panels, no longer means the same values: the full view (design §6.2).
-            (_views, ViewsDropped) = ([], true);
-        }
 
         // While a frame is provisional, the next one learns and extracts again (row W1b1): the statistics, the pyramids, and
         // the workers' results fill in between frames. A render that waits has them all, and its mark says only that pages
@@ -1017,8 +1030,7 @@ internal sealed partial class PlotPlan : IDisposable
                     IsNone(view.Y) ? home.Y : view.Y,
                     IsNone(view.X2) ? home.X2 : view.X2,
                     IsNone(view.Y2) ? home.Y2 : view.Y2,
-                    (byte)(Flags(view) | home.Viewed),
-                    panel.LearnedZ
+                    (byte)(Flags(view) | home.Viewed)
                 );
             }
 
@@ -1496,7 +1508,7 @@ internal sealed partial class PlotPlan : IDisposable
         {
             CheckSpaceScale(plot, plot.ScaleX, _spec?.ScaleX, axis: 0);
             CheckSpaceScale(plot, plot.ScaleY, _spec?.ScaleY, axis: 1);
-            CheckSpaceScale(plot, plot.ScaleZ ?? DefaultZ, _spec?.ScaleZ, axis: 2);
+            CheckSpaceScale(plot, ZScale(plot), _spec?.ScaleZ, axis: 2);
         }
         else
         {
@@ -2136,10 +2148,25 @@ internal sealed partial class PlotPlan : IDisposable
     }
 
     /// <summary>
-    /// Returns the categories of the band x scale of the spec compiled last (row I3b): what a link compares, so that a band's
-    /// view, cursor, and selection go only to a band of the same categories in the same order. Null without a band x.
+    /// Returns the categories of the band scale of an axis of the spec compiled last (row I3b): what a link compares, so that
+    /// a band's view, cursor, and selection go only to a band of the same categories in the same order. Null without a band
+    /// there; in two dimensions only x can be one.
     /// </summary>
-    internal CategoricalColumn? BandCategories() => _spec is { ScaleX: BandScaleSpec } spec ? BandColumn(spec) : null;
+    /// <param name="axis">0 for x, 1 for y, and 2 for z.</param>
+    internal CategoricalColumn? BandCategories(int axis)
+    {
+        if (_spec is not { } spec)
+        {
+            return null;
+        }
+
+        if (spec.Coord is Cartesian3DCoordSpec)
+        {
+            return BandCategories(spec, axis);
+        }
+
+        return axis == 0 && spec.ScaleX is BandScaleSpec ? BandColumn(spec) : null;
+    }
 
     /// <summary>
     /// Returns the categorical column of the plot's x, the first layer's on the primary x that has one; null when no such layer

@@ -12,8 +12,10 @@ public sealed partial class PlotEngine
     // The kinds a closure is kept for, in the order of _roots.
     private const int ViewXKind = 0;
     private const int ViewYKind = 1;
-    private const int CursorKind = 2;
-    private const int SelectionLinkKind = 3;
+    private const int ViewZKind = 2;
+    private const int CameraKind = 3;
+    private const int CursorKind = 4;
+    private const int SelectionLinkKind = 5;
 
     // A member's changes, told after its commit in the order of the panels.
     private readonly List<PanelId> _linkNotices = [];
@@ -31,11 +33,13 @@ public sealed partial class PlotEngine
         [],
         [],
         [],
+        [],
+        [],
     ];
 
-    // Whether two plots' x (or y) take each other's values: the same space, and a band's same categories (decided when built).
-    private bool[] _sameX = [];
-    private bool[] _sameY = [];
+    // The parts of the view two plots take from each other: a range over the same space, and a band's same categories, and the
+    // camera of three dimensions (decided when built).
+    private LinkKinds[] _same = [];
 
     // The changes waiting to be copied (Issue #373 Decision 10): a ring of slots (a view) and of plots (a selection, −1 − plot),
     // each at most once, the later change of a panel taking the place of the earlier.
@@ -43,15 +47,14 @@ public sealed partial class PlotEngine
     private int _queueHead;
     private int _queueCount;
     private bool[] _viewQueued = [];
-    private ViewAxes[] _queueAxes = [];
+    private LinkKinds[] _queueKinds = [];
     private bool[] _queueAnimate = [];
     private bool[] _selectionQueued = [];
     private bool _draining;
 
     // A member's change told after its commit, in the order of the panels; the panels a copy moved.
     private bool _linkCommit;
-    private bool[] _movedX = [];
-    private bool[] _movedY = [];
+    private LinkKinds[] _moved = [];
 
     // A plot's selection on more of its panels (a facet's linked panels), and the buffer of a linked cursor's hits.
     private bool[][] _applied = [];
@@ -160,42 +163,35 @@ public sealed partial class PlotEngine
         // A facet's shared axis joins its panels for the view (row I1b): the closure of Decision 10.
         for (var k = 0; k < count; k++)
         {
-            var (shareX, shareY) = SharedAxes(k);
+            var shared = SharedViews(k);
             for (var p = 1; p < _states[k].Panels; p++)
             {
-                if (shareX)
+                for (var kind = ViewXKind; kind <= CameraKind; kind++)
                 {
-                    Union(_roots[ViewXKind], _slotStart[k], _slotStart[k] + p);
-                }
-
-                if (shareY)
-                {
-                    Union(_roots[ViewYKind], _slotStart[k], _slotStart[k] + p);
+                    if ((shared & KindFlag(kind)) != 0)
+                    {
+                        Union(_roots[kind], _slotStart[k], _slotStart[k] + p);
+                    }
                 }
             }
         }
 
-        _sameX = new bool[count * count];
-        _sameY = new bool[count * count];
+        _same = new LinkKinds[count * count];
         for (var a = 0; a < count; a++)
         {
             for (var b = 0; b < count; b++)
             {
-                var (one, other) = (SpecOf(a), SpecOf(b));
-                var flat = one.Coord is CartesianCoordSpec && other.Coord is CartesianCoordSpec;
-                _sameX[(a * count) + b] = flat && PlotPlan.SameSpace(one.ScaleX, other.ScaleX) && SameBands(PlanOf(a), PlanOf(b));
-                _sameY[(a * count) + b] = flat && PlotPlan.SameSpace(one.ScaleY, other.ScaleY);
+                _same[(a * count) + b] = Takes(a, b);
             }
         }
 
         _queue = new int[slots + count];
         (_queueHead, _queueCount) = (0, 0);
         _viewQueued = new bool[slots];
-        _queueAxes = new ViewAxes[slots];
+        _queueKinds = new LinkKinds[slots];
         _queueAnimate = new bool[slots];
         _selectionQueued = new bool[count];
-        _movedX = new bool[slots];
-        _movedY = new bool[slots];
+        _moved = new LinkKinds[slots];
         _linkNotices.Capacity = Math.Max(_linkNotices.Capacity, slots);
         var applied = new bool[count][];
         for (var k = 0; k < count; k++)
@@ -209,8 +205,31 @@ public sealed partial class PlotEngine
 
         _applied = applied;
 
-        static bool SameBands(PlotPlan a, PlotPlan b) =>
-            (a.BandCategories(), b.BandCategories()) switch
+        // A polar panel takes nothing; two and three dimensions take each other's x and y (design §13.8).
+        LinkKinds Takes(int a, int b)
+        {
+            var (one, other) = (SpecOf(a), SpecOf(b));
+            if (one.Coord is PolarCoordSpec || other.Coord is PolarCoordSpec)
+            {
+                return LinkKinds.None;
+            }
+
+            var (planA, planB) = (PlanOf(a), PlanOf(b));
+            var kinds =
+                (PlotPlan.SameSpace(one.ScaleX, other.ScaleX) && SameBands(planA, planB, 0) ? LinkKinds.ViewX : LinkKinds.None)
+                | (PlotPlan.SameSpace(one.ScaleY, other.ScaleY) && SameBands(planA, planB, 1) ? LinkKinds.ViewY : LinkKinds.None);
+            if (IsSpace(a) && IsSpace(b))
+            {
+                kinds |= LinkKinds.Camera;
+                kinds |=
+                    PlotPlan.SameSpace(PlotPlan.ZScale(one), PlotPlan.ZScale(other)) && SameBands(planA, planB, 2) ? LinkKinds.ViewZ : LinkKinds.None;
+            }
+
+            return kinds;
+        }
+
+        static bool SameBands(PlotPlan a, PlotPlan b, int axis) =>
+            (a.BandCategories(axis), b.BandCategories(axis)) switch
             {
                 (null, null) => true,
                 ({ } one, { } other) => one.SameCategories(other),
@@ -223,6 +242,8 @@ public sealed partial class PlotEngine
         {
             ViewXKind => LinkKinds.ViewX,
             ViewYKind => LinkKinds.ViewY,
+            ViewZKind => LinkKinds.ViewZ,
+            CameraKind => LinkKinds.Camera,
             CursorKind => LinkKinds.Cursor,
             _ => LinkKinds.Selection,
         };
@@ -247,15 +268,27 @@ public sealed partial class PlotEngine
         }
     }
 
-    /// <summary>Returns whether a plot's facet shares its x and its y among its panels (row I1b).</summary>
-    private (bool X, bool Y) SharedAxes(int plot)
+    /// <summary>
+    /// Returns the parts of the view a plot's facet shares among its panels: x and y (row I1b), and in three dimensions z and
+    /// the camera, which is always shared (design §13.8, Issue #509 Decision 39). None for a plot without a facet.
+    /// </summary>
+    private LinkKinds SharedViews(int plot)
     {
-        if (PlanOf(plot).Facet is not { } facet)
+        if (PlanOf(plot).Facet is not { Arrangement: var arrangement })
         {
-            return (false, false);
+            return LinkKinds.None;
         }
 
-        return (!facet.Arrangement.FreeXOf(SpecOf(plot).ScaleX), !facet.Arrangement.FreeY);
+        var spec = SpecOf(plot);
+        if (spec.Coord is Cartesian3DCoordSpec)
+        {
+            return LinkKinds.Camera
+                | (arrangement.FreeOf(0, spec.ScaleX) ? LinkKinds.None : LinkKinds.ViewX)
+                | (arrangement.FreeOf(1, spec.ScaleY) ? LinkKinds.None : LinkKinds.ViewY)
+                | (arrangement.FreeOf(2, PlotPlan.ZScale(spec)) ? LinkKinds.None : LinkKinds.ViewZ);
+        }
+
+        return (arrangement.FreeXOf(spec.ScaleX) ? LinkKinds.None : LinkKinds.ViewX) | (arrangement.FreeY ? LinkKinds.None : LinkKinds.ViewY);
     }
 
     private int Slot(PanelId panel) => _slotStart[panel.Plot] + panel.Panel;
@@ -271,20 +304,18 @@ public sealed partial class PlotEngine
         return new PanelId(plot, slot - _slotStart[plot]);
     }
 
-    private bool SameX(int a, int b) => _sameX[(a * (_slotStart.Length - 1)) + b];
-
-    private bool SameY(int a, int b) => _sameY[(a * (_slotStart.Length - 1)) + b];
+    private LinkKinds Same(int a, int b) => _same[(a * (_slotStart.Length - 1)) + b];
 
     /// <summary>Returns whether a slot is joined to another by a kind's groups (with the facet's axes for the view).</summary>
     private bool Joined(int kind, int a, int b) => Find(_roots[kind], a) == Find(_roots[kind], b);
 
     /// <summary>
-    /// Takes a panel's view change to be copied (Issue #373 Decision 10): the axes it moved are added to the panel's place in
+    /// Takes a panel's view change to be copied (Issue #373 Decision 10): the parts it moved are added to the panel's place in
     /// the queue, or a place is taken. The copy reads the panel's view when its turn comes.
     /// </summary>
-    private void QueueView(int plot, int panel, ViewAxes axes, bool animate)
+    private void QueueView(int plot, int panel, LinkKinds kinds, bool animate)
     {
-        if (Links.Count == 0 || axes == ViewAxes.None)
+        if (Links.Count == 0 || kinds == LinkKinds.None)
         {
             return;
         }
@@ -296,7 +327,7 @@ public sealed partial class PlotEngine
         }
 
         var slot = _slotStart[plot] + panel;
-        _queueAxes[slot] |= axes;
+        _queueKinds[slot] |= kinds;
         _queueAnimate[slot] = animate;
         if (!_viewQueued[slot])
         {
@@ -336,9 +367,9 @@ public sealed partial class PlotEngine
             _queueCount--;
             if (item >= 0)
             {
-                var (axes, animate) = (_queueAxes[item], _queueAnimate[item]);
-                (_viewQueued[item], _queueAxes[item]) = (false, ViewAxes.None);
-                CopyView(item, axes, animate);
+                var (kinds, animate) = (_queueKinds[item], _queueAnimate[item]);
+                (_viewQueued[item], _queueKinds[item]) = (false, LinkKinds.None);
+                CopyView(item, kinds, animate);
             }
             else
             {
@@ -352,15 +383,16 @@ public sealed partial class PlotEngine
 
     /// <summary>
     /// Copies a panel's view to the panels its view groups join (design §6.4 "ビュー", Issue #373 Decisions 2, 3, 10, 11): the
-    /// values of the axes it moved, as they are now, to each member in the order of the panels, through the member's
-    /// constraints, into no history, told with <see cref="ViewChangeReason.Link"/>. A member whose range of an axis reset here is
-    /// its own with no view has none after it, so that both follow the data (design §6.2 "追従", row C4b). A member of another
-    /// kind of axis, a polar or a three-dimensional one, and a panel a facet moved with one already are passed over.
+    /// values of the axes it moved, and the camera (design §13.8), as they are now, to each member in the order of the panels,
+    /// through the member's constraints, into no history, told with <see cref="ViewChangeReason.Link"/>. A member whose range
+    /// of an axis reset here, or camera, is its own with no view has none after it, so that both follow the data (design §6.2
+    /// "追従", row C4b). A member of another kind of axis, a polar one, and a panel a facet moved with one already are passed
+    /// over; a panel in two dimensions takes the x and the y alone.
     /// </summary>
-    private void CopyView(int origin, ViewAxes axes, bool animate)
+    private void CopyView(int origin, LinkKinds moved, bool animate)
     {
         var from = PanelAt(origin);
-        if (from.Plot >= PlotCount || from.Panel >= _states[from.Plot].Panels || SpecOf(from.Plot).Coord is not CartesianCoordSpec)
+        if (from.Plot >= PlotCount || from.Panel >= _states[from.Plot].Panels || SpecOf(from.Plot).Coord is PolarCoordSpec)
         {
             return;
         }
@@ -369,64 +401,82 @@ public sealed partial class PlotEngine
         var view = Resolve(from.Plot, from.Panel, target);
 
         // An axis reset here follows the data: a member whose own range with no view is the same follows too (row C4b).
-        var follows = (PlotPlan.IsNone(target.X) ? ViewAxes.X : ViewAxes.None) | (PlotPlan.IsNone(target.Y) ? ViewAxes.Y : ViewAxes.None);
-        var (moveX, moveY) = ((axes & ViewAxes.X) != 0, (axes & ViewAxes.Y) != 0);
-        Array.Clear(_movedX);
-        Array.Clear(_movedY);
-        Moved(from, moveX, moveY);
-        for (var slot = 0; slot < _movedX.Length; slot++)
+        var follows =
+            (PlotPlan.IsNone(target.X) ? LinkKinds.ViewX : LinkKinds.None)
+            | (PlotPlan.IsNone(target.Y) ? LinkKinds.ViewY : LinkKinds.None)
+            | (IsSpace(from) && PlotPlan.IsNone(target.Z) ? LinkKinds.ViewZ : LinkKinds.None)
+            | (IsSpace(from) && target.Camera is null ? LinkKinds.Camera : LinkKinds.None);
+        Array.Clear(_moved);
+        Moved(from, moved);
+        for (var slot = 0; slot < _moved.Length; slot++)
         {
-            var x = moveX && !_movedX[slot] && Joined(ViewXKind, origin, slot);
-            var y = moveY && !_movedY[slot] && Joined(ViewYKind, origin, slot);
-            if (!x && !y)
+            var kinds = moved & ~_moved[slot];
+            for (var kind = ViewXKind; kind <= CameraKind; kind++)
+            {
+                if ((kinds & KindFlag(kind)) != 0 && !Joined(kind, origin, slot))
+                {
+                    kinds &= ~KindFlag(kind);
+                }
+            }
+
+            if (kinds == LinkKinds.None)
             {
                 continue;
             }
 
             var to = PanelAt(slot);
-            (x, y) = (x && SameX(from.Plot, to.Plot), y && SameY(from.Plot, to.Plot));
-            if (!x && !y)
+            kinds &= Same(from.Plot, to.Plot);
+            if (kinds == LinkKinds.None)
             {
                 continue;
             }
 
             var spec = SpecOf(to.Plot);
             var now = Resolve(to.Plot, to.Panel, _states[to.Plot].Target[to.Panel]);
+            var (x, y) = ((kinds & LinkKinds.ViewX) != 0, (kinds & LinkKinds.ViewY) != 0);
             var (nx, ny) = (x ? view.X : now.X, y ? view.Y : now.Y);
-            var next = new PanelDomains(
-                nx,
-                ny,
-                x && spec.ScaleX2 is not null ? Follow(now.X, nx, now.X2, Reversed(spec.ScaleX) == Reversed(spec.ScaleX2)) : now.X2,
-                y && spec.ScaleY2 is not null ? Follow(now.Y, ny, now.Y2, Reversed(spec.ScaleY) == Reversed(spec.ScaleY2)) : now.Y2
-            );
-            var moves = (x ? ViewAxes.X | ViewAxes.X2 : ViewAxes.None) | (y ? ViewAxes.Y | ViewAxes.Y2 : ViewAxes.None);
+            var next = IsSpace(to.Plot)
+                ? PanelDomains.OfSpace(
+                    nx,
+                    ny,
+                    (kinds & LinkKinds.ViewZ) != 0 ? view.Z : now.Z,
+                    (kinds & LinkKinds.Camera) != 0 ? view.Camera : now.Camera
+                )
+                : new PanelDomains(
+                    nx,
+                    ny,
+                    x && spec.ScaleX2 is not null ? Follow(now.X, nx, now.X2, Reversed(spec.ScaleX) == Reversed(spec.ScaleX2)) : now.X2,
+                    y && spec.ScaleY2 is not null ? Follow(now.Y, ny, now.Y2, Reversed(spec.ScaleY) == Reversed(spec.ScaleY2)) : now.Y2
+                );
+            var moves =
+                (x ? ViewAxes.X | ViewAxes.X2 : ViewAxes.None)
+                | (y ? ViewAxes.Y | ViewAxes.Y2 : ViewAxes.None)
+                | ((kinds & LinkKinds.ViewZ) != 0 ? ViewAxes.Z : ViewAxes.None);
 
             // The reason is a link's for the commit alone: a handler told after it changes views as code does.
             var reason = _reason;
             (_linkCommit, _reason) = (true, ViewChangeReason.Link);
             try
             {
-                Commit(to, next, moves, animate, HistoryMode.None, follows & moves);
+                Commit(to, next, moves, animate, HistoryMode.None, follows & kinds);
             }
             finally
             {
                 (_linkCommit, _reason) = (false, reason);
             }
 
-            Moved(to, x, y);
+            Moved(to, kinds);
             TellLinked();
         }
     }
 
-    /// <summary>Marks a panel moved on its axes, and the panels its facet moves with it (row I1b).</summary>
-    private void Moved(PanelId panel, bool x, bool y)
+    /// <summary>Marks the parts of a panel's view that moved, there and on the panels its facet moves with it (row I1b).</summary>
+    private void Moved(PanelId panel, LinkKinds kinds)
     {
-        var (shareX, shareY) = SharedAxes(panel.Plot);
+        var shared = SharedViews(panel.Plot);
         for (var p = 0; p < _states[panel.Plot].Panels; p++)
         {
-            var slot = _slotStart[panel.Plot] + p;
-            _movedX[slot] |= x && (p == panel.Panel || shareX);
-            _movedY[slot] |= y && (p == panel.Panel || shareY);
+            _moved[_slotStart[panel.Plot] + p] |= p == panel.Panel ? kinds : kinds & shared;
         }
     }
 
@@ -470,8 +520,8 @@ public sealed partial class PlotEngine
             }
 
             var to = PanelAt(slot);
-            var fits = SameX(plot, to.Plot) && (selection.Kind == SelectionKind.XRange || SameY(plot, to.Plot));
-            if (!fits)
+            var needed = selection.Kind == SelectionKind.XRange ? LinkKinds.ViewX : LinkKinds.ViewX | LinkKinds.ViewY;
+            if (IsSpace(to.Plot) || (Same(plot, to.Plot) & needed) != needed)
             {
                 continue;
             }
@@ -526,8 +576,9 @@ public sealed partial class PlotEngine
             }
 
             var to = PanelAt(slot);
-            var (x, y) = (SameX(origin.Plot, to.Plot), SameY(origin.Plot, to.Plot));
-            if (!x && !y)
+            var same = Same(origin.Plot, to.Plot);
+            var (x, y) = ((same & LinkKinds.ViewX) != 0, (same & LinkKinds.ViewY) != 0);
+            if ((!x && !y) || IsSpace(to.Plot))
             {
                 continue;
             }

@@ -275,14 +275,16 @@ public sealed class HeadlessRenderer : IDisposable
         }
     }
 
-    /// <summary>Throws unless a plot checks, as <see cref="Render(PlotSpec)"/> would before it draws (row I1a).</summary>
+    /// <summary>
+    /// Throws unless a plot checks, as <see cref="Render(PlotSpec)"/> would before it draws (row I1a). What is drawn stays as it
+    /// is until <see cref="UsePlan"/>.
+    /// </summary>
     internal void Check(PlotSpec plot)
     {
         ArgumentNullException.ThrowIfNull(plot);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        // The figure's plan goes only once the plot checks, as for a figure.
-        var plan = _plan ?? new PlotPlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images) { Waits = Waits };
+        var plan = _plan ?? NewPlan();
         try
         {
             plan.Check(plot);
@@ -297,18 +299,20 @@ public sealed class HeadlessRenderer : IDisposable
             throw;
         }
 
+        // The one that checked is the one drawn: a plan's number in the cache is of its making.
         _plan = plan;
-        UsePlan();
     }
 
-    /// <summary>Throws unless a figure checks, as <see cref="Render(FigureSpec)"/> would before its plots compile (row I1a).</summary>
+    /// <summary>
+    /// Throws unless a figure checks, as <see cref="Render(FigureSpec)"/> would before its plots compile (row I1a). What is
+    /// drawn stays as it is until <see cref="UseFigure"/>.
+    /// </summary>
     internal void Check(FigureSpec figure)
     {
         ArgumentNullException.ThrowIfNull(figure);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        // The plot's plan goes only once the figure checks: a figure that throws leaves what is drawn as it is.
-        var plan = _figure ?? new FigurePlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images) { Waits = Waits };
+        var plan = _figure ?? NewFigure();
         try
         {
             _ = plan.Check(figure);
@@ -323,19 +327,32 @@ public sealed class HeadlessRenderer : IDisposable
             throw;
         }
 
-        _plan?.Dispose();
-        _plan = null;
+        // The one that checked is the one drawn: a plan's number in the cache is of its making.
         _figure = plan;
     }
 
+    /// <summary>Takes the plans of a figure, releasing the plan of a plot alone.</summary>
+    internal void UseFigure()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _plan?.Dispose();
+        _plan = null;
+        _figure ??= NewFigure();
+    }
+
     /// <summary>Takes the plan of a plot alone, releasing the figure's (design §7.5, row G6c).</summary>
-    private void UsePlan()
+    internal void UsePlan()
     {
         // A plot alone and a figure have plans of their own: the one not drawn any more is released.
+        ObjectDisposedException.ThrowIf(_disposed, this);
         _figure?.Dispose();
         _figure = null;
-        _plan ??= new PlotPlan(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images) { Waits = Waits };
+        _plan ??= NewPlan();
     }
+
+    private PlotPlan NewPlan() => new(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images) { Waits = Waits };
+
+    private FigurePlan NewFigure() => new(_pool ?? PlotWorkerPool.Shared, Width, Height, _backend.Text, Scale, _backend.Images) { Waits = Waits };
 
     /// <summary>
     /// Measures a text as <see cref="RenderList.DrawText(string, System.Numerics.Vector2, in TextStyle)"/> draws it with the renderer's backend (design §5.6, §7.5),

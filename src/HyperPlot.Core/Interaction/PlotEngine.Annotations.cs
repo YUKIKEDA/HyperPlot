@@ -49,7 +49,7 @@ public sealed partial class PlotEngine
             throw new ArgumentOutOfRangeException(nameof(plot), plot, "The plot is set.");
         }
 
-        var annotations = SpecOf(plot).Annotations;
+        var annotations = SetSpecOf(plot).Annotations;
         if (index < 0 || index >= annotations.Count)
         {
             throw new ArgumentOutOfRangeException(nameof(index), index, "The annotation is in the plot's spec.");
@@ -229,7 +229,7 @@ public sealed partial class PlotEngine
 
         for (var k = 0; k < _states.Length && k < _shifts.Length; k++)
         {
-            var annotations = SpecOf(k).Annotations;
+            var annotations = SetSpecOf(k).Annotations;
             if (_shifts[k] is not { } shifts || shifts.Length != annotations.Count)
             {
                 var kept = new AnnotationShift[annotations.Count];

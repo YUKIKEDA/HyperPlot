@@ -20,10 +20,6 @@ internal sealed partial class PlotGuides
     private Vector2[] _boxLines = new Vector2[64];
     private int _boxLineCount;
 
-    // The rectangles of the labels drawn beside the current box, so that two axes that meet do not write over each other.
-    private (Vector2 Low, Vector2 High)[] _boxLabels = new (Vector2, Vector2)[32];
-    private int _boxLabelCount;
-
     /// <summary>Lays out one panel in three dimensions: the whole figure but the padding, the title's band, and the legend's.</summary>
     private void LayoutBox(PlotSpec spec, Theme theme, Cartesian3DCoordSpec coord, IScale? xTransform, IScale? yTransform, in PanelDomains domains)
     {
@@ -41,7 +37,7 @@ internal sealed partial class PlotGuides
             return;
         }
 
-        PlaceBox(spec, theme, coord);
+        PlaceBox(spec, theme, coord, domains.Camera ?? coord.Camera);
         PrepareBox(spec, theme, xTransform, yTransform, domains, (true, true, true));
     }
 
@@ -107,7 +103,7 @@ internal sealed partial class PlotGuides
         for (var p = 0; p < count; p++)
         {
             _current = _panels[p];
-            PlaceBox(spec, theme, coord);
+            PlaceBox(spec, theme, coord, learned[p].Camera ?? coord.Camera);
             PrepareBox(spec, theme, xTransform, yTransform, learned[p], p == 0 ? (true, true, true) : free);
         }
     }
@@ -116,7 +112,7 @@ internal sealed partial class PlotGuides
     /// Stands the current panel's box in its rectangle less the room of the ticks, the labels, and the titles, which depends
     /// on the theme and on whether an axis has a title, not on the camera or the labels.
     /// </summary>
-    private void PlaceBox(PlotSpec spec, Theme theme, Cartesian3DCoordSpec coord)
+    private void PlaceBox(PlotSpec spec, Theme theme, Cartesian3DCoordSpec coord, in Camera3D camera)
     {
         var (across, down) = (0, 0);
         if (theme.ShowAxes)
@@ -130,7 +126,7 @@ internal sealed partial class PlotGuides
 
         var ratio = coord.BoxRatio;
         _current.Box = new BoxPlacement3D(
-            coord.Camera,
+            camera,
             BoxExtent3D.FromRatio(ratio.X, ratio.Y, ratio.Z),
             Left + across,
             Top + down,
@@ -347,7 +343,8 @@ internal sealed partial class PlotGuides
     private void RecordBoxAxes(RenderList list, PlotSpec spec, in BoxPlacement3D box, int gap, int tick)
     {
         var faces = AxisBox3D.Of(box.Camera);
-        _boxLabelCount = 0;
+        _current.BoxTexts.Clear();
+        _ = _current.BoxTexts.EnsureCapacity(32);
         for (var axis = 0; axis < 3; axis++)
         {
             RecordBoxAxis(list, spec, box, faces.Edge(axis), axis, gap, tick);
@@ -398,7 +395,8 @@ internal sealed partial class PlotGuides
             step++;
         }
 
-        var (reach, labeled, others) = ((float)tick, 0, _boxLabelCount);
+        var texts = _current.BoxTexts;
+        var (reach, labeled, others) = ((float)tick, 0, texts.Count);
         var labelStyle = style with { Horizontal = TextAlign.Left, Vertical = TextBaseline.Top };
         for (var i = 0; i < pixels.Length; i++)
         {
@@ -415,12 +413,7 @@ internal sealed partial class PlotGuides
                 continue;
             }
 
-            if (_boxLabels.Length == _boxLabelCount)
-            {
-                Array.Resize(ref _boxLabels, _boxLabels.Length * 2);
-            }
-
-            _boxLabels[_boxLabelCount++] = (middle - half, middle + half);
+            texts.Add(new BoxText3D(axis, false, middle - half, middle + half));
             list.DrawText(labels[i], middle - half, labelStyle);
             reach = MathF.Max(reach, Vector2.Dot(middle - at, outward) + Reach(outward, half));
         }
@@ -434,16 +427,19 @@ internal sealed partial class PlotGuides
 
             // Held inside the plot's rectangle: a long title is not cut off beside a box that stands near the edge.
             var corner = Vector2.Min(middle - half, new Vector2(_left + _width, _top + _height) - (2 * half));
-            list.DrawText(title, Vector2.Max(corner, new Vector2(_left, _top)), titleStyle);
+            corner = Vector2.Max(corner, new Vector2(_left, _top));
+            texts.Add(new BoxText3D(axis, true, corner, corner + (2 * half)));
+            list.DrawText(title, corner, titleStyle);
         }
     }
 
-    /// <summary>Returns whether a rectangle touches one of the first labels drawn beside the current box.</summary>
+    /// <summary>Returns whether a rectangle touches a label among the first texts drawn beside the current box.</summary>
     private bool TouchesLabel(Vector2 low, Vector2 high, int count)
     {
-        foreach (var label in _boxLabels.AsSpan(0, count))
+        for (var i = 0; i < count; i++)
         {
-            if (low.X < label.High.X && label.Low.X < high.X && low.Y < label.High.Y && label.Low.Y < high.Y)
+            var label = _current.BoxTexts[i];
+            if (!label.IsTitle && low.X < label.High.X && label.Low.X < high.X && low.Y < label.High.Y && label.Low.Y < high.Y)
             {
                 return true;
             }

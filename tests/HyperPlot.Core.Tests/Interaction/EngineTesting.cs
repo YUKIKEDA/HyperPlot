@@ -169,7 +169,9 @@ internal sealed class NullBackend : IGpuBackend
     }
 }
 
-/// <summary>An engine over a line of 1,000 points and the tools to drive it in the tests of row I1a.</summary>
+/// <summary>
+/// An engine over a line of 1,000 points, or over a spec made from its table, and the tools to drive it in the tests of row I1a.
+/// </summary>
 internal sealed class EngineFixture : IDisposable
 {
     public const int Width = 640;
@@ -177,7 +179,7 @@ internal sealed class EngineFixture : IDisposable
 
     private readonly Column<float> _y;
 
-    public EngineFixture(Func<PlotBuilder, PlotBuilder>? configure = null, NullBackend? backend = null)
+    public EngineFixture(Func<PlotBuilder, PlotBuilder>? configure = null, NullBackend? backend = null, Func<DataTable, PlotSpec>? make = null)
     {
         Backend = backend ?? new();
         var values = new float[1000];
@@ -189,7 +191,7 @@ internal sealed class EngineFixture : IDisposable
         _y = Column.Wrap(values);
         Table = DataTable.Create().Add("x", Column.Uniform(0, 1, values.Length)).Add("y", _y).Build();
         var builder = Plot.Create(Table).Line(Table.Col<double>("x"), Table.Col<float>("y")).ScaleY(Scale.Linear().WithDomain(-20, 20));
-        Spec = (configure?.Invoke(builder) ?? builder).Build();
+        Spec = make?.Invoke(Table) ?? (configure?.Invoke(builder) ?? builder).Build();
 
         // The frames wait for the indexes, so that a test of the interaction sees what the workers make, whatever their speed;
         // the frames that do not wait have tests of their own (row W1b1).

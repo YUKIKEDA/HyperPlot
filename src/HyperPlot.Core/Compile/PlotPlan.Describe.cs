@@ -119,7 +119,7 @@ internal sealed partial class PlotPlan
         Axis(yName, spec.ScaleY, panel.Y);
         if (spec.Coord is Cartesian3DCoordSpec)
         {
-            Axis("Z", spec.ScaleZ ?? DefaultZ, panel.Z);
+            Axis("Z", ZScale(spec), panel.Z);
         }
 
         if (spec.ScaleX2 is { } x2)

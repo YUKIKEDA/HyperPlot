@@ -234,12 +234,15 @@ internal sealed partial class PlotPlan
 
     private static bool Descends(PlotSpec spec, int axis) => SpaceScale(spec, axis) is ContinuousScaleSpec { Reverse: true };
 
+    /// <summary>Returns the z scale of a spec in three dimensions: the one it gives, or a linear one.</summary>
+    internal static ScaleSpec ZScale(PlotSpec spec) => spec.ScaleZ ?? DefaultZ;
+
     private static ScaleSpec SpaceScale(PlotSpec spec, int axis) =>
         axis switch
         {
             0 => spec.ScaleX,
             1 => spec.ScaleY,
-            _ => spec.ScaleZ ?? DefaultZ,
+            _ => ZScale(spec),
         };
 
     private IScale? SpaceTransform(int axis) =>

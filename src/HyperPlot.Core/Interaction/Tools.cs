@@ -40,17 +40,32 @@ public enum HitAreaKind
     /// </summary>
     Annotation = 256,
 
+    /// <summary>
+    /// A panel in three dimensions (design §6.3, row K1): its place is <c>Panel | Panel3D</c>, so that the entries of a panel
+    /// match there too, and those of three dimensions there alone.
+    /// </summary>
+    Panel3D = 512,
+
+    /// <summary>
+    /// The z scale's axis band (row K1). The bands of a panel in three dimensions are the rectangles of an axis's labels and
+    /// title, inside the panel.
+    /// </summary>
+    AxisZ = 1024,
+
     /// <summary>Every axis band.</summary>
-    Axes = AxisX | AxisY | AxisX2 | AxisY2,
+    Axes = AxisX | AxisY | AxisX2 | AxisY2 | AxisZ,
 
     /// <summary>Every kind but <see cref="None"/>.</summary>
-    All = Panel | Axes | Legend | Title | Figure | Annotation,
+    All = Panel | Axes | Legend | Title | Figure | Annotation | Panel3D,
 }
 
 /// <summary>
 /// What lies at a pixel (design §6.3, row I1a): its kind, the panel it belongs to, and the annotation there (row I4a).
 /// </summary>
-/// <param name="Kind">The kind: one flag of <see cref="HitAreaKind"/>, or <c>Panel | Annotation</c> over a draggable annotation.</param>
+/// <param name="Kind">
+/// The kind: one flag of <see cref="HitAreaKind"/>, or <c>Panel | Annotation</c> over a draggable annotation, or
+/// <c>Panel | Panel3D</c> on a panel in three dimensions.
+/// </param>
 /// <param name="Panel">The panel the place belongs to: a panel, or the panel an axis band runs along.</param>
 public readonly record struct HitArea(HitAreaKind Kind, PanelId Panel)
 {
@@ -164,6 +179,7 @@ public sealed class ToolContext
     /// <param name="panel">The panel.</param>
     /// <param name="pixel">The pixel, in device pixels.</param>
     /// <returns>The x and y values as ranges of one point: origin and difference.</returns>
+    /// <exception cref="ArgumentException">The panel is three-dimensional: a pixel stands for no one point there (design §13.8).</exception>
     public (ViewRange X, ViewRange Y) PixelToView(PanelId panel, Vector2 pixel) => _engine.PixelToView(panel, pixel);
 
     /// <summary>Returns the pixel of a point of the scale space in a panel's current view.</summary>
@@ -171,6 +187,7 @@ public sealed class ToolContext
     /// <param name="x">The x value, a range of one point.</param>
     /// <param name="y">The y value, a range of one point.</param>
     /// <returns>The pixel, in device pixels.</returns>
+    /// <exception cref="ArgumentException">The panel is three-dimensional: a point there has a z too (design §13.8).</exception>
     public Vector2 ViewToPixel(PanelId panel, ViewRange x, ViewRange y) => _engine.ViewToPixel(panel, x, y);
 
     /// <summary>Asks for a frame: a tool that changes what it draws over the plot calls it.</summary>
@@ -206,8 +223,11 @@ public sealed class ToolContext
     /// <summary>Returns whether a panel's x runs along the screen's vertical (row I3a): an x range's frame then runs across.</summary>
     internal bool Flipped(PanelId panel) => _engine.Flipped(panel);
 
-    /// <summary>Returns whether a panel is polar (row I3a): it takes no selection.</summary>
-    internal bool IsPolar(PanelId panel) => _engine.IsPolar(panel);
+    /// <summary>
+    /// Returns whether a pixel of a panel stands for one x and one y: not on a polar panel (row I3a) or one in three dimensions
+    /// (row K1), which take no selection and no measurement.
+    /// </summary>
+    internal bool HasPlaneValues(PanelId panel) => !_engine.IsPolar(panel) && !_engine.IsSpace(panel);
 
     /// <summary>Hovers at a pixel with a tool's settings (row I2b): the engine's hit test, its hits, and the frame.</summary>
     internal void Hover(HoverTool tool, Vector2 pixel) => _engine.HoverAt(tool, pixel);
@@ -216,7 +236,7 @@ public sealed class ToolContext
 /// <summary>A command a binding runs instead of a tool (design §6.5): an operation with no state of its own.</summary>
 public enum ViewCommand
 {
-    /// <summary>Shows the full view.</summary>
+    /// <summary>Shows the full view, the spec's camera with it in three dimensions.</summary>
     Reset,
 
     /// <summary>Goes back in the history.</summary>
@@ -251,6 +271,22 @@ public enum ViewCommand
 
     /// <summary>Clears the measurement (row I4b): Escape's entry after <see cref="ClearSelection"/>.</summary>
     ClearMeasurement,
+
+    /// <summary>
+    /// Looks at a panel in three dimensions from above (design §13.8, row K1): x to the right and y up. The projection stays,
+    /// and the camera turns the short way; on a panel in two dimensions the command does nothing, and the engine goes on to the
+    /// next binding.
+    /// </summary>
+    ViewTop,
+
+    /// <summary>Looks at a panel in three dimensions from the front (row K1): x to the right and z up.</summary>
+    ViewFront,
+
+    /// <summary>Looks at a panel in three dimensions from the side (row K1): y to the right and z up.</summary>
+    ViewSide,
+
+    /// <summary>Looks at a panel in three dimensions along <see cref="Camera3D.Default"/>'s direction (row K1).</summary>
+    ViewIsometric,
 }
 
 /// <summary>What shape of input a binding matches (design §6.5).</summary>
@@ -373,7 +409,9 @@ public sealed class InputBindings : List<InputBinding>
     /// axis), a two-finger scroll pans, a double click shows the full view; the arrows pan, Plus and Minus zoom, Home shows the
     /// full view, the browser's keys, Alt and an arrow, and the extra buttons go back and forward, and Escape cancels a tool;
     /// a move over a panel hovers (row I2b); Shift and a left drag select a rectangle on a panel or an x range on an x axis,
-    /// Shift and Alt a lasso, Shift and a click points, and Escape with no tool to cancel clears the selections (row I3a).
+    /// Shift and Alt a lasso, Shift and a click points, and Escape with no tool to cancel clears the selections (row I3a). On a
+    /// panel in three dimensions (design §13.8, row K1) a left drag turns the camera, a right or a middle drag pans, and 1 to 4
+    /// look from above, from the front, from the side, and along the default direction.
     /// </summary>
     /// <returns>A new list of the default bindings, with new built-in tools.</returns>
     public static InputBindings CreateDefault()
@@ -396,6 +434,9 @@ public sealed class InputBindings : List<InputBinding>
             new(InputGesture.Click(PointerButtons.Left), ModifierKeys.Shift, HitAreaKind.Panel, new SelectionTool(SelectionKind.Points)),
             new(InputGesture.Drag(PointerButtons.Left), ModifierKeys.Control, HitAreaKind.Panel, rectangle),
             new(InputGesture.Drag(PointerButtons.Left), ModifierKeys.None, HitAreaKind.Annotation, new AnnotationTool()),
+            new(InputGesture.Drag(PointerButtons.Left), ModifierKeys.None, HitAreaKind.Panel3D, new OrbitTool()),
+            new(InputGesture.Drag(PointerButtons.Right), ModifierKeys.None, HitAreaKind.Panel3D, pan),
+            new(InputGesture.Drag(PointerButtons.Middle), ModifierKeys.None, HitAreaKind.Panel3D, pan),
             new(InputGesture.Drag(PointerButtons.Left), ModifierKeys.None, PanelOrAxes, pan),
             new(InputGesture.Drag(PointerButtons.Right), ModifierKeys.None, HitAreaKind.Panel, rectangle),
             new(InputGesture.Wheel, ModifierKeys.None, PanelOrAxes, wheel),
@@ -415,6 +456,10 @@ public sealed class InputBindings : List<InputBinding>
             new(InputGesture.KeyDown(PlotKey.Plus), ModifierKeys.None, HitAreaKind.All, ViewCommand.ZoomIn),
             new(InputGesture.KeyDown(PlotKey.Minus), ModifierKeys.None, HitAreaKind.All, ViewCommand.ZoomOut),
             new(InputGesture.KeyDown(PlotKey.Home), ModifierKeys.None, HitAreaKind.All, ViewCommand.Reset),
+            new(InputGesture.KeyDown(PlotKey.D1), ModifierKeys.None, HitAreaKind.All, ViewCommand.ViewTop),
+            new(InputGesture.KeyDown(PlotKey.D2), ModifierKeys.None, HitAreaKind.All, ViewCommand.ViewFront),
+            new(InputGesture.KeyDown(PlotKey.D3), ModifierKeys.None, HitAreaKind.All, ViewCommand.ViewSide),
+            new(InputGesture.KeyDown(PlotKey.D4), ModifierKeys.None, HitAreaKind.All, ViewCommand.ViewIsometric),
             new(InputGesture.KeyDown(PlotKey.Escape), ModifierKeys.None, HitAreaKind.All, ViewCommand.CancelTool),
             new(InputGesture.KeyDown(PlotKey.Escape), ModifierKeys.None, HitAreaKind.All, ViewCommand.ClearSelection),
             new(InputGesture.KeyDown(PlotKey.Escape), ModifierKeys.None, HitAreaKind.All, ViewCommand.ClearMeasurement),
@@ -454,7 +499,7 @@ public sealed class InteractionOptions
         set => _wheelZoomFactor = Check(value, double.IsFinite(value) && value > 1, "The factor is finite and above 1.");
     }
 
-    /// <summary>Gets or sets the share of the view's width an arrow key pans: finite, above 0, at most 1. 0.1 by default.</summary>
+    /// <summary>Gets or sets the share of the view's width, or of the panel's in three dimensions, an arrow key pans: finite, above 0, at most 1. 0.1 by default.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The value is not in (0, 1].</exception>
     public double KeyPanFraction
     {

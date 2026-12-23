@@ -25,14 +25,18 @@ internal sealed partial class PlotPlan
     private ScaleRange _fittedY = ScaleRange.None;
     private bool _rangesDue;
 
+    // Whether a layout took the ranges since the mapping last changed.
+    private bool _ranged;
+
     /// <summary>
     /// Gets each panel's full range, after nice (rows I1a, I1b, C4b): what its axes show with no view and no latest range. Each
-    /// learning updates every axis, one with a view included.
+    /// learning updates every axis, one with a view included. A panel in three dimensions has its z, and no camera, which is no
+    /// range of the data. None from a change of the mapping until the layout after it.
     /// </summary>
     internal ReadOnlySpan<PanelDomains> Full => _full;
 
-    /// <summary>Gets each panel's domains with no view (row C4b): <see cref="Full"/>, or the latest range while x follows one.</summary>
-    internal ReadOnlySpan<PanelDomains> Home => _home;
+    /// <summary>Gets each panel's domains with no view (row C4b): <see cref="Full"/>, or the latest range while x follows one, and the spec's camera.</summary>
+    internal ReadOnlySpan<PanelDomains> Home => _ranged ? _home : [];
 
     /// <summary>Sets what the axes with no view show from the next <see cref="Prepare"/> on (row C4b). The plot does not learn again.</summary>
     internal void SetFollows(in FollowRule rule)
@@ -50,7 +54,9 @@ internal sealed partial class PlotPlan
     private PanelDomains Unviewed(PlotSpec spec, PlotPanel panel)
     {
         var found = false;
-        var all = new PanelDomains(panel.LearnedX, panel.LearnedY, panel.LearnedX2, panel.LearnedY2);
+        var all = spec.Coord is Cartesian3DCoordSpec space
+            ? PanelDomains.OfSpace(panel.LearnedX, panel.LearnedY, panel.LearnedZ, space.Camera)
+            : new PanelDomains(panel.LearnedX, panel.LearnedY, panel.LearnedX2, panel.LearnedY2);
         if (!TryLatest(spec, panel, out var x))
         {
             return all;
@@ -255,13 +261,14 @@ internal sealed partial class PlotPlan
     /// </summary>
     private void TakeRanges(PlotSpec spec)
     {
-        var renew = _rangesDue || _full.Length != _panels.Length;
-        _rangesDue = false;
+        var renew = _rangesDue || !_ranged;
+        (_rangesDue, _ranged) = (false, true);
         if (_full.Length != _panels.Length)
         {
             (_full, _home) = (new PanelDomains[_panels.Length], new PanelDomains[_panels.Length]);
             _full.AsSpan().Fill(PanelDomains.None);
             _home.AsSpan().Fill(PanelDomains.None);
+            renew = true;
         }
 
         for (var p = 0; p < _panels.Length; p++)
@@ -270,6 +277,14 @@ internal sealed partial class PlotPlan
             var (drawn, home, oldFull, oldHome) = (_learned[p], _unviewed[p], _full[p], _home[p]);
             var x = Range(guide.X, first.X, panel.LearnedX, drawn.X, home.X, 1, _full[0].X, oldFull.X, _home[0].X, oldHome.X);
             var y = Range(guide.Y, first.Y, panel.LearnedY, drawn.Y, home.Y, 2, _full[0].Y, oldFull.Y, _home[0].Y, oldHome.Y);
+            if (spec.Coord is Cartesian3DCoordSpec space)
+            {
+                var z = Range(guide.Z, first.Z, panel.LearnedZ, drawn.Z, home.Z, 4, _full[0].Z, oldFull.Z, _home[0].Z, oldHome.Z);
+                _full[p] = PanelDomains.OfSpace(x.Full, y.Full, z.Full, camera: null);
+                _home[p] = PanelDomains.OfSpace(x.Home, y.Home, z.Home, space.Camera);
+                continue;
+            }
+
             var x2 = spec.ScaleX2 is null
                 ? (Full: oldFull.X2, Home: oldHome.X2)
                 : Range(guide.X2, first.X2, panel.LearnedX2, drawn.X2, home.X2, 4, _full[0].X2, oldFull.X2, _home[0].X2, oldHome.X2);

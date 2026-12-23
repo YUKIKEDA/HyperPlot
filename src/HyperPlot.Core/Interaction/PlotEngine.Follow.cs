@@ -23,23 +23,30 @@ public sealed partial class PlotEngine
     /// panel, can end at a slightly other range. Allocates nothing.
     /// </summary>
     /// <param name="panel">The panel.</param>
-    /// <param name="axis">One axis; a secondary flag with no secondary scale asks for its primary.</param>
+    /// <param name="axis">
+    /// One axis; a secondary flag with no secondary scale asks for its primary. z is an axis of a panel in three dimensions alone.
+    /// </param>
     /// <returns>The range; its ends are NaN while the plot's first layers are being made or the plot has no room to draw.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="axis"/> is not one axis, or the panel is not drawn.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="axis"/> is not one axis the panel can have, or the panel is not drawn.</exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame, or the call comes from another thread.</exception>
     /// <exception cref="ObjectDisposedException">The engine was disposed.</exception>
     public ViewRange FullRange(PanelId panel, ViewAxes axis)
     {
         CheckPanel(panel);
-        var full = _states[panel.Plot].Full[panel.Panel];
+        var (full, space) = (_states[panel.Plot].Full[panel.Panel], IsSpace(panel));
         return ViewRange.FromScale(
             WithScales(panel.Plot, axis) switch
             {
                 ViewAxes.X => full.X,
                 ViewAxes.Y => full.Y,
-                ViewAxes.X2 => full.X2,
-                ViewAxes.Y2 => full.Y2,
-                _ => throw new ArgumentOutOfRangeException(nameof(axis), axis, "The axis is one of x, y, and the secondary x and y."),
+                ViewAxes.X2 when !space => full.X2,
+                ViewAxes.Y2 when !space => full.Y2,
+                ViewAxes.Z when space => full.Z,
+                _ => throw new ArgumentOutOfRangeException(
+                    nameof(axis),
+                    axis,
+                    "The axis is one of x, y, and the secondary x and y, or z in three dimensions."
+                ),
             }
         );
     }
@@ -67,6 +74,13 @@ public sealed partial class PlotEngine
         CheckAxes(axes);
         axes = WithScales(panel.Plot, axes);
         var target = _states[panel.Plot].Target[panel.Panel];
+        if (IsSpace(panel))
+        {
+            return ((axes & ViewAxes.X) == 0 || PlotPlan.IsNone(target.X))
+                && ((axes & ViewAxes.Y) == 0 || PlotPlan.IsNone(target.Y))
+                && ((axes & ViewAxes.Z) == 0 || PlotPlan.IsNone(target.Z));
+        }
+
         return ((axes & ViewAxes.X) == 0 || PlotPlan.IsNone(target.X))
             && ((axes & ViewAxes.Y) == 0 || PlotPlan.IsNone(target.Y))
             && ((axes & ViewAxes.X2) == 0 || PlotPlan.IsNone(target.X2))
@@ -86,12 +100,16 @@ public sealed partial class PlotEngine
         var target = state.Target[panel.Panel];
         var home = Resolve(panel.Plot, panel.Panel, target);
         state.Target.CopyTo(state.Work, 0);
-        state.Work[panel.Panel] = new PanelDomains(
-            (axes & ViewAxes.X) != 0 && PlotPlan.IsNone(target.X) ? home.X : target.X,
-            (axes & ViewAxes.Y) != 0 && PlotPlan.IsNone(target.Y) ? home.Y : target.Y,
-            (axes & ViewAxes.X2) != 0 && PlotPlan.IsNone(target.X2) ? home.X2 : target.X2,
-            (axes & ViewAxes.Y2) != 0 && PlotPlan.IsNone(target.Y2) ? home.Y2 : target.Y2
-        );
+        var x = (axes & ViewAxes.X) != 0 && PlotPlan.IsNone(target.X) ? home.X : target.X;
+        var y = (axes & ViewAxes.Y) != 0 && PlotPlan.IsNone(target.Y) ? home.Y : target.Y;
+        state.Work[panel.Panel] = IsSpace(panel)
+            ? PanelDomains.OfSpace(x, y, (axes & ViewAxes.Z) != 0 && PlotPlan.IsNone(target.Z) ? home.Z : target.Z, target.Camera)
+            : new PanelDomains(
+                x,
+                y,
+                (axes & ViewAxes.X2) != 0 && PlotPlan.IsNone(target.X2) ? home.X2 : target.X2,
+                (axes & ViewAxes.Y2) != 0 && PlotPlan.IsNone(target.Y2) ? home.Y2 : target.Y2
+            );
         Share(panel.Plot, panel.Panel, state.Work);
         Apply(panel.Plot, animate: false, HistoryMode.Push);
     }
@@ -100,7 +118,7 @@ public sealed partial class PlotEngine
     {
         if ((axes & ViewAxes.All) == 0 || (axes & ~ViewAxes.All) != 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(axes), axes, "The axes are one or more of x, y, and the secondary x and y.");
+            throw new ArgumentOutOfRangeException(nameof(axes), axes, "The axes are one or more of x, y, the secondary x and y, and z.");
         }
     }
 
