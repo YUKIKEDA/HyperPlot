@@ -43,9 +43,9 @@ public sealed class HoverTool : IPlotTool
 
     /// <summary>
     /// Gets or sets what each series looks for, or <see langword="null"/>, the default, for what suits each layer: a line or
-    /// a step with a <see cref="LineLayerSpec.Group"/> answers with the one series whose point lies nearest the pointer within
-    /// <see cref="Radius"/>, and every other layer as in <see cref="HitMode.X"/>. A mode set here holds for every layer, and
-    /// each series answers.
+    /// a step with a <see cref="LineLayerSpec.Group"/> answers with the one series whose line, as drawn between its points,
+    /// lies nearest the pointer within <see cref="Radius"/>, and with the row of the nearer end of the piece of line found; every
+    /// other layer answers as in <see cref="HitMode.X"/>. A mode set here holds for every layer, and each series answers.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The value is not null and not a named <see cref="HitMode"/>.</exception>
     public HitMode? Mode
@@ -81,9 +81,9 @@ public sealed class HoverTool : IPlotTool
 
     /// <summary>
     /// Gets or sets what writes the tooltip, or null for the default: a line a hit, "name: x, y", the name the layer's label
-    /// or its geom, the values in the format of their axes' tick labels. A line or a step split into series adds the names of
-    /// the series' categories to the name, "name (color, group): x, y": the one of its <see cref="LayerSpec.ColorBy"/>, then
-    /// the one of its <see cref="LineLayerSpec.Group"/>. Pass a static lambda or a method group.
+    /// or its geom, the values in the format of their axes' tick labels. A layer split into series adds the names of the series'
+    /// categories to the name, "name (color, group): x, y": the one of its <see cref="LayerSpec.ColorBy"/> or
+    /// <see cref="LayerSpec.FillBy"/>, then the one of its <see cref="LineLayerSpec.Group"/>. Pass a static lambda or a method group.
     /// </summary>
     public TooltipFormatter? TooltipFormat { get; set; }
 

@@ -14,8 +14,8 @@ internal sealed partial class PlotPlan
     /// Answers a hit test at a pixel of a panel as last drawn (design §6.3): each layer that answers adds its series' hits, in
     /// the spec's order, on its own pair of scales. A layer that failed or draws nothing yet answers nothing; one that draws
     /// an older version answers provisionally. A density's bins come after the points of every layer (row R3c, Issue #471
-    /// Decision 15). A <paramref name="mode"/> of null is a hover's default (design §6.5, Issue #840 Decision 16): a layer with
-    /// a Group answers with its one series nearest the cursor within the radius, and every other layer in
+    /// Decision 15). A <paramref name="mode"/> of null is a hover's default (design §6.5, Issue #840 Decisions 16 and 17): a layer
+    /// with a Group answers with its one line nearest the cursor within the radius, and every other layer in
     /// <see cref="HitMode.X"/>. Returns the hits found, written or not. Allocates nothing once warm.
     /// </summary>
     internal int HitTest(int plot, int panel, Vector2 pixel, float radius, HitMode? mode, Span<SeriesHit> results)

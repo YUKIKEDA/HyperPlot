@@ -78,6 +78,12 @@ internal ref struct HitScan
     /// </summary>
     public float Radius { get; private set; }
 
+    /// <summary>
+    /// Gets a value indicating whether the layer answers with its nearest hit alone: a line's or a step's series then
+    /// measures to the line it draws, not to its points (design §6.5, Issue #840 Decision 17).
+    /// </summary>
+    public readonly bool NearestOnly => _nearestOnly;
+
     /// <summary>Gets the cursor's pixel along the layer's x axis.</summary>
     public double Along { get; }
 
@@ -239,6 +245,38 @@ internal ref struct HitScan
     /// (Issue #337 Decision 5).
     /// </summary>
     public void Series(int series, Column x, Column y, RowRange rows, bool derived) => Series(series, x, y, rows, derived, null, sided: false);
+
+    /// <summary>
+    /// Answers for one series of a line, or of a step with its <paramref name="step"/>, over a Y column's pyramid: as
+    /// <see cref="Series(int, Column, Column, RowRange, bool)"/> does, unless the layer answers with its nearest hit alone. Then
+    /// the distance is the one to the line itself, the segments between neighboring rows or a step's treads and risers, and
+    /// the row is the nearer end of the segment found, the first of two as near (design §6.5, Issue #840 Decision 17). A NaN
+    /// or a value that does not map breaks the line, and a row with no neighbor draws nothing and answers nothing.
+    /// </summary>
+    public void Line(int series, Column x, Column y, RowRange rows, StepMode? step)
+    {
+        if (!_nearestOnly)
+        {
+            Series(series, x, y, rows, derived: false);
+            return;
+        }
+
+        var (start, end) = (rows.Start, rows.EndIn(Math.Min(x.Length, y.Length)));
+        if (end - start < 2 || _store.Find(y) is not { } pyramid)
+        {
+            return;
+        }
+
+        // The rows within the radius along, and one more on each side: a segment may cross the radius with both ends outside.
+        var (a, b) = (RowAt(x, Along - Radius, start, end), RowAt(x, Along + Radius, start, end));
+        var (first, last) = (Math.Max(Math.Min(a, b) - 1, start), Math.Min(Math.Max(a, b), end - 1));
+        var (best, bestRow, provisional) = ((double)Radius, -1L, false);
+        NearestSegment(pyramid, x, y, first, last, step, ref best, ref bestRow, ref provisional);
+        if (bestRow >= 0)
+        {
+            Add(series, bestRow, ValueOf(X, x, bestRow), y.DifferenceAt(bestRow, 0), best, derived: false, provisional);
+        }
+    }
 
     /// <summary>
     /// Answers for one side of a stacked group's piece of area (design §6.3, Issue #361): its outer edge, as
@@ -826,6 +864,32 @@ internal ref struct HitScan
         return axis.Transform is null ? origin + d : d;
     }
 
+    /// <summary>
+    /// Returns the pixel distance from the cursor to what a line draws between two points given along and across: the segment,
+    /// or a step's tread and riser, <paramref name="middle"/> being where <see cref="StepMode.Middle"/> turns (design §5.5.3).
+    /// The ends are finite.
+    /// </summary>
+    public readonly double SegmentDistance((double Along, double Across) from, (double Along, double Across) to, double middle, StepMode? step)
+    {
+        switch (step)
+        {
+            case StepMode.After:
+                return Math.Min(Box(from.Along, to.Along, from.Across, from.Across), Box(to.Along, to.Along, from.Across, to.Across));
+            case StepMode.Before:
+                return Math.Min(Box(from.Along, from.Along, from.Across, to.Across), Box(from.Along, to.Along, to.Across, to.Across));
+            case StepMode.Middle:
+                return Math.Min(
+                    Box(middle, middle, from.Across, to.Across),
+                    Math.Min(Box(from.Along, middle, from.Across, from.Across), Box(middle, to.Along, to.Across, to.Across))
+                );
+            default:
+                var (dx, dy) = (to.Along - from.Along, to.Across - from.Across);
+                var squared = (dx * dx) + (dy * dy);
+                var t = squared > 0 ? Math.Clamp((((Along - from.Along) * dx) + ((Across - from.Across) * dy)) / squared, 0, 1) : 0;
+                return Distance(from.Along + (t * dx), from.Across + (t * dy));
+        }
+    }
+
     /// <summary>Returns the pixel distance from the cursor to the point given along and across.</summary>
     public readonly double Distance(double along, double across) =>
         Math.Sqrt(((along - Along) * (along - Along)) + ((across - Across) * (across - Across)));
@@ -1099,6 +1163,78 @@ internal ref struct HitScan
         Nearest(pyramid, x, y, start, middle, gap, ref best, ref bestRow, ref provisional);
         Nearest(pyramid, x, y, middle, end, gap, ref best, ref bestRow, ref provisional);
     }
+
+    /// <summary>
+    /// Finds the segment between neighboring rows of [first, last] nearest the cursor, closer than <paramref name="best"/>, and
+    /// its nearer end (Issue #840 Decision 17). As <see cref="Nearest"/>, a range whose box on the screen, which holds its
+    /// segments, cannot come closer by more than half a pixel is skipped, so the line found is within half a pixel of the
+    /// nearest; two halves share their middle row, whose segments go to one each.
+    /// </summary>
+    private readonly void NearestSegment(
+        PlotPyramid pyramid,
+        Column x,
+        Column y,
+        long first,
+        long last,
+        StepMode? step,
+        ref double best,
+        ref long bestRow,
+        ref bool provisional
+    )
+    {
+        if (first >= last || !pyramid.TryExtremes(first, last + 1, out var min, out var minRow, out var max, out var maxRow, ref provisional))
+        {
+            return;
+        }
+
+        var (x0, x1) = (PixelOfRow(X, x, first), PixelOfRow(X, x, last));
+        var (p0, p1) = (PixelOfValue(Y, min), PixelOfValue(Y, max));
+        if (Box(x0, x1, p0, p1) >= (bestRow >= 0 ? best - Tolerance : best))
+        {
+            return;
+        }
+
+        if (last - first > ScanRows)
+        {
+            // A box whose diagonal is within the tolerance: its extremes stand for its line, as near as the tolerance.
+            if (((x1 - x0) * (x1 - x0)) + ((p1 - p0) * (p1 - p0)) <= Tolerance * Tolerance)
+            {
+                Closer(Distance(PixelOfRow(X, x, minRow), p0), minRow, ref best, ref bestRow);
+                Closer(Distance(PixelOfRow(X, x, maxRow), p1), maxRow, ref best, ref bestRow);
+                return;
+            }
+
+            var half = first + ((last - first) / 2);
+            NearestSegment(pyramid, x, y, first, half, step, ref best, ref bestRow, ref provisional);
+            NearestSegment(pyramid, x, y, half, last, step, ref best, ref bestRow, ref provisional);
+            return;
+        }
+
+        var origin = X.Transform is null ? X.Domain.Origin : 0;
+        var fromX = x.DifferenceAt(first, origin);
+        var from = (Along: PixelOf(X, fromX), Across: PixelOfValue(Y, y.DifferenceAt(first, 0)));
+        for (var row = first + 1; row <= last; row++)
+        {
+            var toX = x.DifferenceAt(row, origin);
+            var to = (Along: PixelOf(X, toX), Across: PixelOfValue(Y, y.DifferenceAt(row, 0)));
+            if (double.IsFinite(from.Along) && double.IsFinite(from.Across) && double.IsFinite(to.Along) && double.IsFinite(to.Across))
+            {
+                // A step turns in the middle of the two x in data units, as it is drawn.
+                var middle = step == StepMode.Middle ? PixelOf(X, (fromX + toX) / 2) : 0;
+                var distance = SegmentDistance(from, to, middle, step);
+                if (distance < best)
+                {
+                    (best, bestRow) = (distance, Nearer(from, to) ? row : row - 1);
+                }
+            }
+
+            (from, fromX) = (to, toX);
+        }
+    }
+
+    /// <summary>Returns whether the second of a segment's two ends lies nearer the cursor: of ends as near, the first does.</summary>
+    public readonly bool Nearer((double Along, double Across) first, (double Along, double Across) second) =>
+        Distance(second.Along, second.Across) < Distance(first.Along, first.Across);
 }
 
 /// <summary>A bar series' columns and placing for a hit test (row I2c): its x, its low end or none, its value, and its span.</summary>

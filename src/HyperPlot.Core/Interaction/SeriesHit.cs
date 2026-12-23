@@ -31,7 +31,10 @@ public enum HitMode
 /// </param>
 /// <param name="X">The row's x, in the data units of the layer's x scale.</param>
 /// <param name="Y">The row's y, in the data units of the layer's y scale.</param>
-/// <param name="Distance">The distance from the cursor to the point on the screen, in pixels.</param>
+/// <param name="Distance">
+/// The distance from the cursor to the point on the screen, in pixels; to the line itself for the nearest line of a layer
+/// with a Group, which a hover answers with by default (design §6.5).
+/// </param>
 /// <param name="Derived">Whether <paramref name="Row"/> is a row of a stat's derived table, which has no row of the plot's table.</param>
 /// <param name="Provisional">Whether the answer comes from indexes still being built (invariant 4): a later one may differ.</param>
 /// <param name="Count">

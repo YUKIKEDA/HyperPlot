@@ -1136,7 +1136,7 @@ internal abstract class LayerPlan
 
     /// <summary>
     /// Returns the names of the categories a series of the layer's hits was split by, for the hover's tooltip (design §6.5,
-    /// Issue #840 Decision 15): its ColorBy's and its Group's, each null when it has none. Allocates nothing.
+    /// Issue #840 Decisions 15 and 18): its color's and its Group's, each null when it has none. Allocates nothing.
     /// </summary>
     internal virtual (string? Color, string? Group) HitNames(int series) => default;
 

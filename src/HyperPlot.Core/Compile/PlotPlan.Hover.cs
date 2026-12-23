@@ -302,8 +302,8 @@ internal sealed partial class PlotPlan
 
     /// <summary>
     /// Writes a hover's default tooltip (design §6.5, Issue #347 Decision 4): a line a hit, "name: x, y", the name the layer's
-    /// label or its geom, the values in the format of their axes' tick labels; a line feed between two. A line or a step split
-    /// into series adds its categories' names, "name (color, group): x, y" (Issue #840 Decision 15). Returns the characters
+    /// label or its geom, the values in the format of their axes' tick labels; a line feed between two. A layer split into
+    /// series adds its categories' names, "name (color, group): x, y" (Issue #840 Decisions 15 and 18). Returns the characters
     /// written, as many as fit. Allocates nothing.
     /// </summary>
     internal int WriteTooltip(ReadOnlySpan<SeriesHit> hits, Span<char> destination)

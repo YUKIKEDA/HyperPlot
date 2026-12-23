@@ -22,7 +22,7 @@ internal sealed class LinePlan : LayerPlan
 
     public override LayerReadiness Poll(LayerIndexes indexes) => indexes.XStats(Columns[0]);
 
-    internal override void Hit(ref HitScan scan) => scan.Series(0, Columns[0], Columns[1], Rows, derived: false);
+    internal override void Hit(ref HitScan scan) => scan.Line(0, Columns[0], Columns[1], Rows, step: null);
 
     internal override Color HitColor(int series) => Stroke(((LineLayerSpec)Spec).Style).Color;
 
@@ -60,7 +60,7 @@ internal sealed class StepPlan : LayerPlan
 
     public override LayerReadiness Poll(LayerIndexes indexes) => indexes.XStats(Columns[0]);
 
-    internal override void Hit(ref HitScan scan) => scan.Series(0, Columns[0], Columns[1], Rows, derived: false);
+    internal override void Hit(ref HitScan scan) => scan.Line(0, Columns[0], Columns[1], Rows, ((StepLayerSpec)Spec).Mode);
 
     internal override Color HitColor(int series) => Stroke(((StepLayerSpec)Spec).Style).Color;
 

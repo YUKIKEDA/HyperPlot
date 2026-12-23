@@ -7,94 +7,216 @@ using HyperPlot.Testing;
 namespace HyperPlot.Tests;
 
 /// <summary>
-/// The hover over lines split into series (design §6.5, row R3g, Issue #840 Decisions 15 and 16): the default hover answers
-/// for a layer with a Group with its nearest series alone, and the tooltip names the categories of a line's or a step's
-/// series.
+/// The hover over layers split into series (design §6.5, row R3g, Issue #840 Decisions 15 to 18): the default hover answers
+/// for a layer with a Group with its nearest line alone, and the tooltip names the categories of a layer's series.
 /// </summary>
 public sealed class GroupHoverTests
 {
     private static readonly PanelId Panel = new(0, 0);
 
     /// <summary>
-    /// The default hover of a layer with a Group is the point nearest the pointer of all its series, within the radius, and
-    /// nothing when none lies there (Issue #840 Decision 16).
+    /// The default hover of a layer with a Group is the line nearest the pointer of all its series, within the radius, as it
+    /// is drawn between the points, with the row of the nearer end of the segment found; nothing when no line lies there
+    /// (Issue #840 Decisions 16 and 17).
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - A line or a step of 40 groups of 36 seeded rows, their rows in runs, which the layer reads in place, or mixed, which
-    ///   it gathers; with a color category of its own a row, or none. 640 × 360; the radius 12 DIPs.
+    /// - A line, or a step of each mode, of 9 groups of 14 seeded rows, their rows in runs, which the layer reads in place, or
+    ///   mixed, which it gathers; with a color category of its own a row, or none; every sixth y NaN, or none. The points lie
+    ///   about 50 pixels apart, some past each side of the panel. 640 × 360; the radius 6 DIPs. x linear, or a power of ten on a
+    ///   log scale.
     ///
     /// Steps:
-    /// - Move to 60 seeded pixels of the panel.
+    /// - Move to 150 seeded pixels of the panel, and onto each point in the panel with no neighbor.
     ///
     /// Expected:
-    /// - The hover holds one hit where a loop over the table's rows, mapped to pixels, finds a row nearer than 12 pixels, and
-    ///   none elsewhere: that row, its x and y, and its series' number (the color times 40 plus the group). Both cases occur,
-    ///   and so do pixels with more than one series in the radius.
+    /// - The hover holds one hit where a loop over the pieces drawn between neighboring rows finds one nearer than 6 pixels,
+    ///   and none elsewhere: the distance to that piece, the row of its nearer end with its x and y, and its series' number
+    ///   (the color times 9 plus the group).
+    /// - The cases include no hit, a hit with no point within the radius, and an answered row past the panel; with NaN, a
+    ///   pointer on a point with no neighbor, and a straight line across the gap within the radius of a pointer with no hit.
     /// </remarks>
     [Theory]
-    [InlineData("line", false, false)]
-    [InlineData("line", true, false)]
-    [InlineData("line", true, true)]
-    [InlineData("step", false, true)]
-    [InlineData("step", true, false)]
-    public void Default_AnswersTheNearestSeriesOfAGroupedLayer(string geom, bool mixed, bool colored)
+    [InlineData("line", false, false, false, false)]
+    [InlineData("line", true, true, true, false)]
+    [InlineData("line", false, false, true, true)]
+    [InlineData("After", false, true, false, false)]
+    [InlineData("After", true, false, true, true)]
+    [InlineData("Before", true, false, true, false)]
+    [InlineData("Middle", false, false, true, false)]
+    [InlineData("Middle", true, true, false, true)]
+    public void Default_AnswersTheNearestLineOfAGroupedLayer(string geom, bool mixed, bool colored, bool gaps, bool log)
     {
-        const int Groups = 40;
-        const int Rows = 36;
-        const float Radius = 12;
+        const int Groups = 9;
+        const int Rows = 14;
+        const float Radius = 6;
         var random = new Random(866);
-        var n = Groups * Rows;
-        var group = Enumerable.Range(0, n).Select(i => mixed ? (i * 7) % Groups : i / Rows).ToArray();
-        var place = Enumerable.Range(0, n).Select(i => mixed ? i / Groups : i % Rows).ToArray();
+        const int N = Groups * Rows;
+        var group = Enumerable.Range(0, N).Select(i => mixed ? (i * 7) % Groups : i / Rows).ToArray();
+        var place = Enumerable.Range(0, N).Select(i => mixed ? i / Groups : i % Rows).ToArray();
         var color = group.Select(g => g % 3).ToArray();
-        var xs = place.Select(p => (p + 0.5) * 100 / Rows).ToArray();
-        var ys = Enumerable.Range(0, n).Select(_ => random.NextDouble() * 40).ToArray();
+        var places = place.Select(p => p + (random.NextDouble() * 0.8)).ToArray();
+        var xs = places.Select(p => log ? Math.Pow(10, p / 4) : p).ToArray();
+        var ys = Enumerable.Range(0, N).Select(i => gaps && random.Next(6) == 0 ? double.NaN : (random.NextDouble() * 60) - 10).ToArray();
         using var x = Column.Wrap(xs);
         using var y = Column.Wrap(ys);
         var table = DataTable.Create().Add("x", x).Add("y", y).Add("g", Categories(group, "g", Groups)).Add("k", Categories(color, "k", 3)).Build();
-        using var hover = new Hovering(
-            Spec(
-                table,
-                Layer(
-                    geom,
-                    table.Col<double>("x"),
-                    table.Col<double>("y"),
-                    group: table.Cat("g").ToColumnRef(),
-                    color: colored ? table.Cat("k").ToColumnRef() : null
-                )
-            )
+        var layer = Layer(
+            geom == "line" ? geom : "step",
+            table.Col<double>("x"),
+            table.Col<double>("y"),
+            table.Cat("g").ToColumnRef(),
+            colored ? table.Cat("k").ToColumnRef() : null
         );
+        var mode = geom == "line" ? (StepMode?)null : Enum.Parse<StepMode>(geom);
+        layer = layer is StepLayerSpec step ? step with { Mode = mode!.Value } : layer;
+        ScaleSpec scale = log ? Scale.Log().WithDomain(Math.Pow(10, 0.5), Math.Pow(10, 2.8)) : Scale.Linear().WithDomain(2, 11.2);
+        using var hover = new Hovering(Spec(table, layer) with { ScaleX = scale });
         hover.Tool.Radius = Radius;
         var engine = hover.Engine;
-        var pixels = Enumerable.Range(0, n).Select(i => hover.PixelOf(xs[i], ys[i])).ToArray();
         var guide = engine.Plan!.Guides.PanelAt(0);
-        var (found, none, several) = (0, 0, 0);
-        for (var k = 0; k < 60; k++)
+        var pixels = Enumerable.Range(0, N).Select(i => hover.PixelOf(OnScale(xs[i]), ys[i])).ToArray();
+
+        // The rows of each series in their order, joined to the one before; a piece is the corners drawn between the two.
+        var joined = Enumerable
+            .Range(0, Groups)
+            .Select(g => Enumerable.Range(0, N).Where(i => group[i] == g).ToArray())
+            .SelectMany(rows => rows.Zip(rows.Skip(1)))
+            .Where(ends => !double.IsNaN(ys[ends.First]) && !double.IsNaN(ys[ends.Second]))
+            .Select(ends => (ends.First, ends.Second, Corners: Corners(ends.First, ends.Second)))
+            .ToArray();
+        var across = Enumerable
+            .Range(0, Groups)
+            .Select(g => Enumerable.Range(0, N).Where(i => group[i] == g && !double.IsNaN(ys[i])).ToArray())
+            .SelectMany(rows => rows.Zip(rows.Skip(1)))
+            .Where(ends => !joined.Any(j => (j.First, j.Second) == ends))
+            .ToArray();
+        var alone = Enumerable.Range(0, N).Where(i => !double.IsNaN(ys[i]) && !joined.Any(j => j.First == i || j.Second == i)).ToArray();
+        var panel = new Vector4(guide.Left + 1, guide.Top + 1, guide.Left + guide.Width - 1, guide.Top + guide.Height - 1);
+        var pointers = Enumerable
+            .Range(0, 150)
+            .Select(_ => new Vector2(panel.X + (random.NextSingle() * (panel.Z - panel.X)), panel.Y + (random.NextSingle() * (panel.W - panel.Y))))
+            .Concat(alone.Select(i => pixels[i]).Where(Inside))
+            .ToArray();
+        var (none, noPoint, outside, gap) = (0, 0, 0, 0);
+        foreach (var at in pointers)
         {
-            var at = new Vector2(
-                guide.Left + 1 + (random.NextSingle() * (guide.Width - 2)),
-                guide.Top + 1 + (random.NextSingle() * (guide.Height - 2))
-            );
             hover.MoveTo(at);
-            var near = Enumerable.Range(0, n).Where(i => Vector2.Distance(pixels[i], at) < Radius).ToArray();
-            if (near.Length == 0)
+            var near = joined.MinBy(j => Distance(j.Corners, at));
+            var distance = Distance(near.Corners, at);
+            if (distance >= Radius)
             {
                 Assert.Equal(0, engine.Hover.Length);
                 none++;
+                gap += across.Any(ends => Distance(Corners(ends.First, ends.Second), at) < Radius) ? 1 : 0;
                 continue;
             }
 
-            var row = near.MinBy(i => Vector2.Distance(pixels[i], at));
+            var row = Vector2.Distance(pixels[near.Second], at) < Vector2.Distance(pixels[near.First], at) ? near.Second : near.First;
             var hit = Assert.Single(engine.Hover.ToArray());
             Assert.Equal((row, xs[row], ys[row]), ((int)hit.Row, hit.X, hit.Y));
             Assert.Equal(group[row] + (colored ? color[row] * Groups : 0), hit.Series);
-            Assert.Equal(Vector2.Distance(pixels[row], at), hit.Distance, 0.01f);
-            found++;
-            several += near.Select(i => group[i]).Distinct().Count() > 1 ? 1 : 0;
+            Assert.Equal(distance, hit.Distance, 0.01f);
+            noPoint += pixels.All(p => !(Vector2.Distance(p, at) < Radius)) ? 1 : 0;
+            outside += Inside(pixels[row]) ? 0 : 1;
         }
 
-        Assert.True(found > 0 && none > 0 && several > 0, $"found {found}, none {none}, several series in the radius {several}");
+        Assert.True(none > 0 && noPoint > 0 && outside > 0, $"none {none}, no point in the radius {noPoint}, rows past the panel {outside}");
+        Assert.True(!gaps || (gap > 0 && pointers.Length > 150), $"pointers on a gap {gap}, points alone {pointers.Length - 150}");
+
+        // A view's values are the scale's: the exponent on a log scale.
+        double OnScale(double value) => log ? Math.Log10(value) : value;
+
+        bool Inside(Vector2 p) => p.X >= panel.X && p.Y >= panel.Y && p.X <= panel.Z && p.Y <= panel.W;
+
+        Vector2[] Corners(int a, int b)
+        {
+            var (from, to) = (pixels[a], pixels[b]);
+            var middle = hover.PixelOf(OnScale((xs[a] + xs[b]) / 2), 0).X;
+            return mode switch
+            {
+                StepMode.After => [from, new(to.X, from.Y), to],
+                StepMode.Before => [from, new(from.X, to.Y), to],
+                StepMode.Middle => [from, new(middle, from.Y), new(middle, to.Y), to],
+                _ => [from, to],
+            };
+        }
+    }
+
+    /// <summary>
+    /// Where a pixel column holds many rows, the line found is within half a pixel of the nearest (design §6.3 "HitMode",
+    /// Issue #840 Decision 17).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Two groups of 60,000 rows over about 600 pixels: a noise with gaps of 200 rows; a slope that nears the pointer with each
+    ///   row; a wave whose neighbors lie far apart in y, so that the line crosses the pointer between points. A line and a step.
+    ///   The radius 8 DIPs.
+    ///
+    /// Steps:
+    /// - Move to 25 seeded pixels, and measure every piece within 12 pixels along.
+    ///
+    /// Expected:
+    /// - One hit, at most half a pixel farther than the nearest piece and no nearer, where one is nearer than 8 pixels; none
+    ///   elsewhere. The shapes hit at least once.
+    /// </remarks>
+    [Theory]
+    [InlineData("line", "noise")]
+    [InlineData("step", "noise")]
+    [InlineData("line", "slope")]
+    [InlineData("line", "wave")]
+    [InlineData("step", "wave")]
+    public void Default_OverManyRowsAPixel_IsWithinHalfAPixel(string geom, string shape)
+    {
+        const int Rows = 60_000;
+        var random = new Random(17);
+        var xs = Enumerable.Range(0, 2 * Rows).Select(i => (i % Rows) / 6000.0).ToArray();
+        var ys = Enumerable
+            .Range(0, 2 * Rows)
+            .Select(i =>
+                shape switch
+                {
+                    "noise" => (i % 3000) < 200 ? double.NaN : 10 + (i / Rows * 12) + (random.NextDouble() * 6),
+                    "slope" => (4 * xs[i]) + (i / Rows * 5),
+                    _ => (i % 2 == 0 ? 5 : 35) + random.NextDouble(),
+                }
+            )
+            .ToArray();
+        using var x = Column.Wrap(xs);
+        using var y = Column.Wrap(ys);
+        var table = DataTable.Create().Add("x", x).Add("y", y).Add("g", Categories([.. xs.Select((_, i) => i / Rows)], "g", 2)).Build();
+        using var hover = new Hovering(Spec(table, Layer(geom, table.Col<double>("x"), table.Col<double>("y"), table.Cat("g").ToColumnRef(), null)));
+        var guide = hover.Engine.Plan!.Guides.PanelAt(0);
+        var pixels = xs.Zip(ys, (a, b) => hover.PixelOf(a, b)).ToArray();
+        var hits = 0;
+        for (var k = 0; k < 25; k++)
+        {
+            var at = new Vector2(
+                guide.Left + 20 + (random.NextSingle() * (guide.Width - 40)),
+                guide.Top + 1 + (random.NextSingle() * (guide.Height - 2))
+            );
+            hover.MoveTo(at);
+            var least = float.PositiveInfinity;
+            for (var i = 1; i < pixels.Length; i++)
+            {
+                var (a, b) = (pixels[i - 1], pixels[i]);
+                if (i % Rows != 0 && !float.IsNaN(a.Y) && !float.IsNaN(b.Y) && MathF.Abs(a.X - at.X) < 12)
+                {
+                    least = MathF.Min(least, Distance(geom == "line" ? [a, b] : [a, new(b.X, a.Y), b], at));
+                }
+            }
+
+            if (least >= 8)
+            {
+                Assert.Equal(0, hover.Engine.Hover.Length);
+                continue;
+            }
+
+            Assert.InRange(Assert.Single(hover.Engine.Hover.ToArray()).Distance, least - 0.01f, least + 0.51f);
+            hits++;
+        }
+
+        Assert.True(hits > 0);
     }
 
     /// <summary>Of two series at the same distance the default hover answers for the later one, which is drawn over the other.</summary>
@@ -187,8 +309,38 @@ public sealed class GroupHoverTests
     }
 
     /// <summary>
+    /// Between two far points of a line the default hover answers, and neither a mode the application set nor the hit test
+    /// does: they measure to the points (Issue #840 Decision 17).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Three groups of 10 rows at y = 10, 20, and 30, about 60 pixels apart; a line of it.
+    ///
+    /// Steps:
+    /// - Move to (4.4, 20), on the second line, in the default mode, then in XY; ask the engine's hit test in XY there.
+    ///
+    /// Expected:
+    /// - Default: one hit at a distance of 0, of series 1, with the row at x 4. XY and the hit test: none.
+    /// </remarks>
+    [Fact]
+    public void Default_BetweenPoints_AnswersAndASetModeDoesNot()
+    {
+        using var data = new Levels([10, 20, 30]);
+        using var hover = new Hovering(Spec(data.Table, data.Layer("line", group: "g")));
+        var at = hover.PixelOf(4.4, 20);
+        hover.MoveTo(at);
+        var hit = Assert.Single(hover.Engine.Hover.ToArray());
+        Assert.Equal((1, 14L, 4.0, 20.0), (hit.Series, hit.Row, hit.X, hit.Y));
+        Assert.Equal(0, hit.Distance, 0.01f);
+        hover.Tool.Mode = HitMode.XY;
+        hover.MoveTo(at);
+        Assert.Equal(0, hover.Engine.Hover.Length);
+        Assert.Equal(0, hover.Engine.HitTest(at, 8, HitMode.XY, new SeriesHit[4]));
+    }
+
+    /// <summary>
     /// The tooltip adds the names of the categories a line's or a step's series was split by to the layer's name: the color's,
-    /// then the group's (Issue #840 Decision 15); the other layers' lines stay as they were.
+    /// then the group's (Issue #840 Decisions 15 and 18).
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -197,7 +349,7 @@ public sealed class GroupHoverTests
     ///
     /// Steps:
     /// - Move onto the point at (4, y) and draw. The cases: a line and a step, with a label or without, split by nothing, by
-    ///   Group, by ColorBy, and by both; the same column for both; an area split by ColorBy; the default mode,
+    ///   Group, by ColorBy, and by both; the same column for both; the default mode,
     ///   and X, which lists every series.
     ///
     /// Expected:
@@ -214,7 +366,6 @@ public sealed class GroupHoverTests
     [InlineData("line", null, "g", null, 30, "line (s2): 4, 30")]
     [InlineData("line", null, null, "k", 10, "line (red): 4, 30\nline (green): 4, 20\nline (blue): 4, 10")]
     [InlineData("step", "load", null, "k", 10, "load (red): 4, 30\nload (green): 4, 20\nload (blue): 4, 10")]
-    [InlineData("area", null, null, "k", 10, "area: 4, 30\narea: 4, 20\narea: 4, 10")]
     [InlineData("X line", null, "g", null, 10, "line (s0): 4, 10\nline (s1): 4, 20\nline (s2): 4, 30")]
     public void Tooltip_NamesTheCategoriesOfALine(string geom, string? label, string? group, string? color, double y, string expected)
     {
@@ -222,6 +373,166 @@ public sealed class GroupHoverTests
         using var hover = new Hovering(Spec(data.Table, data.Layer(geom[^4..], group, color) with { Label = label }));
         hover.Tool.Mode = geom[0] == 'X' ? HitMode.X : null;
         Assert.Equal(expected, hover.TooltipAt(hover.PixelOf(4, y)));
+    }
+
+    /// <summary>
+    /// The tooltip names the color category of every geom's series, whatever the numbers its series take: two a category for a
+    /// band, an error bar, and a stack; a layer that no category splits names none (Issue #840 Decision 18).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Three series of 10 rows, x = 0 to 9, over y = 10, 20, and 30, or −10, 20, and 30; colors "blue", "green", and "red",
+    ///   numbered 2, 1, and 0. Domain of y [−20, 80].
+    ///
+    /// Steps:
+    /// - Move onto x = 4, y = 20 in HitMode.X and draw. The cases are the geoms, split by ColorBy or FillBy; a stack over a
+    ///   numeric and a categorical x, the first series below 0 or not; a mean of each x; points colored by a number.
+    ///
+    /// Expected:
+    /// - The lines of the text are the case's, in any order: those of a stack hold the sums from the last category up.
+    /// </remarks>
+    [Theory]
+    [InlineData("point", 10, "point (red): 4, 30|point (green): 4, 20|point (blue): 4, 10")]
+    [InlineData("point by number", 10, "point: 4, 10")]
+    [InlineData("area", 10, "area (red): 4, 30|area (green): 4, 20|area (blue): 4, 10")]
+    [InlineData("area stack", 10, "area (red): 4, 60|area (green): 4, 30|area (blue): 4, 10")]
+    [InlineData("area stack", -10, "area (red): 4, 50|area (green): 4, 20|area (blue): 4, -10")]
+    [InlineData("bar", 10, "bar (red): 4, 30|bar (green): 4, 20|bar (blue): 4, 10")]
+    [InlineData("bar fill", 10, "bar (red): 4, 30|bar (green): 4, 20|bar (blue): 4, 10")]
+    [InlineData("bar stack", -10, "bar (red): 4, 50|bar (green): 4, 20|bar (blue): 4, -10")]
+    [InlineData("bar category", 10, "bar (red): c4, 30|bar (green): c4, 20|bar (blue): c4, 10")]
+    [InlineData("bar stack category", -10, "bar (red): c4, 50|bar (green): c4, 20|bar (blue): c4, -10")]
+    [InlineData("band", 10, "band (red): 4, 30|band (red): 4, 32|band (green): 4, 20|band (green): 4, 22|band (blue): 4, 10|band (blue): 4, 12")]
+    [InlineData(
+        "error",
+        10,
+        "error bar (red): 4, 30|error bar (red): 4, 32|error bar (green): 4, 20|error bar (green): 4, 22|error bar (blue): 4, 10|error bar (blue): 4, 12"
+    )]
+    public void Tooltip_NamesTheColorsOfEveryGeom(string geom, double first, string expected)
+    {
+        string[] colors = ["red", "green", "blue"];
+        const int N = 30;
+        double[] levels = [first, 20, 30];
+        using var x = Column.Wrap(Enumerable.Range(0, N).Select(i => (double)(i % 10)).ToArray());
+        using var y = Column.Wrap(Enumerable.Range(0, N).Select(i => levels[i / 10]).ToArray());
+        using var top = Column.Wrap(Enumerable.Range(0, N).Select(i => levels[i / 10] + 2).ToArray());
+        var table = DataTable
+            .Create()
+            .Add("x", x)
+            .Add("y", y)
+            .Add("top", top)
+            .Add("c", Categories([.. Enumerable.Range(0, N).Select(i => i % 10)], "c", 10))
+            .Add("k", Column.Categorical([.. Enumerable.Range(0, N).Select(i => (string?)colors[2 - (i / 10)])], colors))
+            .Build();
+        var (cx, cy, k) = (table.Col<double>("x"), table.Col<double>("y"), table.Cat("k").ToColumnRef());
+        PositionSpec position = geom.Contains("stack", StringComparison.Ordinal) ? Position.Stack : Position.Identity;
+        var category = geom.EndsWith("category", StringComparison.Ordinal);
+        LayerSpec layer = geom.Split(' ')[0] switch
+        {
+            "point" => new PointLayerSpec
+            {
+                X = cx,
+                Y = cy,
+                ColorBy = geom == "point" ? k : cy,
+            },
+            "area" => new AreaLayerSpec
+            {
+                X = cx,
+                Y = cy,
+                ColorBy = k,
+                Position = position,
+            },
+            "band" => new BandLayerSpec
+            {
+                X = cx,
+                YMin = cy,
+                YMax = table.Col<double>("top"),
+                ColorBy = k,
+            },
+            "error" => new ErrorBarLayerSpec
+            {
+                X = cx,
+                YMin = cy,
+                YMax = table.Col<double>("top"),
+                ColorBy = k,
+            },
+            _ => new BarLayerSpec
+            {
+                X = category ? table.Cat("c").ToColumnRef() : cx,
+                Y = cy,
+                ColorBy = geom == "bar fill" ? null : k,
+                FillBy = geom == "bar fill" ? k : null,
+                Position = position,
+            },
+        };
+        using var hover = new Hovering(
+            Spec(table, layer) with
+            {
+                ScaleX = category ? Scale.Band() : Scale.Linear(),
+                ScaleY = Scale.Linear().WithDomain(-20, 80),
+            }
+        );
+        hover.Tool.Mode = HitMode.X;
+        var guide = hover.Engine.Plan!.Guides.PanelAt(0);
+        var at = category
+            ? new Vector2(guide.Left + (guide.Width * 0.45f), hover.PixelOf(0, 20).Y)
+            : hover.PixelOf(4, geom == "point by number" ? first : 20);
+        Assert.Equal(expected.Split('|').Order(StringComparer.Ordinal), hover.TooltipAt(at).Split('\n').Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The points of a layer on the index path are named by their color category, also when their shape splits them too; points
+    /// split by their shape alone are not named (Issue #840 Decision 18).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 131,073 seeded points, one more than the CPU path draws; colors "k0" to "k2" and shapes "s0" and "s1", mixed. The
+    ///   layer draws points, in XY with a radius of 60 DIPs.
+    ///
+    /// Steps:
+    /// - Move to the panel's middle and draw. The cases: split by the color, by the shape, and by both.
+    ///
+    /// Expected:
+    /// - 3, 2, and 6 hits, each of a series of its own, and as many lines, in the hits' order. A line names the color category
+    ///   that the hit's row holds in the table, or, split by the shape alone, none.
+    /// </remarks>
+    [Theory]
+    [InlineData(true, false, 3)]
+    [InlineData(false, true, 2)]
+    [InlineData(true, true, 6)]
+    public void Tooltip_NamesTheColorsOfIndexedPoints(bool colored, bool shaped, int series)
+    {
+        const int N = LayerPlan.MaxElements + 1;
+        var random = new Random(18);
+        var color = Enumerable.Range(0, N).Select(_ => random.Next(3)).ToArray();
+        using var x = Column.Wrap(color.Select(_ => random.NextDouble()).ToArray());
+        using var y = Column.Wrap(color.Select(_ => random.NextDouble() * 40).ToArray());
+        var table = DataTable
+            .Create()
+            .Add("x", x)
+            .Add("y", y)
+            .Add("k", Categories(color, "k", 3))
+            .Add("s", Categories([.. color.Select(_ => random.Next(2))], "s", 2))
+            .Build();
+        var layer = new PointLayerSpec
+        {
+            X = table.Col<double>("x"),
+            Y = table.Col<double>("y"),
+            ColorBy = colored ? table.Cat("k").ToColumnRef() : null,
+            ShapeBy = shaped ? table.Cat("s").ToColumnRef() : null,
+            Draw = PointDraw.Points,
+        };
+        using var hover = new Hovering(Spec(table, layer));
+        (hover.Tool.Mode, hover.Tool.Radius) = (HitMode.XY, 60);
+        var guide = hover.Engine.Plan!.Guides.PanelAt(0);
+        var lines = hover.TooltipAt(new Vector2(guide.Left + (guide.Width / 2f), guide.Top + (guide.Height / 2f))).Split('\n');
+        var hits = hover.Engine.Hover.ToArray();
+        Assert.Equal(series, hits.Select(h => h.Series).Distinct().Count());
+        Assert.Equal(series, lines.Length);
+        foreach (var (hit, line) in hits.Zip(lines))
+        {
+            Assert.StartsWith(colored ? $"point (k{color[hit.Row]}): " : "point: ", line, StringComparison.Ordinal);
+        }
     }
 
     /// <summary>The lines of a stat split by ColorBy are named too, from the stat's derived table (Issue #840 Decision 15).</summary>
@@ -339,6 +650,85 @@ public sealed class GroupHoverTests
     }
 
     /// <summary>
+    /// Over categories of x the default hover measures to the line drawn between the bands' middles too, and not across a
+    /// missing value (Issue #840 Decision 17).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Four groups of 8 rows, one a category of x, a seeded y in [0, 40]; the third y of group 0 NaN. A line, and a step of
+    ///   each mode. The radius the default 8 DIPs.
+    ///
+    /// Steps:
+    /// - Move to 100 seeded pixels, and to the middle between the points the NaN lies between.
+    ///
+    /// Expected:
+    /// - One hit where a loop over the pieces between neighboring categories finds one nearer than 8 pixels, of the row of its
+    ///   nearer end, at that distance, the later series' of two as near; none elsewhere. Both occur.
+    /// </remarks>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(StepMode.After)]
+    [InlineData(StepMode.Before)]
+    [InlineData(StepMode.Middle)]
+    public void CategoricalX_AnswersTheNearestLine(StepMode? mode)
+    {
+        const int Rows = 8;
+        const int N = 4 * Rows;
+        var random = new Random(840);
+        var ys = Enumerable.Range(0, N).Select(i => i == 2 ? double.NaN : random.NextDouble() * 40).ToArray();
+        using var y = Column.Wrap(ys);
+        var table = DataTable
+            .Create()
+            .Add("c", Categories([.. Enumerable.Range(0, N).Select(i => i % Rows)], "c", Rows))
+            .Add("y", y)
+            .Add("g", Categories([.. Enumerable.Range(0, N).Select(i => i / Rows)], "s", 4))
+            .Build();
+        var layer = Layer(mode is null ? "line" : "step", table.Cat("c").ToColumnRef(), table.Col<double>("y"), table.Cat("g").ToColumnRef(), null);
+        layer = layer is StepLayerSpec step ? step with { Mode = mode!.Value } : layer;
+        using var hover = new Hovering(Spec(table, layer) with { ScaleX = Scale.Band() });
+        var guide = hover.Engine.Plan!.Guides.PanelAt(0);
+        var pixels = ys.Select((v, i) => new Vector2(guide.Left + (((i % Rows) + 0.5f) * guide.Width / Rows), hover.PixelOf(0, v).Y)).ToArray();
+        var (none, one) = (0, 0);
+        for (var k = 0; k <= 100; k++)
+        {
+            var at =
+                k == 100
+                    ? (pixels[1] + pixels[3]) / 2
+                    : new Vector2(guide.Left + (random.NextSingle() * guide.Width), guide.Top + (random.NextSingle() * guide.Height));
+            hover.MoveTo(at);
+            var pieces = Enumerable.Range(0, N - 1).Where(i => i % Rows != Rows - 1 && !double.IsNaN(ys[i] + ys[i + 1])).ToArray();
+            var distances = pieces.Select(i => Distance(Corners(pixels[i], pixels[i + 1]), at)).ToArray();
+            var distance = distances.Min();
+            if (distance >= 8)
+            {
+                Assert.Equal(0, hover.Engine.Hover.Length);
+                none++;
+                continue;
+            }
+
+            // The risers of two series may lie over each other: the later series is drawn over.
+            var least = pieces.Where((_, i) => distances[i] <= distance + 0.001f).ToArray();
+            var near = least.First(i => i / Rows == least[^1] / Rows);
+            var hit = Assert.Single(hover.Engine.Hover.ToArray());
+            var row = Vector2.Distance(pixels[near + 1], at) < Vector2.Distance(pixels[near], at) ? near + 1 : near;
+            Assert.Equal((row, row / Rows, ys[row]), ((int)hit.Row, hit.Series, hit.Y));
+            Assert.Equal(distance, hit.Distance, 0.01f);
+            one++;
+        }
+
+        Assert.True(none > 0 && one > 0, $"none {none}, one {one}");
+
+        Vector2[] Corners(Vector2 from, Vector2 to) =>
+            mode switch
+            {
+                StepMode.After => [from, new(to.X, from.Y), to],
+                StepMode.Before => [from, new(from.X, to.Y), to],
+                StepMode.Middle => [from, new((from.X + to.X) / 2, from.Y), new((from.X + to.X) / 2, to.Y), to],
+                _ => [from, to],
+            };
+    }
+
+    /// <summary>
     /// On a panel linked by its cursor the default hover marks no series of a layer with a Group, and the others as before; a
     /// mode the application set marks every series.
     /// </summary>
@@ -428,6 +818,22 @@ public sealed class GroupHoverTests
         });
         Assert.True(moves >= 80);
         Assert.Equal(moves, single);
+    }
+
+    /// <summary>Returns the distance from a point to a polyline, by the angles at each segment's ends.</summary>
+    private static float Distance(ReadOnlySpan<Vector2> corners, Vector2 at)
+    {
+        var least = Vector2.Distance(corners[0], at);
+        for (var i = 1; i < corners.Length; i++)
+        {
+            var (a, b) = (corners[i - 1], corners[i]);
+            var side = Vector2.Normalize(b - a);
+            var between = a != b && Vector2.Dot(at - a, side) > 0 && Vector2.Dot(at - b, side) < 0;
+            var height = between ? MathF.Abs((side.X * (at.Y - a.Y)) - (side.Y * (at.X - a.X))) : Vector2.Distance(b, at);
+            least = MathF.Min(least, height);
+        }
+
+        return least;
     }
 
     private static CategoricalColumn Categories(int[] codes, string prefix, int count)

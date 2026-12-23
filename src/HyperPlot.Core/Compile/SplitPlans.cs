@@ -638,9 +638,22 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
         return SeriesColor;
     }
 
-    /// <summary>Returns the category of a line's or a step's part (Issue #840 Decision 15); the other geoms' tooltips name none.</summary>
-    internal override (string? Color, string? Group) HitNames(int series) =>
-        Spec is LineLayerSpec or StepLayerSpec ? (_categories!.Categories[series], null) : default;
+    /// <summary>
+    /// Returns the color category of a series' part (Issue #840 Decisions 15 and 18): a part's number is its category, or the
+    /// category times the shapes plus the shape's (row R3f); parts split by the shape alone name none.
+    /// </summary>
+    internal override (string? Color, string? Group) HitNames(int series)
+    {
+        foreach (var part in _parts)
+        {
+            if (_colored && part.Category >= 0 && part.Category == series / part.Plan.HitWidth)
+            {
+                return (_categories!.Categories[part.Category / Math.Max(_shapeCount, 1)], null);
+            }
+        }
+
+        return default;
+    }
 
     internal override double HitAlong(in GeomFrame.Axis x, in Interaction.SeriesHit hit)
     {
