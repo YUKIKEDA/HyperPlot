@@ -301,7 +301,8 @@ public sealed class PlotGrowthTests
     /// Preconditions:
     /// - An engine that does not wait and a pool of 1 thread; a line, and beside it rects, segments, or bars colored by a number,
     ///   of 100,000 rows, or points, raw or as a density, of 1,000,000 rows, whose pages take 4 frames to send; also points
-    ///   colored and sized by a number, whose scales have domains given (row R3d2). Drawn until the frame is not provisional.
+    ///   colored, sized, or both by a number (row R3d2), whose range every append widens, over scales that learn it and, for the
+    ///   raw points of both, over scales with domains given (Issue #876). Drawn until the frame is not provisional.
     ///
     /// Steps:
     /// - Append 2,000 rows before every second frame, the elements past 131,072, until the layer was replaced 6 times.
@@ -309,30 +310,40 @@ public sealed class PlotGrowthTests
     /// Expected:
     /// - Every frame draws the layer: thousands of elements, or images, or as many resident points as the layer has rows, with
     ///   the pages of their codes. Points of a number are always drawn by it. The layer's rows never go down, and it is replaced
-    ///   each time by one of more rows.
+    ///   each time by one of more rows. The learned color and size domains widened at every replacement.
     /// </remarks>
     [Theory]
-    [InlineData("raw point")]
-    [InlineData("density")]
-    [InlineData("raw number point")]
-    [InlineData("number density")]
-    [InlineData("wide rect")]
-    [InlineData("segment")]
-    [InlineData("number bar")]
-    public void RenderFrame_RowsBeforeEveryOtherFrame_NeverLacksTheLayer(string geom)
+    [InlineData("raw point", false)]
+    [InlineData("density", false)]
+    [InlineData("raw number point", true)]
+    [InlineData("raw number point", false)]
+    [InlineData("raw color point", false)]
+    [InlineData("raw size point", false)]
+    [InlineData("number density", false)]
+    [InlineData("color density", false)]
+    [InlineData("size density", false)]
+    [InlineData("wide rect", false)]
+    [InlineData("segment", false)]
+    [InlineData("number bar", false)]
+    public void RenderFrame_RowsBeforeEveryOtherFrame_NeverLacksTheLayer(string geom, bool given)
     {
         var data = new Data(6_000_000, nan: false);
         using var pool = new PlotWorkerPool(1);
         using var table = Data.Create(stored: true);
         using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
-        var byNumber = geom is "raw number point" or "number density";
+        var (byColor, bySize) = (
+            geom is "raw number point" or "raw color point" or "number density" or "color density",
+            geom.Contains("size", StringComparison.Ordinal) || geom is "raw number point" or "number density"
+        );
+        var byNumber = byColor || bySize;
         var rows = byNumber || geom is "raw point" or "density" ? 1_000_000 : 100_000;
         data.AppendTo(table, rows, stored: true);
         var spec = Beside(table.Table, geom);
         var domain = Scale.Linear().WithDomain(-1_000, 1_000);
-        engine.SetPlot(byNumber ? spec with { ScaleColor = Scale.Sequential(ColorMaps.Viridis, domain), ScaleSize = Scale.Size(domain) } : spec);
+        engine.SetPlot(given ? spec with { ScaleColor = Scale.Sequential(ColorMaps.Viridis, domain), ScaleSize = Scale.Size(domain) } : spec);
         Settle(engine);
         var (replaced, drawn, frames) = (0, engine.Plan!.Layers[1], 0);
+        var (color, size) = (engine.Plan.Color?.Domain, engine.Plan.Size?.Domain);
         Eventually.True(
             () =>
             {
@@ -357,12 +368,213 @@ public sealed class PlotGrowthTests
                 {
                     Assert.True(length > drawn.Columns[0].Length || replaced == 0);
                     (replaced, drawn) = (replaced + 1, layer);
+                    var (toColor, toSize) = (engine.Plan.Color?.Domain, engine.Plan.Size?.Domain);
+                    Assert.True(given || !byColor || toColor != color, "the color domain did not widen");
+                    Assert.True(given || !bySize || toSize != size, "the size domain did not widen");
+                    (color, size) = (toColor, toSize);
                 }
 
                 return replaced == 6;
             },
             "six replacements"
         );
+    }
+
+    /// <summary>
+    /// The codes of a point layer made for more rows are made once, with the color and size domains it is drawn with: the
+    /// domain found ahead of the replacement is the one learned after it (design §4.8 "伸びる表", Issue #876).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait and a pool of 1 thread; a line and raw points of 200,000 rows, colored and sized by a
+    ///   number whose range every append widens. The color scale is sequential, sequential with nice, over a symlog scale with
+    ///   nice, diverging about the middle of its domain with nice, or diverging about 1.
+    ///
+    /// Steps:
+    /// - Append 40,000 rows and draw until the layer was replaced, then until the frame is not provisional; 4 times.
+    ///
+    /// Expected:
+    /// - At the replacement the size domain is wider than before, and the layer draws codes. Once settled, it draws the same
+    ///   codes object, made with the axes of the plot's scales. Nice widened the color domain past the column's range, and the
+    ///   color domain, with nice too, is wider at the end than at the start.
+    /// </remarks>
+    [Theory]
+    [InlineData("sequential", false)]
+    [InlineData("sequential", true)]
+    [InlineData("symlog", true)]
+    [InlineData("diverging", true)]
+    [InlineData("diverging about 1", false)]
+    public void RenderFrame_NewRowsWidenTheScales_MakesTheCodesOnce(string kind, bool nice)
+    {
+        var data = new Data(400_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 200, 400, 1, pool);
+        data.AppendTo(table, 200_000, stored: true);
+        var inner = Scale.Linear() with { Nice = nice };
+        engine.SetPlot(
+            Beside(table.Table, "raw number point") with
+            {
+                Theme = TestPlans.Bare with { TickSpacingY = 40 },
+                ScaleColor = kind switch
+                {
+                    "symlog" => Scale.Sequential(ColorMaps.Viridis, Scale.Symlog(1) with { Nice = nice }),
+                    "diverging" => Scale.Diverging(ColorMaps.Viridis, null, inner),
+                    "diverging about 1" => Scale.Diverging(ColorMaps.Viridis, 1, inner),
+                    _ => Scale.Sequential(ColorMaps.Viridis, inner),
+                },
+            }
+        );
+        Settle(engine);
+        var start = engine.Plan!.Color!.Axis;
+        for (var rows = 240_000; rows <= 360_000; rows += 40_000)
+        {
+            var plan = engine.Plan!;
+            var size = plan.Size!.Axis;
+            data.AppendTo(table, rows, stored: true);
+            Eventually.True(
+                () =>
+                {
+                    engine.RenderFrame();
+                    plan.Images.Sent();
+                    return plan.Layers[1].Columns[0].Length == rows;
+                },
+                "the replacement"
+            );
+            var layer = Assert.IsType<IndexedPointPlan>(plan.Layers[1]);
+            var codes = layer.Codes;
+            Assert.NotNull(codes);
+            Assert.True(plan.Size.Axis.Low < size.Low && plan.Size.Axis.High > size.High);
+            Settle(engine);
+            Assert.Same(layer, plan.Layers[1]);
+            Assert.Same(codes, layer.Codes);
+            Assert.Equal((plan.Color!.Axis, plan.Size.Axis), (codes.Map.Color!.Value, codes.Map.Size!.Value));
+            Assert.True(table.Table.Col<float>("b").Column.TryGetRange(out _, out var high));
+            Assert.Equal(nice, plan.Color.Axis.High > plan.Color.Forward(high.Value));
+        }
+
+        Assert.True(kind == "symlog" || engine.Plan.Color.Axis.High > start.High);
+    }
+
+    /// <summary>
+    /// A layer that stands by while the color bar's ticks change with the plot's height has its codes made again and their pages
+    /// sent before it is drawn (design §4.8 "伸びる表", Issue #876).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait, on a clock that stands still, over a line and 200,000 raw points, colored by a symlog scale with nice and
+    ///   sized by a number, settled at a height of 400 pixels.
+    ///
+    /// Steps:
+    /// - Append 2,000 rows and draw until the new layer stands by, then 0 to 7 frames more, then make the plot 60 pixels high and
+    ///   draw until the layer was replaced; settle at 400 pixels again.
+    ///
+    /// Expected:
+    /// - Nice widens the color domain at 400 pixels only, where the ticks fit. The frame that replaces the layer draws all its points, unless it is the frame
+    ///   of the new height itself, which finds the new ticks after the layer came in: a known limit. At most half the rounds are.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_ColorBarChangesWhileALayerStandsBy_SendsItsNewCodesFirst()
+    {
+        var data = new Data(216_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        var backend = new NullBackend { Images = new ResidencyCache(1L << 30) };
+        backend.Images.Tick.Time = new ManualTime();
+        using var engine = new PlotEngine(backend, 200, 400, 1, pool);
+        data.AppendTo(table, 200_000, stored: true);
+        var color = Scale.Sequential(ColorMaps.Viridis, Scale.Symlog(1) with { Nice = true });
+        engine.SetPlot(Beside(table.Table, "raw number point") with { Theme = TestPlans.Bare with { TickSpacingY = 40 }, ScaleColor = color });
+        Settle(engine);
+        var plan = engine.Plan!;
+        var checkedRounds = 0;
+        for (var round = 0; round < 8; round++)
+        {
+            var (rows, before) = (202_000 + (round * 2_000), plan.Color!.Axis);
+            data.AppendTo(table, rows, stored: true);
+            Eventually.True(() => Draw() || plan.StandsBy(1), "a layer that stands by");
+            for (var i = 0; i < round; i++)
+            {
+                _ = Draw();
+            }
+
+            if (plan.Layers[1].Columns[0].Length < rows)
+            {
+                engine.Resize(200, 60, 1);
+                if (!Draw())
+                {
+                    Eventually.True(Draw, "the replacement");
+                    Assert.NotEqual(before, plan.Color.Axis);
+                    Assert.Equal(rows, Points(plan.List));
+                    checkedRounds++;
+                }
+            }
+
+            engine.Resize(200, 400, 1);
+            Settle(engine);
+
+            bool Draw()
+            {
+                engine.RenderFrame();
+                plan.Images.Sent();
+                return plan.Layers[1].Columns[0].Length == rows;
+            }
+        }
+
+        Assert.True(checkedRounds >= 4, $"{checkedRounds} rounds replaced the layer after the frame of the new height");
+    }
+
+    /// <summary>
+    /// The frames that draw the old layer while the new one stands by allocate nothing, the look at its scales ahead included
+    /// (requirement P-9, design §4.8 "伸びる表").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait on a clock that stands still, over a line and 1,000,000 raw points, colored with nice and
+    ///   sized by a number, settled. 5,000 rows more, and frames in one display tick, whose 4 MB hold a part of the new layer's
+    ///   pages, until it stands by; 200 frames more, for the workers to end.
+    ///
+    /// Steps:
+    /// - Draw, measured.
+    ///
+    /// Expected:
+    /// - 0 bytes on the drawing thread. The new layer still stands by, and the frame looked at its scales.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_LayerStandsBy_AllocatesNothing()
+    {
+        var data = new Data(1_005_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        var backend = new NullBackend { Images = new ResidencyCache(1L << 30) };
+        backend.Images.Tick.Time = new ManualTime();
+        using var engine = new PlotEngine(backend, 200, 400, 1, pool);
+        data.AppendTo(table, 1_000_000, stored: true);
+        var color = Scale.Sequential(ColorMaps.Viridis, Scale.Linear() with { Nice = true });
+        engine.SetPlot(Beside(table.Table, "raw number point") with { ScaleColor = color });
+        Settle(engine);
+        data.AppendTo(table, data.Length, stored: true);
+        var (plan, tick) = (engine.Plan!, TimeSpan.FromTicks(1));
+        Eventually.True(
+            () =>
+            {
+                engine.RenderFrame(tick);
+                backend.Images.Sent();
+                return plan.StandsBy(1) && plan.AheadTicks > 0;
+            },
+            "a layer that stands by"
+        );
+        for (var i = 0; i < 200; i++)
+        {
+            engine.RenderFrame(tick);
+            backend.Images.Sent();
+            Thread.Sleep(1);
+        }
+
+        PerformanceAssert.DoesNotAllocate(() => engine.RenderFrame(tick), warmUps: 10);
+        Assert.True(plan.StandsBy(1));
+        Assert.True(plan.AheadTicks > 0);
+        Assert.Equal(1_000_000, Points(plan.List));
     }
 
     /// <summary>
@@ -817,6 +1029,10 @@ public sealed class PlotGrowthTests
                 "number point" => plot.Point(x, a, p => p.ColorBy(b).SizeBy(b)),
                 "raw point" => plot.Point(x, a, p => p.Draw(PointDraw.Points)),
                 "raw number point" => plot.Point(x, a, p => p.Draw(PointDraw.Points).ColorBy(b).SizeBy(b)),
+                "raw color point" => plot.Point(x, a, p => p.Draw(PointDraw.Points).ColorBy(b)),
+                "raw size point" => plot.Point(x, a, p => p.Draw(PointDraw.Points).SizeBy(b)),
+                "color density" => plot.Point(x, a, p => p.Draw(PointDraw.Density).ColorBy(b)),
+                "size density" => plot.Point(x, a, p => p.Draw(PointDraw.Density).SizeBy(b)),
                 "number density" => plot.Point(x, a, p => p.Draw(PointDraw.Density).ColorBy(b).SizeBy(b)),
                 "density" => plot.Point(x, a, p => p.Draw(PointDraw.Density).Density(map: ColorMaps.Viridis)),
                 "uniform point" => plot.Point(table.Col<double>("x"), a),

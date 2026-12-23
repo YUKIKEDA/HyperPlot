@@ -64,18 +64,20 @@ internal sealed class ColorScale
     }
 
     /// <summary>Returns a scale that maps numbers to the same colors, for another thread: a scale maps one number at a time.</summary>
-    public ColorScale Copy() =>
-        new()
-        {
-            Spec = Spec,
-            Palette = Palette,
-            Categories = Categories,
-            Inner = Inner,
-            Transform = Transform,
-            Domain = Domain,
-            Map = Map,
-            Middle = Middle,
-        };
+    public ColorScale Copy()
+    {
+        var copy = new ColorScale();
+        copy.Take(this);
+        return copy;
+    }
+
+    /// <summary>Makes this scale map as another does, over its domain. Allocates nothing.</summary>
+    public void Take(ColorScale other)
+    {
+        (Spec, Palette, Categories) = (other.Spec, other.Palette, other.Categories);
+        (Inner, Transform, Map) = (other.Inner, other.Transform, other.Map);
+        (Domain, Middle) = (other.Domain, other.Middle);
+    }
 
     /// <summary>
     /// Sets the middle of a diverging scale in the scale's space, and throws unless it lies inside the domain (design §4.2):

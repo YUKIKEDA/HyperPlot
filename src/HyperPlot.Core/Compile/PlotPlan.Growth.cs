@@ -147,7 +147,7 @@ internal sealed partial class PlotPlan
                 continue;
             }
 
-            pin.Next = next;
+            (pin.Next, next.Layer) = (next, grown.Layers[i]);
             _remakes[i] = new LayersMaking(this, grown, buildFacet: false, i);
             _store.Makings.Post(_remakes[i]!);
         }
@@ -203,6 +203,9 @@ internal sealed partial class PlotPlan
             get => Table.Rows!.Count;
             set => Table.Rows!.Count = value;
         }
+
+        /// <summary>Gets or sets the layer over the pin, from its making on: what the scales learn from ahead of the swap; null before.</summary>
+        public LayerSpec? Layer { get; set; }
 
         /// <summary>Gets or sets the pin the layer being made, or standing by, was made over.</summary>
         public LayerPin? Next { get; set; }
