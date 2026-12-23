@@ -12,11 +12,13 @@ namespace HyperPlot;
 /// <remarks>The thread that renders records one line at a time. The numbers of the jobs grow with the longest line and stay.</remarks>
 internal sealed class LineJobs3D : IFrameJobs
 {
-    /// <summary>The number of pairs of rows of a job.</summary>
+    /// <summary>
+    /// The number of pairs of rows of a job: as fast as 2,048 and faster than 8,192 and 16,384 (<c>docs/benchmarks/k1-3d.md</c>).
+    /// </summary>
     public const int PairsPerJob = 4096;
 
     /// <summary>The fewest rows that go to the workers; a shorter line is recorded before they would wake.</summary>
-    public const int LeastRows = 4 * PairsPerJob;
+    public const int LeastRows = 2 * PairsPerJob;
 
     private readonly JobTickets _tickets = new();
     private Result[] _results = [];

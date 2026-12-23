@@ -950,7 +950,7 @@ public sealed partial class PlotEngine : IDisposable
     internal bool TryVisibleY(PanelId panel, in ViewRange x, out ViewRange y)
     {
         y = default;
-        if (panel.Plot < 0 || panel.Plot >= PlotCount || PlanOf(panel.Plot) is not { Facet: null } plan || panel.Panel != 0)
+        if (panel.Plot < 0 || panel.Plot >= PlotCount || PlanOf(panel.Plot) is not { Facet: null } plan || panel.Panel != 0 || IsSpace(panel.Plot))
         {
             return false;
         }
@@ -973,7 +973,7 @@ public sealed partial class PlotEngine : IDisposable
 
     /// <summary>
     /// Throws when a panel is three-dimensional (row K1): its pixels do not stand for one x and one y (design §13.8, Issue #509
-    /// Decision 27).
+    /// Decision 27). The spec decides, not the box placed: a panel too small for a box has none.
     /// </summary>
     private void ThrowIfSpace(PanelId panel, string what, string parameter)
     {
@@ -1537,7 +1537,7 @@ public sealed partial class PlotEngine : IDisposable
             var g = guides.PanelAt(p);
             if (x >= g.Left && x < g.Left + g.Width && y >= g.Top && y < g.Top + g.Height)
             {
-                var kind = g.Box is null ? HitAreaKind.Panel : SpaceKind(g, x, y) ?? (HitAreaKind.Panel | HitAreaKind.Panel3D);
+                var kind = IsSpace(plot) ? SpaceKind(g, x, y) ?? (HitAreaKind.Panel | HitAreaKind.Panel3D) : HitAreaKind.Panel;
                 return new HitArea(kind, new PanelId(plot, p));
             }
         }
@@ -1554,7 +1554,7 @@ public sealed partial class PlotEngine : IDisposable
             return new HitArea(HitAreaKind.Legend, new PanelId(plot, 0));
         }
 
-        if (guides.PanelAt(0).Box is not null)
+        if (IsSpace(plot))
         {
             // The axes of three dimensions lie inside their panels, but for a long text of one at the edge.
             for (var p = 0; p < panels; p++)

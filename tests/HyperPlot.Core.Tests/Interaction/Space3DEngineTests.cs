@@ -20,8 +20,8 @@ public sealed class Space3DEngineTests
     /// - An engine at 640 × 480 over three points in three dimensions, and one over a line, each drawn once.
     ///
     /// Steps:
-    /// - On the panel in three dimensions, call ViewToPixel, a tool's PixelToView, SetView with a view of two dimensions,
-    ///   ZoomToRect, and Select. On the one in two, call SetView with a view of three, and Rotate.
+    /// - On the panel in three dimensions, call ViewToPixel, PixelToView (the engine's and a tool's), SetView with a view of two
+    ///   dimensions, ZoomToRect, Select, and Measure. On the one in two, call SetView with a view of three, and Rotate.
     ///
     /// Expected:
     /// - ArgumentException from each. Both views stay what they were, and no change is told.
@@ -34,16 +34,14 @@ public sealed class Space3DEngineTests
         var changes = 0;
         engine.ViewChanged += (in ViewChange _) => changes++;
         var before = engine.CurrentView(Panel);
-        var range = ViewRange.FromValues(0, 1);
-        _ = Assert.Throws<ArgumentException>(() => engine.ViewToPixel(Panel, range, range));
-        _ = Assert.Throws<ArgumentException>(() => engine.Views.SetView(Panel, new PanelView2D(range, range)));
+        AssertRefused(engine);
         _ = Assert.Throws<ArgumentException>(() => engine.Views.ZoomToRect(Panel, new Vector2(100, 100), new Vector2(200, 200)));
-        _ = Assert.Throws<ArgumentException>(() => engine.Select(Selection2D.Rectangle(Panel, range, range)));
         _ = Assert.Throws<ArgumentException>(() => new ToolContext(engine).PixelToView(Panel, new Vector2(320, 240)));
         engine.RenderFrame();
         Assert.Equal(before, engine.CurrentView(Panel));
         Assert.Equal(0, changes);
 
+        var range = ViewRange.FromValues(0, 1);
         using var flat = new EngineFixture();
         var shown = flat.View();
         _ = Assert.Throws<ArgumentException>(() =>
@@ -76,6 +74,47 @@ public sealed class Space3DEngineTests
         _ = f.Engine.OnPointer(f.Pointer(PointerEventKind.Move, f.Middle));
         _ = f.Engine.OnPointer(f.Pointer(PointerEventKind.Move, f.Middle + new Vector2(20, 5)));
         Assert.Equal(0, f.Requests);
+    }
+
+    /// <summary>A panel too small for its box refuses the calls of two dimensions as well: its spec makes it three-dimensional, not its box.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The fixture's engine resized to 8 × 8, where its panel has no box, and drawn; then to each square of 1 to 48 pixels.
+    ///
+    /// Steps:
+    /// - Call ViewToPixel, PixelToView, SetView, Select, and Measure; hit every pixel of each square; resize to 640 × 480 and draw.
+    ///
+    /// Expected:
+    /// - ArgumentException from each. No pixel is one of a panel in two dimensions, nor of a secondary axis: each is the
+    ///   figure's, the panel's in three dimensions, or that of its x, y, or z axis. The larger frame draws the three points.
+    /// </remarks>
+    [Fact]
+    public void Calls_PanelTooSmallForItsBox_AreRefused()
+    {
+        const HitAreaKind OnPanel = HitAreaKind.Panel | HitAreaKind.Panel3D;
+        using var f = new Fixture();
+        var engine = f.Engine;
+        engine.Resize(8, 8, 1);
+        engine.RenderFrame();
+        Assert.Null(engine.Plan!.Guides.PanelAt(0).Box);
+        AssertRefused(engine);
+        for (var side = 1; side <= 48; side++)
+        {
+            engine.Resize(side, side, 1);
+            engine.RenderFrame();
+            for (var i = 0; i < side * side; i++)
+            {
+                var kind = engine.HitArea(new Vector2((i % side) + 0.5f, (i / side) + 0.5f)).Kind;
+                Assert.True(
+                    kind is HitAreaKind.Figure or OnPanel or HitAreaKind.AxisX or HitAreaKind.AxisY or HitAreaKind.AxisZ,
+                    $"{side}, pixel {i}: {kind}"
+                );
+            }
+        }
+
+        engine.Resize(640, 480, 1);
+        engine.RenderFrame();
+        Assert.Equal(3, engine.Plan!.List.Markers3D.Length);
     }
 
     /// <summary>The summary for the accessibility API names the z axis, its title, and its range (requirement N-10).</summary>
@@ -207,6 +246,16 @@ public sealed class Space3DEngineTests
                 Assert.Equal((0.0, rows - 1.0), (full.LowValue, full.HighValue));
             }
         }
+    }
+
+    private static void AssertRefused(PlotEngine engine)
+    {
+        var range = ViewRange.FromValues(0, 1);
+        _ = Assert.Throws<ArgumentException>(() => engine.ViewToPixel(Panel, range, range));
+        _ = Assert.Throws<ArgumentException>(() => engine.PixelToView(Panel, new Vector2(4, 4)));
+        _ = Assert.Throws<ArgumentException>(() => engine.Views.SetView(Panel, new PanelView2D(range, range)));
+        _ = Assert.Throws<ArgumentException>(() => engine.Select(Selection2D.Rectangle(Panel, range, range)));
+        _ = Assert.Throws<ArgumentException>(() => engine.Measure(Measurement2D.OfRange(Panel, range)));
     }
 
     private sealed class Fixture : IDisposable

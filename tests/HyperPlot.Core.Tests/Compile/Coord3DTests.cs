@@ -243,6 +243,7 @@ public sealed class Coord3DTests
         // Bands without padding: the middles of quarters.
         var band = Scale.Band() with { PaddingInner = 0, PaddingOuter = 0 };
         double[] bands = [0.125, 0.375, 0.625, 0.875, 0.125];
+        double[] back = [0.875, 0.625, 0.375, 0.125, 0.875];
         var cases = new (ColumnRef[] Columns, ScaleSpec[] Scales, double[][] Shares, (double X, double Y, double Z) Ratio)[]
         {
             ([a, b, p], [plain, time, log], [shares, shares, shares], (1, 1, 1)),
@@ -251,6 +252,7 @@ public sealed class Coord3DTests
             ([c, a, a], [band, plain, plain], [bands, shares, shares], (1, 1, 1)),
             ([a, c, a], [plain, band, plain], [shares, bands, shares], (1, 1, 1)),
             ([a, a, c], [plain, plain, band], [shares, shares, bands], (1, 1, 1)),
+            ([c, c, c], [band with { Reverse = true }, band, band with { Reverse = true }], [back, bands, back], (1, 1, 1)),
         };
         using var pool = new PlotWorkerPool(1);
         using var plan = TestPlans.Create(pool, Width, Size);
@@ -343,7 +345,8 @@ public sealed class Coord3DTests
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - Domains [0, 1] on a target without guides; the rows (0.5, 0.5, 0.5), (0.25, 0.5, 0.5), (0.25, 0.5, 2.5), a NaN z,
+    /// - Domains [0, 1] on a target without guides; the rows (0.5, 0.5, 0.5), (0.25, 0.5, 0.5), (0.25, 0.5, 2.5), a z that is
+    ///   NaN or an infinity,
     ///   (0.75, 0.5, 0.5), and (0.75, 0.75, 1.5).
     ///
     /// Steps:
@@ -353,12 +356,15 @@ public sealed class Coord3DTests
     /// - Three segments: row 0 to 1, row 1 to the top face, and row 4 to the top face, their pixels the reference's within
     ///   0.01. The last one leaves the box half way, at y 0.625; with Clamp it ends at the row's own y, 0.75.
     /// </remarks>
-    [Fact]
-    public void Line_CutAtTheBox_AndBrokenAtNaN()
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Line_CutAtTheBox_AndBrokenAtNoNumber(double missing)
     {
         double[] xs = [0.5, 0.25, 0.25, 0.5, 0.75, 0.75];
         double[] ys = [0.5, 0.5, 0.5, 0.5, 0.5, 0.75];
-        double[] zs = [0.5, 0.5, 2.5, double.NaN, 0.5, 1.5];
+        double[] zs = [0.5, 0.5, 2.5, missing, 0.5, 1.5];
         using var x = Column.Wrap(xs);
         using var y = Column.Wrap(ys);
         using var z = Column.Wrap(zs);
@@ -531,25 +537,28 @@ public sealed class Coord3DTests
     /// <summary>A learned z covers every layer's z, and the values of no other axis.</summary>
     /// <remarks>
     /// Preconditions:
-    /// - Points of z 5 to 20 and a line of z −30 to 1, whose x and y lie elsewhere; no guides.
+    /// - Points of z 5 to 20 and a line of z −30 to 1, whose x and y lie elsewhere; no guides. The layers plain, and both
+    ///   colored by a category, which splits them into parts.
     ///
     /// Steps:
-    /// - Draw and read the panel's domains.
+    /// - Draw each and read the panel's domains.
     ///
     /// Expected:
     /// - z is [−30, 20], x [0, 2], and y [100, 102].
     /// </remarks>
-    [Fact]
-    public void Learn_Z_FromEveryLayer()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Learn_Z_FromEveryLayer(bool split)
     {
         using var x = Column.Wrap(new double[] { 0, 1, 2 });
         using var y = Column.Wrap(new double[] { 100, 101, 102 });
         using var high = Column.Wrap(new double[] { 5, 20, 7 });
         using var low = Column.Wrap(new double[] { 1, -30, 0 });
-        var t = DataTable.Create().Add("x", x).Add("y", y).Add("high", high).Add("low", low).Build();
+        var t = DataTable.Create().Add("x", x).Add("y", y).Add("high", high).Add("low", low).Add("c", Column.Categorical(["a", "b", "a"])).Build();
         var spec = Plot.Create(t)
-            .Point(t.Col<double>("x"), t.Col<double>("y"), t.Col<double>("high"))
-            .Line(t.Col<double>("x"), t.Col<double>("y"), t.Col<double>("low"))
+            .Point(t.Col<double>("x"), t.Col<double>("y"), t.Col<double>("high"), p => _ = split ? p.ColorBy(t.Cat("c")) : p)
+            .Line(t.Col<double>("x"), t.Col<double>("y"), t.Col<double>("low"), l => _ = split ? l.ColorBy(t.Cat("c")) : l)
             .Coord(Coord.Cartesian3D())
             .Theme(TestPlans.Bare)
             .Build();
@@ -568,7 +577,7 @@ public sealed class Coord3DTests
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - Two panels: x in [0, 1] and [2, 3], y in [10, 11] and [12, 13], z in [20, 21] and [22, 23]; the rows in turn; a theme
+    /// - Points and a line over the same rows in two panels: x in [0, 1] and [2, 3], y in [10, 11] and [12, 13], z in [20, 21] and [22, 23]; the rows in turn; a theme
     ///   without guides.
     ///
     /// Steps:
@@ -576,7 +585,7 @@ public sealed class Coord3DTests
     ///
     /// Expected:
     /// - A shared axis is [0, 3], [10, 13], or [20, 23] on both; a free one the panel's own. FreeX and FreeY share z. Two
-    ///   markers a panel; both boxes have the one camera and the same size, side by side.
+    ///   markers a panel, and a segment that joins them; both boxes have the one camera and the same size, side by side.
     /// </remarks>
     [Theory]
     [InlineData(FacetScales.Fixed, false, false, false)]
@@ -592,6 +601,7 @@ public sealed class Coord3DTests
         var camera = new Camera3D(0.3, 0.2, default);
         var spec = Plot.Create(t)
             .Point(t.Col<double>("x"), t.Col<double>("y"), t.Col<double>("z"))
+            .Line(t.Col<double>("x"), t.Col<double>("y"), t.Col<double>("z"))
             .FacetWrap(t.Cat("p"), scales: scales)
             .Coord(Coord.Cartesian3D(camera))
             .Theme(TestPlans.Bare)
@@ -599,6 +609,7 @@ public sealed class Coord3DTests
         using var pool = new PlotWorkerPool(1);
         using var plan = TestPlans.Create(pool, 600, 300);
         var list = plan.Render(spec);
+        Assert.Equal(2, list.Segments3D.Length);
         Assert.Equal([2, 2], list.Marker3DCalls.ToArray().Select(c => c.Count));
         for (var p = 0; p < 2; p++)
         {
@@ -607,6 +618,13 @@ public sealed class Coord3DTests
             Assert.Equal(Range(10, freeY, p), GeomTesting.Ends(panel.Y));
             Assert.Equal(Range(20, freeZ, p), GeomTesting.Ends(panel.Z));
             Assert.Equal(camera, plan.Guides.PanelAt(p).Box!.Value.Camera);
+            var segment = list.Segments3D[p];
+            foreach (var (end, marker) in ((Vector3, int)[])[(segment.Start, 2 * p), ((Vector3)segment.End, (2 * p) + 1)])
+            {
+                var at = Pixel(list, marker);
+                Assert.Equal(at.X, end.X, 0.01);
+                Assert.Equal(at.Y, end.Y, 0.01);
+            }
         }
 
         var (one, other) = (plan.Guides.PanelAt(0).Box!.Value, plan.Guides.PanelAt(1).Box!.Value);
@@ -675,7 +693,7 @@ public sealed class Coord3DTests
     /// <summary>Takes a marker's center through its call's matrix: the pixel in x and y and the depth in z.</summary>
     private static Vector3 Pixel(RenderList list, int marker)
     {
-        var m = Assert.Single(list.Marker3DCalls.ToArray()).Transform;
+        var m = Assert.Single(list.Marker3DCalls.ToArray(), c => marker >= c.Start && marker < c.Start + c.Count).Transform;
         var p = new Vector4(list.Markers3D[marker].Center, 1);
         return new Vector3(Row(0), Row(1), Row(2)) / Row(3);
 
