@@ -576,6 +576,13 @@ internal sealed class IndexedElementPlan : LayerPlan
         {
             var (x0, y0) = ((lines.SlopeX * elements.X0[i]) + lines.OffsetX, (lines.SlopeY * elements.Y0[i]) + lines.OffsetY);
             var (x1, y1) = ((lines.SlopeX * elements.X1[i]) + lines.OffsetX, (lines.SlopeY * elements.Y1[i]) + lines.OffsetY);
+            if (Spec is ErrorBarLayerSpec && !Touches(context, x0, y0, x1, y1))
+            {
+                // Neither its line nor a cap that reaches into the panel, as a layer of few error bars draws: else the cap would
+                // come and go with how much wider than the panel the set is.
+                continue;
+            }
+
             var (a, b) = (new Vector2((float)x0, (float)y0), new Vector2((float)x1, (float)y1));
             if (_form == ElementForm.RuleAtX)
             {
@@ -593,7 +600,7 @@ internal sealed class IndexedElementPlan : LayerPlan
             else if (!double.IsNaN(elements.Values[i]))
             {
                 space[count++] = new ElementLineRecord(a, b, cap, RenderList.PackPremultiplied(colors.Of(elements.Values[i])));
-                if (Spec is ErrorBarLayerSpec && Touches(context, x0, y0, x1, y1))
+                if (Spec is ErrorBarLayerSpec)
                 {
                     _errorBars.Set(i, x0, y0, y1);
                 }

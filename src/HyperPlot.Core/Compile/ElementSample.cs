@@ -63,7 +63,12 @@ internal sealed class ElementSample
             var at = (int)(block * BlockRows);
             if ((row & (Column.ChunkLength - 1)) + BlockRows > Column.ChunkLength)
             {
-                _x0.AsSpan(at, BlockRows).Fill(double.NaN);
+                // Each edge: a horizontal rule is drawn by its ends on y alone.
+                foreach (var edge in (ReadOnlySpan<double[]>)[_x0, _y0, _x1, _y1])
+                {
+                    edge.AsSpan(at, BlockRows).Fill(double.NaN);
+                }
+
                 continue;
             }
 
