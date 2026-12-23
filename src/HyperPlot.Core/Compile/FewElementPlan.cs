@@ -22,7 +22,7 @@ internal sealed class FewElementPlan : ElementPlan
     /// <param name="rows">The series' rows.</param>
     /// <param name="inner">The geom's plan of the same rows.</param>
     public FewElementPlan(LayerSpec spec, PlanBuild build, RowRange rows, LayerPlan inner)
-        : base(spec, build, rows) => _inner = inner;
+        : base(spec, build, rows, hasIndex: false) => _inner = inner;
 
     /// <summary>Gets the plan that draws the elements.</summary>
     public LayerPlan Elements => _inner;

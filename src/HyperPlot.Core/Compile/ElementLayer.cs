@@ -94,6 +94,35 @@ internal sealed class ElementLayer(int layer, PlotWorkerPool pool) : BudgetLayer
     }
 
     /// <inheritdoc />
+    /// <remarks>Of a layer without an index too: the density of one that goes over 131,072 elements is there from the start.</remarks>
+    internal override void Follow(BudgetLayer layer, long frame)
+    {
+        if (layer is ElementLayer drawn)
+        {
+            (_draw, Density, Why, Every) = (drawn._draw, drawn.Density, drawn.Why, drawn.Every);
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>By its count and its own time: the layer it replaces is in the frame's sum in its place.</remarks>
+    internal override void ChooseAside(long frame)
+    {
+        if (Gather(frame) != Share.Summed)
+        {
+            return;
+        }
+
+        if (Density && PredictedTime.Clears(LastTime, LastTime))
+        {
+            Release();
+        }
+        else if (PredictedTime.Reaches(LastTime))
+        {
+            Hold(Reason.Time);
+        }
+    }
+
+    /// <inheritdoc />
     internal override double? DrawnTerms(int perHalving) => Terms;
 
     /// <summary>

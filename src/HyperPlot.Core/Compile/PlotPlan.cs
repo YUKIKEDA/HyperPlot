@@ -2989,6 +2989,7 @@ internal sealed partial class PlotPlan : IDisposable
         RecordTicks = TimeProvider.System.GetTimestamp() - recorded;
 
         _guides.RecordOver(_list, spec);
+        RecordAside(spec, flipped);
     }
 
     /// <summary>
@@ -3408,6 +3409,13 @@ internal sealed partial class PlotPlan : IDisposable
         return pair;
     }
 
+    /// <summary>Gives a layer the series color of its position in the spec (design §4.1, row G7a) and the plot's scales, for its recording.</summary>
+    private void SetLooks(LayerPlan layer, int position, Palette palette)
+    {
+        (layer.SeriesColor, layer.Index) = (palette.Series(position), position);
+        (layer.Colors, layer.Sizes, layer.Shapes) = (Color, Size, Shape);
+    }
+
     /// <summary>
     /// Records a panel's layers in order inside its clip, in its series color where its spec gives none; a polar layer's fills
     /// go out as one shape after it.
@@ -3419,7 +3427,6 @@ internal sealed partial class PlotPlan : IDisposable
         var layers = panel.Layers;
         for (var i = 0; i < layers.Length; i++)
         {
-            // The series color of the layer's position (design §4.1, row G7a).
             var layer = layers[i];
 
             // A layer on a secondary scale is mapped by its pair's axes (row G6a); polar has none. A layer reads its own batch
@@ -3427,10 +3434,7 @@ internal sealed partial class PlotPlan : IDisposable
             current = BeginPair(panel, Pair(layer.Spec), current, flipped);
             _context.Use(layer.Batch);
 
-            layer.SeriesColor = palette.Series(i);
-            layer.Index = i;
-            layer.Colors = Color;
-            (layer.Sizes, layer.Shapes) = (Size, Shape);
+            SetLooks(layer, i, palette);
             if (Drawn(i, layer))
             {
                 layer.Record(_context);

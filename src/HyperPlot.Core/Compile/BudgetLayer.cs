@@ -155,6 +155,21 @@ internal abstract class BudgetLayer(int layer)
     internal virtual void Thin(double share, int perHalving, double band) { }
 
     /// <summary>
+    /// Takes the drawing that the layer to be replaced has in a frame, before a layer that stands by is scanned aside (design
+    /// §4.8 "伸びる表").
+    /// </summary>
+    /// <param name="layer">The choice of the layer drawn, chosen for the frame.</param>
+    /// <param name="frame">The cache's frame.</param>
+    internal abstract void Follow(BudgetLayer layer, long frame);
+
+    /// <summary>
+    /// Chooses the drawing of a layer that stands by, after its scan aside: the frame's budget has chosen without it (design
+    /// §4.8 "伸びる表"). Nothing for a layer that takes the choice of the one drawn.
+    /// </summary>
+    /// <param name="frame">The cache's stage.</param>
+    internal virtual void ChooseAside(long frame) { }
+
+    /// <summary>
     /// Makes a layer on raw points a density this frame: a panel's counts, the tick's times, or the budget's sum is over its
     /// threshold. The condition is the layer's reason until it becomes a density again (design §5.5.2 "密度に替わった理由").
     /// </summary>

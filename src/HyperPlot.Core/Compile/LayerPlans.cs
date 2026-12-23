@@ -1229,6 +1229,15 @@ internal abstract class LayerPlan
     public virtual bool RecordedProvisional => false;
 
     /// <summary>
+    /// Gets a value indicating whether the last recording drew the layer, a stand-in for its view included, with no part of it
+    /// left out: new plans that stand by take the place of the drawn ones only then (design §4.8 "伸びる表").
+    /// </summary>
+    internal virtual bool HasDrawing => !RecordedProvisional;
+
+    /// <summary>Gets the choice between marks and a density of a point layer on the index path or of an element layer, which its parts share; null for others.</summary>
+    internal virtual BudgetLayer? Choice => null;
+
+    /// <summary>
     /// Gets the least share of the points of a block the last recording drew (design §5.5.2 "`Points` と予算"): below 1 for a
     /// <see cref="PointDraw.Points"/> layer over the budget, 0 when it drew none for a share under the least step, and 1 for
     /// every other layer.
@@ -1956,7 +1965,12 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     private ScaleRange _yBoundaryDomain = ScaleRange.None;
     private IScale? _yBoundaryTransform;
 
-    public RenderList List => list;
+    /// <summary>Gets or sets the list the layers record into: the plan's, or one aside that no frame draws (design §4.8 "伸びる表").</summary>
+    public RenderList List
+    {
+        get => list;
+        set => list = value;
+    }
 
     /// <summary>Gets the M4 batch the layer being recorded reads its series' results from: its pair of scales' (row G6a).</summary>
     public M4Batch Batch { get; private set; } = batch;

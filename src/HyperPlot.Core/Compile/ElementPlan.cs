@@ -22,7 +22,7 @@ internal abstract class ElementPlan : LayerPlan
     // The density's pixel that the last hit answered with: over categories its x alone does not tell the pixel again.
     private (double X, double Y, double Along) _last = (double.NaN, double.NaN, double.NaN);
 
-    private protected ElementPlan(LayerSpec spec, PlanBuild build, RowRange rows)
+    private protected ElementPlan(LayerSpec spec, PlanBuild build, RowRange rows, bool hasIndex)
         : base(spec, rows)
     {
         SetColumns(AndColors(ColumnsOf(spec)));
@@ -37,7 +37,7 @@ internal abstract class ElementPlan : LayerPlan
             RuleLayerSpec rule => rule.X.IsDefault ? ElementForm.RuleAtY : ElementForm.RuleAtX,
             _ => ElementForm.Line,
         };
-        _panel = build.Indexing.ElementsOf(build, build.Layer);
+        _panel = build.Indexing.EnterElements(build, build.Layer, hasIndex);
         _number = _panel.Add(this);
     }
 
@@ -52,6 +52,12 @@ internal abstract class ElementPlan : LayerPlan
 
     /// <inheritdoc />
     internal override bool Scans => true;
+
+    /// <inheritdoc />
+    internal override bool HasDrawing => _panel.HasDrawing;
+
+    /// <inheritdoc />
+    internal override BudgetLayer? Choice => _panel.Layer;
 
     /// <summary>Gets a value indicating whether the series can be drawn as a picture of every element of it, and counted: its index, or its columns, are there.</summary>
     internal abstract bool IsReady { get; }

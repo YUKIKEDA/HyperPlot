@@ -105,7 +105,7 @@ internal sealed partial class PlotPlan
 
     /// <summary>
     /// Moves the counters to the frame's rows: the pin of the layers that follow, and each point or element layer's while it is
-    /// on the CPU path (design §5.5.2, §5.5.3). Such a layer that crosses 131,072 rows keeps its rows until its index is there.
+    /// on the CPU path (design §5.5.2, §5.5.3). Such a layer that crosses 131,072 rows keeps its rows until its index is there and has something to draw.
     /// </summary>
     private void FollowRows()
     {

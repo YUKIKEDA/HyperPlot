@@ -24,6 +24,7 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     private ElementSample?[] _samples = [];
     private Task<ElementSet?>? _reading;
     private ElementSet? _set;
+    private bool _moves;
     private PictureView _view;
 
     // The time of drawing the elements one by one, and the state, the view, and the elements it was counted for; no view
@@ -70,6 +71,15 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     /// </summary>
     public bool DrawingChanged => layer.ShowsDensity == ShowsElements || layer.Every != Every;
 
+    /// <summary>Gets the number of the layer's series in the panel.</summary>
+    public int Count => _plans.Count;
+
+    /// <summary>
+    /// Gets a value indicating whether the last recording drew the layer whole, a stand-in included: every tile of its picture
+    /// is there. In a view that stands still, a density that the exact count has not confirmed is none.
+    /// </summary>
+    public bool HasDrawing { get; private set; }
+
     /// <summary>Gets a value indicating whether the last recording drew a stand-in for what the view shows.</summary>
     public bool IsProvisional { get; private set; }
 
@@ -95,7 +105,8 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
         }
 
         TakeParts(context.Scale);
-        _view = ViewOf(context.X, context.Y, context.Flipped, _parts[0].Form);
+        var view = ViewOf(context.X, context.Y, context.Flipped, _parts[0].Form);
+        (_moves, _view) = (view != _view, view);
         if (IsReady && ReadsColumns)
         {
             TallyColumns(context);
@@ -273,6 +284,7 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
             ready &= !_pictures.IsMissing;
         }
 
+        HasDrawing = ShowsElements || (_pictures.Shown is not null && !_pictures.IsMissing && (_moves || (layer.IsSettled && layer.ShowsDensity)));
         IsProvisional = !ready || !IsReady || !layer.IsSettled;
 
         // At rest, the picture that the frames show while the view moves (Issue #504 Decision 28). A layer without an index

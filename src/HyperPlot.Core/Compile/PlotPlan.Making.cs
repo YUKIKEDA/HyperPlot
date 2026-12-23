@@ -1,3 +1,5 @@
+using HyperPlot.Rendering;
+
 namespace HyperPlot;
 
 /// <content>The layers made off the plan's thread (design §4.8 "層を作る段", row W1b2, Issue #297).</content>
@@ -13,6 +15,10 @@ internal sealed partial class PlotPlan
     private LayersMaking?[] _remakes = [];
     private LayerPlan[]?[] _standby = [];
     private long[] _standbyVersions = [];
+    private Trial[] _trials = [];
+
+    // What the layers that stand by record into, which no frame draws; made for the first of them.
+    private RenderList? _aside;
 
     // The facet's gather of its sources' newer versions into the same columns (row W1b2, Issue #297 Decision 4).
     private FacetGather? _facetGather;
@@ -145,10 +151,11 @@ internal sealed partial class PlotPlan
 
                 _standby[i] = remake.Take(i);
                 _standbyVersions[i] = remake.Versions;
+                _trials[i] = default;
                 Hold(remake);
             }
 
-            if (_standby[i] is { } standby && Ready(standby))
+            if (_standby[i] is { } standby && Ready(standby) && Shows(i, standby))
             {
                 Swap(i, standby);
                 changed = true;
@@ -190,6 +197,98 @@ internal sealed partial class PlotPlan
         }
 
         return ready;
+    }
+
+    /// <summary>
+    /// Returns whether a layer that stands by and is ready has something to draw (design §4.8 "伸びる表"): one that chooses its
+    /// drawing before the recording has none until the workers and the cache made it, which its recordings aside ask for. A
+    /// render that waits makes it in its own frame, and a plot without an axis records nothing.
+    /// </summary>
+    private bool Shows(int layer, LayerPlan[] standby)
+    {
+        ref var trial = ref _trials[layer];
+        if (Waits || _guides.Empty || trial.Shows || !Array.Exists(standby, static l => l.Scans))
+        {
+            return true;
+        }
+
+        if (!trial.IsDue)
+        {
+            trial = new Trial(IsDue: true, Shows: false, _context.Images.Tick.Now);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Records the layers that stand by into a list that no frame draws, after the frame's own (design §4.8 "伸びる表"): their
+    /// elements are read, their pictures made, and their tiles and pages sent, while the layers they replace are drawn. A
+    /// layer that cannot be whole is shown all the same: when the cache is full of the frame's own items, and after
+    /// <see cref="Trial.Longest"/>.
+    /// </summary>
+    private void RecordAside(PlotSpec spec, bool flipped)
+    {
+        for (var i = 0; i < _standby.Length; i++)
+        {
+            if (_standby[i] is not { } standby || _trials[i] is not { IsDue: true, Shows: false } trial)
+            {
+                continue;
+            }
+
+            var (list, images) = (_context.List, _context.Images);
+            _aside ??= new RenderList();
+            _aside.Clear();
+            _context.List = _aside;
+            _context.Highlight = 0;
+            if (standby[0].Choice is { } choice && _panels[0].Layers[i].Choice is { } drawn)
+            {
+                choice.Follow(drawn, images.Stage);
+            }
+
+            // Every panel is scanned before one records, as the frame's own are.
+            var panels = Math.Min(_panels.Length, standby.Length);
+            for (var p = 0; p < panels; p++)
+            {
+                _context.PanelNumber = p;
+                BeginAside(spec, p, standby[p], flipped);
+                SetLooks(standby[p], i, spec.Theme.Palette);
+                standby[p].Scan(_context);
+            }
+
+            standby[0].Choice?.ChooseAside(images.Stage);
+
+            var whole = true;
+            for (var p = 0; p < panels; p++)
+            {
+                BeginAside(spec, p, standby[p], flipped);
+                _context.ClipToPanel();
+                standby[p].Record(_context);
+                _context.Flush();
+                whole &= standby[p].HasDrawing;
+            }
+
+            _context.List = list;
+            var isFull = images.IsFull(PointPages.PagePoints * PointPages.PointBytes);
+            _trials[i] = trial with { Shows = whole || isFull || images.Tick.Time.GetElapsedTime(trial.Since, images.Tick.Now) > Trial.Longest };
+        }
+    }
+
+    /// <summary>Begins the context on a panel's axes, those of a layer's pair of scales, for its recording aside.</summary>
+    private void BeginAside(PlotSpec spec, int index, LayerPlan layer, bool flipped)
+    {
+        var (panel, guide) = (_panels[index], _guides.PanelAt(index));
+        if (guide.Polar is { } polar)
+        {
+            _ = BeginPolar(spec, panel, guide, polar);
+        }
+        else
+        {
+            var (xReverse, xClamp, band) = AxisOfX(spec);
+            _ = BeginCartesian(spec, panel, guide, flipped, xReverse, xClamp, band);
+            _ = BeginPair(panel, Pair(layer.Spec), 0, flipped);
+        }
+
+        _context.Use(layer.Batch);
     }
 
     /// <summary>Puts a layer that stood by in place of the one drawn in every panel, and releases the old one (Issue #297 Decision 7).</summary>
@@ -431,10 +530,11 @@ internal sealed partial class PlotPlan
         if (_remakes.Length != spec.Layers.Count)
         {
             AbandonRemakes();
-            (_remakes, _standby, _standbyVersions) = (
+            (_remakes, _standby, _standbyVersions, _trials) = (
                 new LayersMaking?[spec.Layers.Count],
                 new LayerPlan[]?[spec.Layers.Count],
-                new long[spec.Layers.Count]
+                new long[spec.Layers.Count],
+                new Trial[spec.Layers.Count]
             );
         }
     }
@@ -458,6 +558,16 @@ internal sealed partial class PlotPlan
 
         made.Add(raster);
         return mipmap;
+    }
+
+    /// <summary>The recordings aside of a layer that stands by (design §4.8 "伸びる表").</summary>
+    /// <param name="IsDue">Whether the layer is ready, and the next recordings make what it draws.</param>
+    /// <param name="Shows">Whether it has something to draw.</param>
+    /// <param name="Since">The time on the tick's clock from which it was due.</param>
+    private readonly record struct Trial(bool IsDue, bool Shows, long Since)
+    {
+        // Far above the time of a picture, and short enough that a view that never stands still does not keep old rows.
+        public static readonly TimeSpan Longest = TimeSpan.FromSeconds(5);
     }
 
     /// <summary>A facet's gather into its own columns on the store's queue (row W1b2); it holds the facet while it runs.</summary>

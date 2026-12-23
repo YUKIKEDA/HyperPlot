@@ -32,11 +32,10 @@ internal sealed class IndexedElementPlan : ElementPlan
     private int _drawnRects;
 
     public IndexedElementPlan(LayerSpec spec, PlanBuild build, RowRange rows)
-        : base(spec, build, rows)
+        : base(spec, build, rows, hasIndex: true)
     {
         _elements = ColumnsOf(spec);
         _indexing = build.Indexing;
-        _indexing.EnterElements(build.Layer);
     }
 
     /// <inheritdoc />
@@ -96,15 +95,15 @@ internal sealed class IndexedElementPlan : ElementPlan
         Waits = indexes.Waits;
         if (!TryInput(indexes, out var input))
         {
-            return LayerReadiness.Pending;
+            // What a new index is made of is not there yet: a layer that has drawn stays as it is meanwhile.
+            return _input == default ? LayerReadiness.Pending : LayerReadiness.Previous;
         }
 
         if (_index is null || input != _input)
         {
             // A new width or baseline of the bars is a new index: the answers of the old one stay until it is there.
             _input = input;
-            _index?.Dispose();
-            _index = null;
+            GiveUpIndex();
             if (_indexing.BuildingElements is { IsComplete: false, Fault: null } other)
             {
                 if (!indexes.Waits)
@@ -148,6 +147,18 @@ internal sealed class IndexedElementPlan : ElementPlan
         Panel.Release();
         _snapshot?.Release();
         _snapshot = null;
+        GiveUpIndex();
+    }
+
+    // Disposes the index. A disposed one never completes, so that nothing is left waiting for it: the next series to build
+    // would wait without an end (design §5.5.3).
+    private void GiveUpIndex()
+    {
+        if (_index is not null && ReferenceEquals(_indexing.BuildingElements, _index))
+        {
+            _indexing.BuildingElements = null;
+        }
+
         _index?.Dispose();
         _index = null;
     }
@@ -271,8 +282,8 @@ internal sealed class IndexedElementPlan : ElementPlan
         var colors = elements.Values.Length > 0 ? Colors : null;
         var cap = CapOf(Spec, context.Scale);
 
-        // A line whose middle is this far outside the panel has no pixel in it, its width, its soft edge, and its caps included.
-        var reach = (style.Width * context.Scale / 2) + cap + 1;
+        // A line whose middle is this far outside the panel has no pixel in it, its width and its soft edge included.
+        var reach = (style.Width * context.Scale / 2) + 1;
         if (Spec is ErrorBarLayerSpec)
         {
             _errorBars.Start(elements.Rows, elements.Count, cap);
@@ -285,6 +296,13 @@ internal sealed class IndexedElementPlan : ElementPlan
         {
             var (x0, y0) = ((lines.SlopeX * elements.X0[i]) + lines.OffsetX, (lines.SlopeY * elements.Y0[i]) + lines.OffsetY);
             var (x1, y1) = ((lines.SlopeX * elements.X1[i]) + lines.OffsetX, (lines.SlopeY * elements.Y1[i]) + lines.OffsetY);
+            if (Spec is ErrorBarLayerSpec && !Touches(context, x0, y0, x1, y1))
+            {
+                // Neither its line nor a cap that reaches into the panel, as a layer of few error bars draws: else the cap would
+                // come and go with how much wider than the panel the set is.
+                continue;
+            }
+
             var (a, b) = (new Vector2((float)x0, (float)y0), new Vector2((float)x1, (float)y1));
             if (Form == ElementForm.RuleAtX)
             {
@@ -302,7 +320,7 @@ internal sealed class IndexedElementPlan : ElementPlan
             else if (!double.IsNaN(elements.Values[i]) && Touches(context, a.X, a.Y, b.X, b.Y, reach))
             {
                 space[count++] = new ElementLineRecord(a, b, (float)cap, RenderList.PackPremultiplied(colors.Of(elements.Values[i])));
-                if (Spec is ErrorBarLayerSpec && Touches(context, x0, y0, x1, y1))
+                if (Spec is ErrorBarLayerSpec)
                 {
                     _errorBars.Set(i, x0, y0, y1);
                 }

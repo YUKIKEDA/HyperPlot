@@ -613,35 +613,35 @@ public sealed class ElementBudgetTests
     /// <summary>The lines of a layer with an index that have no pixel in the panel are not recorded, and every other one is.</summary>
     /// <remarks>
     /// Preconditions:
-    /// - 200,000 error bars of the scene, colored by v, 0.8 DIP wide with caps of 6 DIP; an engine that waits.
+    /// - 200,000 error bars, or segments, of the scene, colored by v, 0.8 DIP wide; an engine that waits.
     ///
     /// Steps:
     /// - Draw a view of 30 to 40 of x and 30 to 60 of y.
     ///
     /// Expected:
-    /// - The records are those of the error bars that have their line within the caps' reach of the panel, in the order of
-    ///   their rows, and fewer than the worker read around the view.
+    /// - The records are those of the error bars whose line touches the panel, whatever their caps reach, or of the segments
+    ///   whose box is within half of their width and a pixel of it, and fewer than the worker read around the view.
     /// </remarks>
-    [Fact]
-    public void Lines_OutsideThePanel_AreNotRecorded()
+    [Theory]
+    [InlineData(ElementGeom.ErrorBar, 0)]
+    [InlineData(ElementGeom.Segment, 1.4)]
+    public void Lines_OutsideThePanel_AreNotRecorded(ElementGeom geom, double reach)
     {
         using var scene = new ElementScene(200_000);
         var (engine, backend) = Engine(waits: true);
         using var owned = engine;
-        engine.SetPlot(scene.Spec(ElementGeom.ErrorBar, scene.Layer(ElementGeom.ErrorBar, colored: true)));
+        engine.SetPlot(scene.Spec(geom, scene.Layer(geom, colored: true)));
         engine.RenderFrame();
         engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(30.0, 40.0), ViewRange.FromValues(30.0, 60.0)));
         Settle(engine, backend);
         Assert.True(PanelOf(engine).ShowsElements);
-        const double Cap = 3;
-        const double Reach = 0.4 + Cap + 1;
         var expected = 0;
         for (var row = 0; row < scene.Rows; row++)
         {
-            var (x0, y0, _, y1) = scene.Pixels(ElementGeom.ErrorBar, row);
-            var x = (x0 - 30) * (Width / 10.0);
+            var (x0, y0, x1, y1) = scene.Pixels(geom, row);
+            var (left, right) = ((Math.Min(x0, x1) - 30) * (Width / 10.0), (Math.Max(x0, x1) - 30) * (Width / 10.0));
             var (top, bottom) = ((Math.Min(y0, y1) - 40) * (Height / 30.0), (Math.Max(y0, y1) - 40) * (Height / 30.0));
-            expected += x >= -Reach && x <= Width + Reach && bottom >= -Reach && top <= Height + Reach ? 1 : 0;
+            expected += right >= -reach && left <= Width + reach && bottom >= -reach && top <= Height + reach ? 1 : 0;
         }
 
         Assert.InRange(backend.LastList!.ElementLines.Length, expected - 1, expected + 1);

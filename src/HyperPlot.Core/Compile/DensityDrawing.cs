@@ -159,6 +159,28 @@ internal sealed class DensitySwitch(int layer) : BudgetLayer(layer)
     }
 
     /// <summary>
+    /// Takes the drawing and the step that the layer to be replaced has in a frame, and what they came from: a layer that
+    /// stands by gets ready what it will draw, and the budget's next choice goes on from there (design §4.8 "伸びる表").
+    /// </summary>
+    /// <param name="layer">The choice of the layer drawn, chosen for the frame.</param>
+    /// <param name="frame">The cache's frame.</param>
+    internal override void Follow(BudgetLayer layer, long frame)
+    {
+        if (layer is DensitySwitch drawn)
+        {
+            (_frame, _draw, _threshold, Density, Why, Step, TimeStep) = (
+                frame,
+                drawn._draw,
+                drawn._threshold,
+                drawn.Density,
+                drawn.Why,
+                drawn.Step,
+                drawn.TimeStep
+            );
+        }
+    }
+
+    /// <summary>
     /// Reads the layer's conditions for the frame it was entered in, from the spec and the scales entered with it; a
     /// <see cref="BudgetLayer.Share.Summed"/> layer keeps the last frame's drawing until its panels and the budget choose.
     /// </summary>
