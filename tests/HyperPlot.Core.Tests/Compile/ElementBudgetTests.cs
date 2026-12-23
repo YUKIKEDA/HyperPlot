@@ -563,6 +563,120 @@ public sealed class ElementBudgetTests
     }
 
     /// <summary>
+    /// The time that another plan's own thread takes to record its elements is in the tick's sum of a plan that shares its
+    /// cache: the plan drawn later changes its layer.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Two engines that wait on one null backend, of a hundredth of the reference machine's GPU times, each with 131,072
+    ///   rects of the scene: 7.2 ms of recording, and next to nothing on the GPU.
+    ///
+    /// Steps:
+    /// - Draw the first and then the second.
+    ///
+    /// Expected:
+    /// - The first draws its elements. The second is a density for its time, though its own is half of the threshold.
+    /// </remarks>
+    [Fact]
+    public void OtherPlansRecording_IsInTheSum()
+    {
+        using var scene = new ElementScene(LayerPlan.MaxElements);
+        var backend = new NullBackend();
+        backend.Tick.GpuTimeScale = 0.01;
+        var spec = scene.Spec(ElementGeom.Rect, scene.Layer(ElementGeom.Rect, colored: true));
+        using var first = new PlotEngine(backend, Width + Bar, Height) { WaitsForIndexes = true };
+        using var second = new PlotEngine(backend, Width + Bar, Height) { WaitsForIndexes = true };
+        first.SetPlot(spec);
+        second.SetPlot(spec);
+        first.RenderFrame();
+        second.RenderFrame();
+        Assert.True(PanelOf(first).ShowsElements);
+        Assert.False(PanelOf(second).ShowsElements);
+        Assert.Equal(BudgetLayer.Reason.Time, PanelOf(second).Layer.Why);
+        Assert.InRange(PanelOf(second).Layer.LastTime, 7, 7.5);
+    }
+
+    /// <summary>
+    /// A layer that holds no byte of the cache goes back from a density when there is time for it, whatever the points beside it
+    /// need of the budget; one that needs bytes does not, without room for them.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A density of the last frame whose terms are 1 ms, that needs no byte or 1.
+    ///
+    /// Steps:
+    /// - Ask for the layer to go back with the budget's room at −1, 0, and 2 bytes.
+    ///
+    /// Expected:
+    /// - The one of no byte is returned each time, the one of a byte only for the room of 2.
+    /// </remarks>
+    [Theory]
+    [InlineData(0, -1, true)]
+    [InlineData(0, 0, true)]
+    [InlineData(0, 2, true)]
+    [InlineData(1, -1, false)]
+    [InlineData(1, 0, false)]
+    [InlineData(1, 2, true)]
+    public void Nominate_ALayerOfNoBytes_NeedsNoRoom(long needed, double room, bool returns)
+    {
+        var layer = new HeldLayer(needed);
+        Assert.Same(returns ? layer : null, PointBudget.Nominate([layer], 0, 0, room));
+    }
+
+    /// <summary>
+    /// A layer made again for more rows takes the wait of the one it replaces, whichever kind it is: a table that grows does not
+    /// try the elements or the points again at every replacement (design §4.8 "伸びる表", §5.5.2 "次に試すまでの間").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A layer of 1 ms on a clock moved by hand, which goes back from a density, and becomes one again by the time just after
+    ///   its trial of 1.5 s: a miss.
+    ///
+    /// Steps:
+    /// - Let a new layer follow it, half of the wait later, and ask both whether they may go back; ask again after the wait. Let
+    ///   a layer of elements and one of points follow it.
+    ///
+    /// Expected:
+    /// - Within the wait neither may, after it both may. All of them have a wait of 1.5 s.
+    /// </remarks>
+    [Fact]
+    public void Follow_ALayerInItsWait_TakesTheWait()
+    {
+        var time = new ManualTime();
+        var tick = new ResidencyCache().Tick;
+        tick.Time = time;
+        var drawn = new HeldLayer(0);
+        drawn.Release();
+        Assert.True(drawn.Follow(tick, tick.Now));
+        drawn.Draw();
+        time.Advance(tick.TrialTime);
+        Assert.False(drawn.Follow(tick, tick.Now));
+        drawn.Hold(BudgetLayer.Reason.Time);
+        Assert.False(drawn.Follow(tick, tick.Now));
+        drawn.Draw();
+        Assert.Equal(tick.TrialTime, drawn.Wait);
+
+        time.Advance(tick.TrialTime / 2);
+        var next = new HeldLayer(0);
+        next.Follow(drawn, 1);
+        drawn.StayInWait(tick, tick.Now);
+        next.StayInWait(tick, tick.Now);
+        Assert.Equal((false, false), (drawn.MayReturn, next.MayReturn));
+        time.Advance(tick.TrialTime);
+        (drawn, next) = (drawn.Again(), next.Again());
+        drawn.StayInWait(tick, tick.Now);
+        next.StayInWait(tick, tick.Now);
+        Assert.Equal((true, true), (drawn.MayReturn, next.MayReturn));
+
+        using var pool = new PlotWorkerPool(1);
+        foreach (var layer in (BudgetLayer[])[new ElementLayer(0, pool), new DensitySwitch(0)])
+        {
+            layer.Follow(drawn, 1);
+            Assert.Equal(drawn.Wait, layer.Wait);
+        }
+    }
+
+    /// <summary>
     /// The series of a split layer of few rows are judged together and lie in one picture as a density, whose pixels answer a
     /// hit with their series.
     /// </summary>
@@ -708,6 +822,27 @@ public sealed class ElementBudgetTests
             {
                 return;
             }
+        }
+    }
+
+    /// <summary>A density of the last frame that takes part in the frame's sum with 1 ms, and needs some bytes of the cache.</summary>
+    private sealed class HeldLayer : BudgetLayer
+    {
+        public HeldLayer(long needed)
+            : base(0) => (Role, Density, WasDensity, MayReturn, Terms, TermsAtFour, Needed) = (Share.Summed, true, true, true, 1, 1, needed);
+
+        internal override Share Gather(long frame) => Role;
+
+        internal override double? DrawnTerms(int perHalving) => Terms;
+
+        /// <summary>Ends a frame: what was chosen is what was drawn.</summary>
+        public void Draw() => WasDensity = Density;
+
+        /// <summary>Begins the next frame's choice.</summary>
+        public HeldLayer Again()
+        {
+            MayReturn = true;
+            return this;
         }
     }
 

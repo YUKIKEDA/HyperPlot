@@ -30,41 +30,45 @@ internal sealed class ViewPictures
     /// <summary>
     /// Takes what the workers have made and sends its tiles. A finished picture is shown once all of its tiles are there.
     /// </summary>
+    /// <remarks>
+    /// A picture whose tiles are being sent, some frames of them, is shown before the one made after it is taken: a view or a
+    /// table that changes with every frame would otherwise replace each before it is shown, and show none.
+    /// </remarks>
     /// <param name="cache">The cache.</param>
     /// <param name="waits">Whether the frame shows a finished picture at once, for a render that waits.</param>
-    public void Step(ResidencyCache cache, bool waits)
+    /// <param name="hasStandIn">Whether the caller draws something else until a picture is whole.</param>
+    public void Step(ResidencyCache cache, bool waits, bool hasStandIn = false)
     {
         _cache = cache;
-        if (_job is { Task.IsCompleted: true } job)
+        ShowNext();
+        if (_job is { Task.IsCompleted: true } job && (_next is null || job.IsAside))
         {
             _job = null;
             job.Task.GetAwaiter().GetResult();
             Take(job);
+            ShowNext();
         }
 
-        if (_next is not { } next)
+        void ShowNext()
         {
-            return;
-        }
-
-        // Without a picture to stand in for it, the first one is shown tile by tile.
-        var all = next.Picture.Request(cache);
-        if (all || waits || _shown is null)
-        {
-            _next = null;
-            var old = _shown;
-            _shown = next;
-            GiveUp(old);
+            // With nothing to stand in for it, the first picture is shown tile by tile.
+            if (_next is { } next && (next.Picture.Request(cache) || waits || (_shown is null && !hasStandIn)))
+            {
+                _next = null;
+                var old = _shown;
+                _shown = next;
+                GiveUp(old);
+            }
         }
     }
 
     /// <summary>Returns whether the picture shown is the one of a view and a state of what it shows.</summary>
     public bool Shows(in PictureView view, long state) => _shown is { } shown && shown.Is(view, state);
 
-    /// <summary>Returns whether the picture shown is of a state and, moved to a view, covers at least half of it.</summary>
-    public bool Reaches(in PictureView view, long state)
+    /// <summary>Returns whether the picture shown is of a state or a later one and, moved to a view, covers at least half of it.</summary>
+    public bool Reaches(in PictureView view, long oldest)
     {
-        if (_shown is not { } shown || shown.State != state || !shown.Picture.TryPlace(view, out var x, out var y))
+        if (_shown is not { } shown || shown.State < oldest || !shown.Picture.TryPlace(view, out var x, out var y))
         {
             return false;
         }

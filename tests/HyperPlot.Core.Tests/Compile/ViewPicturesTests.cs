@@ -45,6 +45,83 @@ public sealed class ViewPicturesTests
             );
     }
 
+    /// <summary>
+    /// Pictures that take several frames to send are shown, each after the one before it, when a new one is ready in every
+    /// frame, and they pass a few arrays from one to the next.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Pictures of 2,048 × 1,280 pixels, 40 tiles each, of which a frame sends 15; a painter that ends at once. The picture
+    ///   shown first is of the first view.
+    ///
+    /// Steps:
+    /// - Draw 60 frames, the view another one in each: take what is made, and start the picture of the view when it is needed.
+    ///
+    /// Expected:
+    /// - The picture shown changes at least every fourth frame, always to a later view. No more than four arrays of pixels are
+    ///   ever made.
+    /// </remarks>
+    [Fact]
+    public void Step_APictureReadyInEveryFrame_ShowsThemOneAfterAnother()
+    {
+        var (pictures, cache) = (new ViewPictures(), new ResidencyCache());
+        var arrays = new HashSet<uint[]>(ReferenceEqualityComparer.Instance);
+        var (shown, changed) = (-1.0, 0);
+        for (var frame = 0; frame < 60; frame++)
+        {
+            cache.BeginFrame();
+            var view = View(100 + frame);
+            pictures.Step(cache, waits: false);
+            if (pictures.Shown is { } picture)
+            {
+                var upper = picture.View.Along.Domain.Upper;
+                Assert.True(upper >= shown);
+                (shown, changed) = (upper, upper > shown ? frame : changed);
+                Assert.InRange(frame - changed, 0, 3);
+            }
+
+            if (pictures.Needs(view, 1))
+            {
+                pictures.Start(new WholePainter(arrays), view, state: 1, isWhole: false, isAside: false);
+            }
+
+            cache.Sent();
+        }
+
+        Assert.True(changed >= 56);
+        Assert.InRange(arrays.Count, 1, 4);
+        pictures.Release();
+
+        static PictureView View(double upper) =>
+            new(
+                new PictureAxis(new ScaleRange(0, 0, upper), Descending: false, 2048, null, IsFree: false),
+                new PictureAxis(new ScaleRange(0, 0, 1), Descending: false, 1280, null, IsFree: false),
+                Flipped: false
+            );
+    }
+
+    /// <summary>Marks every tile of a picture as drawn at once, and keeps its array of pixels.</summary>
+    private sealed class WholePainter(HashSet<uint[]> arrays) : PicturePainter
+    {
+        public override bool HasValues => false;
+
+        public override bool ReadsColumns => false;
+
+        public override Task Paint(ViewPicture picture)
+        {
+            _ = arrays.Add(picture.Pixels);
+            for (var y = 0; y < picture.Height; y += 256)
+            {
+                for (var x = 0; x < picture.Width; x += 256)
+                {
+                    picture.Mark(x, y);
+                }
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class HeldPainter : PicturePainter
     {
         public TaskCompletionSource End { get; } = new();

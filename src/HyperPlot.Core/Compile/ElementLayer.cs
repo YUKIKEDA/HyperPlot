@@ -97,6 +97,7 @@ internal sealed class ElementLayer(int layer, PlotWorkerPool pool) : BudgetLayer
     /// <remarks>Of a layer without an index too: the density of one that goes over 131,072 elements is there from the start.</remarks>
     internal override void Follow(BudgetLayer layer, long frame)
     {
+        base.Follow(layer, frame);
         if (layer is ElementLayer drawn)
         {
             (_draw, Density, Why, Every) = (drawn._draw, drawn.Density, drawn.Why, drawn.Every);
@@ -104,19 +105,15 @@ internal sealed class ElementLayer(int layer, PlotWorkerPool pool) : BudgetLayer
     }
 
     /// <inheritdoc />
-    /// <remarks>By its count and its own time: the layer it replaces is in the frame's sum in its place.</remarks>
+    /// <remarks>
+    /// By its count, and to a density by its own time: the layer it replaces is in the frame's sum in its place. It does not go
+    /// back to the elements by its time: that takes the whole sum, and the trials and the waits, which are the frame's own
+    /// choice once it is drawn. By its own time alone it would leave the density that the layer drawn is for the sum, at
+    /// every replacement.
+    /// </remarks>
     internal override void ChooseAside(long frame)
     {
-        if (Gather(frame) != Share.Summed)
-        {
-            return;
-        }
-
-        if (Density && PredictedTime.Clears(LastTime, LastTime))
-        {
-            Release();
-        }
-        else if (PredictedTime.Reaches(LastTime))
+        if (Gather(frame) == Share.Summed && PredictedTime.Reaches(LastTime))
         {
             Hold(Reason.Time);
         }

@@ -14,7 +14,6 @@ internal sealed class FewElementPlan : ElementPlan
     private readonly LayerPlan _inner;
     private ElementIndexInput _input;
     private ElementRows? _rows;
-    private bool _isReady;
 
     /// <summary>Initializes a new instance of the <see cref="FewElementPlan"/> class.</summary>
     /// <param name="spec">The layer.</param>
@@ -31,7 +30,7 @@ internal sealed class FewElementPlan : ElementPlan
     public override bool RecordedProvisional => _inner.RecordedProvisional || Panel.IsProvisional;
 
     /// <inheritdoc />
-    internal override bool IsReady => _isReady;
+    internal override bool IsReady => _rows is not null;
 
     /// <inheritdoc />
     internal override bool ReadsColumns => true;
@@ -50,25 +49,19 @@ internal sealed class FewElementPlan : ElementPlan
     {
         Waits = indexes.Waits;
         var readiness = _inner.Poll(indexes);
-        if (readiness == LayerReadiness.Pending)
-        {
-            return readiness;
-        }
 
-        // Until the places of the elements are known, the layer is drawn uncounted: its few categories' numbers or its range
-        // of x take the workers less time than a frame.
-        _isReady = TryInput(indexes, out var input);
-        if (!_isReady)
-        {
-            return LayerReadiness.Previous;
-        }
-
-        if (_rows is null || input != _input)
+        // The places of the elements, the categories' numbers or a range of x that the workers read, are asked for beside
+        // what the geom's plan waits for. Until they are known the layer cannot be counted, and what is not counted is not
+        // drawn: it may take any time. After that it is counted by the places it had.
+        var isPlaced = TryInput(indexes, out var input);
+        if (isPlaced && (_rows is null || input != _input))
         {
             (_input, _rows) = (input, new ElementRows(input));
         }
 
-        return readiness;
+        return _rows is null ? LayerReadiness.Pending
+            : isPlaced ? readiness
+            : LayerIndexes.Join(readiness, LayerReadiness.Previous);
     }
 
     /// <inheritdoc />
@@ -107,7 +100,7 @@ internal sealed class FewElementPlan : ElementPlan
     internal override (ScaleRange X, ScaleRange Y) ExtentFrom(long originX, long originY)
     {
         var rows = PartOf(1).Input.Rows;
-        return _isReady ? _rows!.Extent(originX, originY, rows.Start, rows.End) : (ScaleRange.None, ScaleRange.None);
+        return _rows is not null ? _rows.Extent(originX, originY, rows.Start, rows.End) : (ScaleRange.None, ScaleRange.None);
     }
 
     /// <inheritdoc />

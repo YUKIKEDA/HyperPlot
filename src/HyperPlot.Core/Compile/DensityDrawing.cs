@@ -166,6 +166,7 @@ internal sealed class DensitySwitch(int layer) : BudgetLayer(layer)
     /// <param name="frame">The cache's frame.</param>
     internal override void Follow(BudgetLayer layer, long frame)
     {
+        base.Follow(layer, frame);
         if (layer is DensitySwitch drawn)
         {
             (_frame, _draw, _threshold, Density, Why, Step, TimeStep) = (
@@ -859,8 +860,8 @@ internal sealed class PointBudget
 
     /// <summary>
     /// Returns the one density of the drawing plan to go back this frame, or null (design §5.5.2 "tick の時間の和" "戻り"): of
-    /// its densities that drew one in the last frame and that every panel lets (<see cref="Qualify"/>), whose bytes fit in
-    /// the room under 0.8 times the budget, and whose tick's sums with it as raw points clear the bounds of the way back
+    /// its densities that drew one in the last frame and that every panel lets (<see cref="Qualify"/>), whose bytes, if it
+    /// needs any, fit in the room under 0.8 times the budget, and whose tick's sums with it as raw points clear the bounds of the way back
     /// (<see cref="PredictedTime.Clears"/>: the times with the largest bins, and with four times every layer's, the other
     /// plans' too, the fixed term once, times the plan's time scale), the shortest predicted time, ties by the plot's and the
     /// layer's numbers.
@@ -889,7 +890,7 @@ internal sealed class PointBudget
                 && layer.Density
                 && layer.WasDensity
                 && layer.MayReturn
-                && layer.Needed < room
+                && (layer.Needed == 0 || layer.Needed < room)
                 && PredictedTime.Clears(
                     (scale * (PredictedTime.Fixed + terms + layer.Terms)) + cpu + layer.CpuTime,
                     (scale * (PredictedTime.Fixed + termsAtFour + layer.TermsAtFour)) + cpu + layer.CpuTime

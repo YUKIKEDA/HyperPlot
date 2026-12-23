@@ -36,6 +36,9 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     // The states of the snapshots and of what a picture shows, a number each that rises with every change.
     private long _data;
     private long _looks;
+
+    // The state of the elements last drawn by the layer's choice, not in place of a picture.
+    private long _lastChosen;
     private (ColorScaleSpec? Spec, ScaleRange Domain, double Middle) _scale;
 
     /// <summary>Gets the layer's choice, which the panels share.</summary>
@@ -235,7 +238,7 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     private void Begin(RecordContext context, bool waits)
     {
         Every = layer.Every;
-        _pictures.Step(context.Images, waits);
+        _pictures.Step(context.Images, waits, hasStandIn: ShowsElements);
         if (!layer.ShowsDensity)
         {
             ShowsElements |= ReadsColumns || IsFresh();
@@ -254,15 +257,20 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
 
     // Whether the elements shown until now still stand for the density that is not made yet. They do no longer than they must:
     // a view that moves in every frame has no picture of its own until it rests, and all that time the elements would take
-    // as long as before. A picture moved to the view is as good, and nothing at all is better than a frame of twice the time
-    // or more (design §5.5.3 "替わる間").
-    private bool StandsIn() => !_pictures.Reaches(_view, _looks) && layer.LastTime < 2 * PredictedTime.Threshold;
+    // as long as before. A picture moved to the view is as good, of the rows of a frame before too: a table that grows with
+    // every frame has none of its own rows. Only one older than the elements chosen last is not, whose rows and colors they
+    // replaced. And nothing at all is better than a frame of twice the time or more (design §5.5.3 "替わる間").
+    private bool StandsIn() => !_pictures.Reaches(_view, _lastChosen) && layer.LastTime < 2 * PredictedTime.Threshold;
 
     private void End(RecordContext context, bool waits)
     {
         TakeLooks();
         var ready = ShowsElements && (ReadsColumns || IsFresh());
-        if (layer.ShowsDensity)
+        if (!layer.ShowsDensity)
+        {
+            _lastChosen = _looks;
+        }
+        else
         {
             if (_pictures.Needs(_view, _looks))
             {

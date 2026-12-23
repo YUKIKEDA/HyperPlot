@@ -155,12 +155,20 @@ internal abstract class BudgetLayer(int layer)
     internal virtual void Thin(double share, int perHalving, double band) { }
 
     /// <summary>
-    /// Takes the drawing that the layer to be replaced has in a frame, before a layer that stands by is scanned aside (design
-    /// §4.8 "伸びる表").
+    /// Takes the drawing that the layer to be replaced has in a frame, and its trial and its wait, before a layer that stands by
+    /// is scanned aside (design §4.8 "伸びる表"): a table that grows makes the layer again more often than a wait lasts.
     /// </summary>
     /// <param name="layer">The choice of the layer drawn, chosen for the frame.</param>
     /// <param name="frame">The cache's frame.</param>
-    internal abstract void Follow(BudgetLayer layer, long frame);
+    internal virtual void Follow(BudgetLayer layer, long frame) =>
+        (_onTrial, _trialStart, _watching, _wait, _waitStart, _waiting) = (
+            layer._onTrial,
+            layer._trialStart,
+            layer._watching,
+            layer._wait,
+            layer._waitStart,
+            layer._waiting
+        );
 
     /// <summary>
     /// Chooses the drawing of a layer that stands by, after its scan aside: the frame's budget has chosen without it (design
