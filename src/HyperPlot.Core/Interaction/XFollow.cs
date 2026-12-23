@@ -36,7 +36,7 @@ public readonly record struct XFollow
     /// Returns the following of the latest rows: from the least x of the last <paramref name="rows"/> rows of the plot's table to
     /// the greatest; all the rows while there are fewer. The range takes no nice. In a facet, the rows are counted on the
     /// table, not on each panel: a panel with a free x shows from the least x of the table's last rows to the greatest x of its own,
-    /// or all its x when that ends before them.
+    /// or its own last rows when that ends before them.
     /// </summary>
     /// <param name="rows">The number of rows: 2 or more.</param>
     /// <returns>The following.</returns>

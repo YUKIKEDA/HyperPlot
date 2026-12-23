@@ -702,27 +702,29 @@ public sealed class FollowTests
     }
 
     /// <summary>
-    /// The latest rows are the table's, so that a free panel of a facet whose rows end before them shows all its own x (Issue
-    /// #835 decision 26).
+    /// The latest rows are the table's, and a free panel of a facet whose rows end before them shows its own last rows (Issue
+    /// #835 decisions 26 and 31), whether its rows lie together in the table or not.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - 1,000 rows of x 0 to 999, the category a up to 599 and b from 600, wrapped with a free x; the latest 100, 450, or 2,000 rows.
+    /// - 1,000 rows of x 0 to 999, the category a up to 599 and b from 600, wrapped with a free x; the latest 100, 450, or 2,000
+    ///   rows. Then the same rows up to 599 with a at the even x and b at the odd ones; the latest 100.
     ///
     /// Steps:
     /// - Draw.
     ///
     /// Expected:
-    /// - 100: a shows 0 to 599, all of it, and b 900 to 999. 450: a from the table's row 550
+    /// - 100: a shows 500 to 599, its own last 100 rows, and b 900 to 999. Mixed: a shows its even x from 400 to 598. 450: a from the table's row 550
     ///   to its own end, and b from there too, 50 before its first row. 2,000: each all of its own.
     /// </remarks>
     [Theory]
-    [InlineData(100, 0, 900)]
+    [InlineData(100, 500, 900)]
+    [InlineData(100, 400, 900, true)]
     [InlineData(450, 550, 550)]
     [InlineData(2_000, 0, 600)]
-    public void LatestRows_FreePanel_CountsTheTablesRows(int rows, double first, double second)
+    public void LatestRows_FreePanel_CountsTheTablesRows(int rows, double first, double second, bool mixed = false)
     {
-        var table = Categories();
+        var table = Categories(mixed);
         var plot = Plot.Create(table)
             .Line(table.Col<double>("x"), table.Col<double>("y"))
             .FacetWrap(table.Cat("k"), scales: FacetScales.FreeX)
@@ -733,7 +735,7 @@ public sealed class FollowTests
         engine.Views.SetFollow(XFollow.LatestRows(rows));
         engine.RenderFrame();
         var x = Enumerable.Range(0, 2).Select(p => ((PanelView2D)engine.CurrentView(new PanelId(0, p))).X).ToArray();
-        Assert.Equal((first, 599.0, second, 999.0), (x[0].LowValue, x[0].HighValue, x[1].LowValue, x[1].HighValue));
+        Assert.Equal((first, mixed ? 598.0 : 599.0, second, 999.0), (x[0].LowValue, x[0].HighValue, x[1].LowValue, x[1].HighValue));
     }
 
     /// <summary>StopFollowing stops the secondary scale of an axis with it, as a drag over the panel does, and a secondary one alone.</summary>
@@ -1161,13 +1163,13 @@ public sealed class FollowTests
 
     private static (double Low, double High) Ends(ScaleRange range) => (range.Origin + range.Lower, range.Origin + range.Upper);
 
-    /// <summary>Returns a table of x and y 0 to 999, in the category a up to 599 and b from 600.</summary>
-    private static DataTable Categories() =>
+    /// <summary>Returns a table of x and y 0 to 999, in the category a up to 599 and b from 600; mixed, the odd x up to 599 are b too.</summary>
+    private static DataTable Categories(bool mixed = false) =>
         DataTable
             .Create()
             .Add("x", Column.Uniform(0, 1, 1_000))
             .Add("y", Column.Wrap([.. Enumerable.Range(0, 1_000).Select(i => (double)i)]))
-            .Add("k", Column.Categorical([.. Enumerable.Range(0, 1_000).Select(i => i < 600 ? "a" : "b")], ["a", "b"]))
+            .Add("k", Column.Categorical([.. Enumerable.Range(0, 1_000).Select(i => i < 600 && (!mixed || i % 2 == 0) ? "a" : "b")], ["a", "b"]))
             .Build();
 
     private static PlotSpec Line(DataTable table) => Plot.Create(table).Line(table.Col<double>("t"), table.Col<float>("y")).Build();

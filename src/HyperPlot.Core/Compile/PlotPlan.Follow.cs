@@ -51,7 +51,7 @@ internal sealed partial class PlotPlan
     {
         var found = false;
         var all = new PanelDomains(panel.LearnedX, panel.LearnedY, panel.LearnedX2, panel.LearnedY2);
-        if (!TryLatest(spec, panel.LearnedX, out var x))
+        if (!TryLatest(spec, panel, out var x))
         {
             return all;
         }
@@ -138,9 +138,9 @@ internal sealed partial class PlotPlan
     /// latest range has no meaning, which then shows all: a band, an angle, a domain given, fewer than 2 rows, or a range too
     /// narrow for the panel's boundaries.
     /// </summary>
-    private bool TryLatest(PlotSpec spec, in ScaleRange learned, out ScaleRange latest)
+    private bool TryLatest(PlotSpec spec, PlotPanel panel, out ScaleRange latest)
     {
-        latest = learned;
+        var learned = latest = panel.LearnedX;
         if (
             _follows.X == XFollow.Full
             || spec.ScaleX is not ContinuousScaleSpec scale
@@ -153,15 +153,28 @@ internal sealed partial class PlotPlan
         }
 
         var low =
-            _follows.X.Rows > 0 ? FirstOfLatest(spec, _follows.X.Rows, learned, out var high) : FirstOfWidth(_follows.X.Width, learned, out high);
-        var range = new ScaleRange(learned.Origin, low, high).Anchor();
-        if (!PlotEngine.ZoomLimits.Wide(range, Math.Max(_guides.Area.Width, _guides.Area.Height)))
+            _follows.X.Rows > 0
+                ? FirstOfLatest(spec, null, _follows.X.Rows, learned, out var high)
+                : FirstOfWidth(_follows.X.Width, learned, out high);
+        if (Shows(low, high, out latest))
         {
-            return false;
+            return true;
         }
 
-        latest = range;
-        return true;
+        // A panel with an x of its own whose rows end before the table's last ones shows its own last ones (Issue #835 decision 31).
+        if (_follows.X.Rows > 0 && _facet is { } facet && facet.FreeXOf(scale))
+        {
+            low = FirstOfLatest(spec, panel, _follows.X.Rows, learned, out high);
+            return Shows(low, high, out latest);
+        }
+
+        return false;
+
+        bool Shows(double from, double to, out ScaleRange range)
+        {
+            range = new ScaleRange(learned.Origin, from, to).Anchor();
+            return PlotEngine.ZoomLimits.Wide(range, Math.Max(_guides.Area.Width, _guides.Area.Height));
+        }
     }
 
     /// <summary>Returns the low end of a width that ends where the learned range does, as a difference from its origin.</summary>
@@ -182,14 +195,15 @@ internal sealed partial class PlotPlan
     }
 
     /// <summary>
-    /// Returns the ends of the x of the last rows each layer draws on the primary x, as differences from the learned range's
-    /// origin. An ordered column reads two values; another's run reads its statistics (§3.2).
+    /// Returns the ends of the x of the last rows each layer draws on the primary x, of the table or of one panel's rows, as
+    /// differences from the learned range's origin. An ordered column reads two values; another's run reads its statistics (§3.2).
     /// </summary>
-    private double FirstOfLatest(PlotSpec spec, long rows, in ScaleRange learned, out double high)
+    private double FirstOfLatest(PlotSpec spec, PlotPanel? own, long rows, in ScaleRange learned, out double high)
     {
         high = learned.Upper;
         _sink.Reset();
         var ordered = true;
+        var run = own?.Data?.Rows ?? RowRange.All;
         for (var i = 0; i < spec.Layers.Count; i++)
         {
             if (spec.Layers[i].SecondaryX || Failed(i))
@@ -197,20 +211,21 @@ internal sealed partial class PlotPlan
                 continue;
             }
 
-            var channels = LayerPlan.AxisChannels(spec.Layers[i], ofX: true, _channels);
+            var channels = LayerPlan.AxisChannels(own is null ? spec.Layers[i] : own.Layers[i].Spec, ofX: true, _channels);
             foreach (var channel in _channels.AsSpan(0, channels))
             {
                 var column = channel.Column;
-                if (column.Length <= rows)
+                var end = run.EndIn(column.Length);
+                if (end - run.Start <= rows)
                 {
                     // Fewer rows than asked for: all of them, a bar's half width at the first one included.
                     return learned.Lower;
                 }
 
-                var first = column.Length - rows;
-                var sorted = column.TryIsNonDecreasing(RowRange.All, out var rises) && rises;
+                var first = end - rows;
+                var sorted = column.TryIsNonDecreasing(run, out var rises) && rises;
                 ordered &= sorted;
-                if (_indexes.TryGetRange(column, new RowRange(first, sorted ? first + 1 : column.Length), out var least, out var greatest))
+                if (_indexes.TryGetRange(column, new RowRange(first, sorted ? first + 1 : end), out var least, out var greatest))
                 {
                     _sink.Add(least, greatest, string.Empty);
                 }
