@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace HyperPlot.DataPath;
 
@@ -40,6 +41,7 @@ internal static class ElementScenes
             index.Completion.Wait();
             var seconds = Stopwatch.GetElapsedTime(began).TotalSeconds;
             var snapshot = index.Acquire();
+            var tableBytes = snapshot.Nodes.Length * (long)Unsafe.SizeOf<ElementNode>();
             Scenes.Report(
                 options,
                 run,
@@ -53,6 +55,8 @@ internal static class ElementScenes
                     ("gb_per_s", bytes / seconds / 1e9),
                     ("source_bytes", bytes),
                     ("index_bytes", snapshot.ByteCount),
+                    ("table_bytes", tableBytes),
+                    ("copy_bytes", snapshot.ByteCount - tableBytes),
                     ("cells", snapshot.Nodes.Length),
                     .. stages.Lines(),
                 ]
