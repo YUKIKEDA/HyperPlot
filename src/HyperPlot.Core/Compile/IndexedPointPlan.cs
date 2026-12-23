@@ -113,26 +113,26 @@ internal sealed class SpatialIndexing
         return shared;
     }
 
-    /// <summary>Counts one more series of a layer of many elements (row R3e3), whose index holds about 0.7 MB whatever its elements.</summary>
-    /// <exception cref="InvalidOperationException">The layer has more than <see cref="MaxParts"/> series.</exception>
-    public void EnterElements(int layer)
+    /// <summary>
+    /// Returns what the series of a layer of many elements share in a panel (row R3e3), for one more series, whose choice of
+    /// drawing the layer's series of every panel share.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The layer has more than <see cref="MaxParts"/> series in the panel.</exception>
+    public ElementPanel EnterElements(PlanBuild build, int layer)
     {
-        var count = _parts.GetValueOrDefault(layer);
-        if (count == MaxParts)
+        var panel = ElementsOf(build, layer);
+        if (panel.Count == MaxParts)
         {
+            // Of one panel: the panels share the layer's elements out, and an index takes memory by its elements alone.
             throw new InvalidOperationException(
                 $"Layer {layer} is a layer of more than {LayerPlan.MaxElements} elements split into more than {MaxParts} series; each series has an index of its own (design §5.5.3)."
             );
         }
 
-        _parts[layer] = count + 1;
+        return panel;
     }
 
-    /// <summary>
-    /// Returns what the series of a layer of many elements share in a panel (row R3e3), whose choice of drawing the layer's
-    /// series of every panel share.
-    /// </summary>
-    public ElementPanel ElementsOf(PlanBuild build, int layer)
+    private ElementPanel ElementsOf(PlanBuild build, int layer)
     {
         if (!_elementPanels.TryGetValue((build, layer), out var shared))
         {

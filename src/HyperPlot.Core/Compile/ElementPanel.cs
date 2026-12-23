@@ -40,6 +40,9 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     /// <summary>Gets a value indicating whether the last recording drew the elements, each one.</summary>
     public bool ShowsElements => _showsSet;
 
+    /// <summary>Gets the number of the layer's series in the panel.</summary>
+    public int Count => _plans.Count;
+
     /// <summary>Gets a value indicating whether the last recording drew a stand-in for what the view shows.</summary>
     public bool IsProvisional { get; private set; }
 

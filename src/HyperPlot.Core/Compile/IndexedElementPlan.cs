@@ -59,8 +59,7 @@ internal sealed class IndexedElementPlan : LayerPlan
             RuleLayerSpec rule => rule.X.IsDefault ? ElementForm.RuleAtY : ElementForm.RuleAtX,
             _ => ElementForm.Line,
         };
-        _indexing.EnterElements(build.Layer);
-        _panel = _indexing.ElementsOf(build, build.Layer);
+        _panel = _indexing.EnterElements(build, build.Layer);
         _number = _panel.Add(this);
     }
 
@@ -151,15 +150,15 @@ internal sealed class IndexedElementPlan : LayerPlan
         _waits = indexes.Waits;
         if (!TryInput(indexes, out var input))
         {
-            return LayerReadiness.Pending;
+            // What a new index is made of is not there yet: a layer that has drawn stays as it is meanwhile.
+            return _input == default ? LayerReadiness.Pending : LayerReadiness.Previous;
         }
 
         if (_index is null || input != _input)
         {
             // A new width or baseline of the bars is a new index: the answers of the old one stay until it is there.
             _input = input;
-            _index?.Dispose();
-            _index = null;
+            GiveUpIndex();
             if (_indexing.BuildingElements is { IsComplete: false, Fault: null } other)
             {
                 if (!indexes.Waits)
@@ -232,8 +231,7 @@ internal sealed class IndexedElementPlan : LayerPlan
         _panel.Release();
         _snapshot?.Release();
         _snapshot = null;
-        _index?.Dispose();
-        _index = null;
+        GiveUpIndex();
     }
 
     /// <summary>
@@ -354,6 +352,19 @@ internal sealed class IndexedElementPlan : LayerPlan
         };
 
     private static double StrokeOf(LayerSpec spec) => spec is RectLayerSpec or BarLayerSpec ? 0 : StyleOf(spec).Width;
+
+    // Disposes the index. A disposed one never completes, so that nothing is left waiting for it: the next series to build
+    // would wait without an end (design §5.5.3).
+    private void GiveUpIndex()
+    {
+        if (_index is not null && ReferenceEquals(_indexing.BuildingElements, _index))
+        {
+            _indexing.BuildingElements = null;
+        }
+
+        _index?.Dispose();
+        _index = null;
+    }
 
     private bool IsLast(in SeriesHit hit) => hit.Row < 0 && hit.X == _last.X && hit.Y == _last.Y;
 
