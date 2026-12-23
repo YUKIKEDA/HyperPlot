@@ -309,6 +309,34 @@ public sealed class GroupHoverTests
     }
 
     /// <summary>
+    /// The segment between the two halves a long run of rows is searched in is found too (Issue #840 Decision 17).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - One group of 200 rows within 6 pixels along: the first 100 at y = 2, the last 100 at y = 38, 640 × 360, y in [0, 40]. The
+    ///   search splits runs of more than 64 rows in the middle, here at the jump.
+    ///
+    /// Steps:
+    /// - Move onto the middle of the jump, at y = 19.
+    ///
+    /// Expected:
+    /// - One hit, at a distance under a pixel, of row 99, the jump's lower end.
+    /// </remarks>
+    [Fact]
+    public void Default_OnTheOnlySegmentBetweenTwoHalves_Answers()
+    {
+        using var x = Column.Wrap(Enumerable.Range(0, 200).Select(i => 4.5 + (i * 0.0005)).ToArray());
+        using var y = Column.Wrap(Enumerable.Range(0, 200).Select(i => i < 100 ? 2.0 : 38).ToArray());
+        var table = DataTable.Create().Add("x", x).Add("y", y).Add("g", Categories(new int[200], "g", 1)).Build();
+        var layer = Layer("line", table.Col<double>("x"), table.Col<double>("y"), table.Cat("g").ToColumnRef(), null);
+        using var hover = new Hovering(Spec(table, layer) with { ScaleX = Scale.Linear().WithDomain(0, 9) });
+        hover.MoveTo(hover.PixelOf(4.55, 19));
+        var hit = Assert.Single(hover.Engine.Hover.ToArray());
+        Assert.Equal(99, hit.Row);
+        Assert.InRange(hit.Distance, 0, 1);
+    }
+
+    /// <summary>
     /// Between two far points of a line the default hover answers, and neither a mode the application set nor the hit test
     /// does: they measure to the points (Issue #840 Decision 17).
     /// </summary>
