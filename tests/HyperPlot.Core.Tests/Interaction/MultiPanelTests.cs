@@ -93,6 +93,38 @@ public sealed class MultiPanelTests
     }
 
     /// <summary>
+    /// Between a plot set and its first frame, the title is hit where the plot drawn has it (design §6.2): the theme of the plot
+    /// set does not move it yet.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The fixture's plot with a title, in the light theme, drawn.
+    ///
+    /// Steps:
+    /// - Hit every second pixel down the middle; set the same plot with a padding of 60 DIPs; hit the same pixels; draw; hit them.
+    ///
+    /// Expected:
+    /// - The same areas before and after the plot is set, the title's among them; others after the frame.
+    /// </remarks>
+    [Fact]
+    public void HitArea_BeforeTheFrameOfAnotherPadding_AnswersForThePlotDrawn()
+    {
+        using var f = new EngineFixture();
+        var plot = f.Spec with { Title = "Title" };
+        f.Engine.SetPlot(plot);
+        f.Engine.RenderFrame();
+        var drawn = Kinds();
+        Assert.Contains(HitAreaKind.Title, drawn);
+        f.Engine.SetPlot(plot with { Theme = plot.Theme with { Padding = 60 } });
+        Assert.Equal(drawn, Kinds());
+        f.Engine.RenderFrame();
+        Assert.NotEqual(drawn, Kinds());
+
+        HitAreaKind[] Kinds() =>
+            [.. Enumerable.Range(0, EngineFixture.Height / 2).Select(i => f.Engine.HitArea(new Vector2(f.Middle.X, i * 2)).Kind)];
+    }
+
+    /// <summary>
     /// An operation in a panel moves a primary and its secondary scale by the same shares of their ranges (design §6.2): the
     /// overlap of the lines over each stays.
     /// </summary>
