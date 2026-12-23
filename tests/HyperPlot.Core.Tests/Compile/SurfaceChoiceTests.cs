@@ -253,6 +253,182 @@ public sealed class SurfaceChoiceTests : IDisposable
     }
 
     /// <summary>
+    /// Beside and over holes too, what is drawn is nowhere farther from the original surface on the screen than the reported
+    /// error, and no piece drawn too much or too little is larger; without a budget the error is within the limit.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The holes of <see cref="SurfaceScene.Punch"/>, along the columns and along the rows: a mask beside a jagged line, one
+    ///   NaN at a corner of cells wider than a block of 64 cells (8 levels), and seeded holes (9 levels). A camera with
+    ///   perspective and one without.
+    /// - Limits of 1 and 40 pixels without a budget, and budgets of 1 and 5 tiles, where levels 7 and 8 are drawn.
+    ///
+    /// Steps:
+    /// - In every drawn triangle with finite corners, project its height and the original's at each original vertex.
+    /// - For each cell of a drawn tile whose own drawing differs from the grid's, project the original heights under it.
+    ///
+    /// Expected:
+    /// - The pixels between the two heights, and the width and the height of the piece on the panel, are at most
+    ///   <see cref="SurfaceChoice.GreatestError"/>, which is a number, and at most the limit without a budget.
+    /// - With a budget of 1, the one tile is of the top level, but for the mask, whose tiles without a height take no budget.
+    /// </remarks>
+    [Theory]
+    [InlineData("mask", 129, 129, true, 0)]
+    [InlineData("mask", 129, 130, false, 0)]
+    [InlineData("corner", 8193, 70, true, 0)]
+    [InlineData("corner", 70, 8193, false, 0)]
+    [InlineData("random", 8300, 70, false, 1)]
+    [InlineData("random", 70, 8300, true, 2)]
+    public void GreatestError_BesideHoles_IsNotBelowTheOriginals(string holes, int columns, int rows, bool even, int seed)
+    {
+        using var scene = new SurfaceScene(columns, rows, even, seed: 40 + seed);
+        scene.Punch(holes, seed);
+        scene.Levels.Update(_pool, scene.Space, wait: true);
+        var layout = scene.Levels.Layout;
+        var reference = scene.Reference();
+        var choice = new SurfaceChoice();
+        var (x, y, _) = Ranges(scene, 1);
+        var z = holes == "mask" ? new ScaleRange(0, -10, 110) : new ScaleRange(0, -2, 4);
+        foreach (var camera in new[] { Camera3D.Default, new Camera3D(4, 0.3, Projection3D.Orthographic) })
+        {
+            var transform = Transform(camera, x, y, z);
+            foreach (var (limit, budget) in new (double, int?)[] { (1, null), (40, null), (1, 1), (1, 5) })
+            {
+                choice.Choose(scene.Levels, transform, x, y, z, limit, budget);
+                var where = $"{camera}, limit {limit}, budget {budget}: {choice.GreatestError} reported, {choice.Tiles.Length} tiles";
+                Assert.NotEqual(0, choice.Tiles.Length);
+                Assert.True(budget != 1 || holes == "mask" || choice.Tiles[0].Level == layout.LevelCount - 1, where);
+                Assert.True(budget is not null || choice.GreatestError <= limit, where);
+                var refined = choice.Tiles.ToArray().Where(t => t.Level > 0 || t.Coarser != SurfaceEdges.None);
+                var options = new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = TestContext.Current.CancellationToken };
+                Parallel.ForEach(refined, options, tile => CheckTile(tile, $"{where}; {tile}"));
+            }
+
+            void CheckTile(SurfaceTile tile, string where)
+            {
+                foreach (var t in SurfaceReference.Triangles(layout, tile.Level, tile.Column, tile.Row, tile.Coarser))
+                {
+                    CheckTriangle(t, where);
+                }
+
+                for (var j = tile.Row * 64; j < Math.Min((tile.Row + 1) * 64, layout.RowsOf(tile.Level) - 1); j++)
+                {
+                    for (var i = tile.Column * 64; i < Math.Min((tile.Column + 1) * 64, layout.ColumnsOf(tile.Level) - 1); i++)
+                    {
+                        CheckCell(
+                            (layout.GridColumn(tile.Level, i), layout.GridColumn(tile.Level, i + 1)),
+                            (layout.GridRow(tile.Level, j), layout.GridRow(tile.Level, j + 1)),
+                            where
+                        );
+                    }
+                }
+            }
+
+            void CheckTriangle((int Column, int Row)[] t, string where)
+            {
+                if (!t.All(v => double.IsFinite(reference.Z[v.Column, v.Row])))
+                {
+                    return;
+                }
+
+                for (var j = t.Min(v => v.Row); j <= t.Max(v => v.Row); j++)
+                {
+                    for (var i = t.Min(v => v.Column); i <= t.Max(v => v.Column); i++)
+                    {
+                        if (
+                            IsIn(t, scene.X[i], scene.Y[j])
+                            && Seen(i, j, reference.On(t, scene.X[i], scene.Y[j])) is { } p
+                            && Seen(i, j, reference.At(scene.X[i], scene.Y[j])) is { } q
+                        )
+                        {
+                            var pixels = Math.Sqrt(((p.X - q.X) * (p.X - q.X)) + ((p.Y - q.Y) * (p.Y - q.Y)));
+
+                            // A vertex on the slanted side may be past it by a rounding of its place.
+                            Assert.True(pixels <= choice.GreatestError + 1e-6, $"{pixels} pixels at ({i}, {j}): {where}");
+                        }
+                    }
+                }
+            }
+
+            bool IsIn((int Column, int Row)[] t, double px, double py)
+            {
+                double Side((int Column, int Row) a, (int Column, int Row) b) =>
+                    ((scene.X[b.Column] - scene.X[a.Column]) * (py - scene.Y[a.Row]))
+                    - ((scene.Y[b.Row] - scene.Y[a.Row]) * (px - scene.X[a.Column]));
+                var (a, b, c) = (Side(t[0], t[1]), Side(t[1], t[2]), Side(t[2], t[0]));
+                return Math.Min(a, Math.Min(b, c)) >= -1e-9 * (a + b + c);
+            }
+
+            void CheckCell((int First, int Last) across, (int First, int Last) down, string where)
+            {
+                if (reference.IsWhole(across, down) || !(reference.HasCorners(across, down) || reference.SizeOf(across, down).Draws))
+                {
+                    return;
+                }
+
+                var (left, right, low, high) = (double.MaxValue, double.MinValue, double.MaxValue, double.MinValue);
+                for (var j = down.First; j <= down.Last; j++)
+                {
+                    for (var i = across.First; i <= across.Last; i++)
+                    {
+                        if (Seen(i, j, reference.Z[i, j]) is { } p)
+                        {
+                            (left, right, low, high) = (Math.Min(left, p.X), Math.Max(right, p.X), Math.Min(low, p.Y), Math.Max(high, p.Y));
+                        }
+                    }
+                }
+
+                var size = Math.Max(right - left, high - low);
+                Assert.True(size <= choice.GreatestError + 1e-9, $"a piece of {size} pixels at {across}, {down}: {where}");
+            }
+
+            // Null outside the axis box or the panel, and for a height that is not finite.
+            Double3? Seen(int i, int j, double height)
+            {
+                if (!(height >= z.Lower && height <= z.Upper))
+                {
+                    return null;
+                }
+
+                var pixel = transform.Project(new Double3(scene.X[i] - x.Lower, scene.Y[j] - y.Lower, height - z.Lower));
+                return pixel.X >= 0 && pixel.X <= Width && pixel.Y >= 0 && pixel.Y <= Height ? pixel : null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Heights whose differences overflow a double are drawn from level 0, though no pixel count can be given to their errors.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 130 × 130 heights of ±1e308 with seeded signs, and a z range of ±0.8e308, whose square of pixels per unit is 0.
+    ///
+    /// Steps:
+    /// - Choose without a budget, and with a budget of 1 tile.
+    ///
+    /// Expected:
+    /// - Every tile is of level 0 and no error is left; with the budget, the error left is +∞, not NaN and not 0.
+    /// </remarks>
+    [Fact]
+    public void Choose_OfHeightsThatOverflow_DrawsTheGrid()
+    {
+        var random = new Random(27);
+        using var heights = Column.Wrap([.. Enumerable.Range(0, 130 * 130).Select(_ => random.Next(2) == 0 ? 1e308 : -1e308)]);
+        using var levels = SurfaceLevels.Of(heights, 130);
+        var axis = new SurfaceAxis(Column.Uniform(0, 1, 130), 0, null);
+        levels.Update(_pool, new SurfaceSpace(axis, axis, 0, null), wait: true);
+        var (x, z) = (new ScaleRange(0, 0, 129), new ScaleRange(0, -0.8e308, 0.8e308));
+        var transform = Transform(Camera3D.Default, x, x, z);
+        var choice = new SurfaceChoice();
+        choice.Choose(levels, transform, x, x, z, 1, null);
+        Assert.Equal(9, choice.Tiles.Length);
+        Assert.All(choice.Tiles.ToArray(), t => Assert.Equal(0, t.Level));
+        Assert.Equal(0, choice.GreatestError);
+        choice.Choose(levels, transform, x, x, z, 1, 1);
+        Assert.Equal((1, double.PositiveInfinity, true), (choice.Tiles.Length, choice.GreatestError, choice.ReachedBudget));
+    }
+
+    /// <summary>
     /// A zoom leaves out the tiles outside the axis box, and a surface wholly outside it, or a panel without pixels, has none.
     /// </summary>
     /// <remarks>
@@ -343,6 +519,43 @@ public sealed class SurfaceChoiceTests : IDisposable
 
         int LevelAt(int vertex) =>
             choice.Tiles.ToArray().Single(t => (vertex / 64) >> t.Level == t.Column && (vertex / 64) >> t.Level == t.Row).Level;
+    }
+
+    /// <summary>Among tiles of the same error, the coarser is split first, and in one level the one with the largest number.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A flat surface of 257 × 257 vertices, 3 levels, with a spike of 1 at the same place in each of the four tiles of level
+    ///   1, off every coarse vertex, seen by the orthographic projection, where every tile has the same pixels.
+    ///
+    /// Steps:
+    /// - Choose at 0.01 pixels with budgets of 4, 7, 10, 13, and 16 tiles, room for one more split each time.
+    ///
+    /// Expected:
+    /// - The first budget gives the four tiles of level 1; then they are split from the last to the first, row by row.
+    /// </remarks>
+    [Fact]
+    public void Budget_AmongEqualErrors_GoesToTheLargestTileNumber()
+    {
+        var values = new float[257 * 257];
+        foreach (var (column, row) in new[] { (41, 41), (169, 41), (41, 169), (169, 169) })
+        {
+            values[(row * 257) + column] = 1;
+        }
+
+        using var heights = Column.Wrap(values);
+        using var levels = SurfaceLevels.Of(heights, 257);
+        var axis = new SurfaceAxis(Column.Uniform(0, 1, 257), 0, null);
+        levels.Update(_pool, new SurfaceSpace(axis, axis, 0, null), wait: true);
+        var (x, z) = (new ScaleRange(0, 0, 256), new ScaleRange(0, 0, 2));
+        var transform = Transform(new Camera3D(0.4, 0.5, Projection3D.Orthographic), x, x, z);
+        var choice = new SurfaceChoice();
+        for (var split = 0; split <= 4; split++)
+        {
+            choice.Choose(levels, transform, x, x, z, 0.01, 4 + (3 * split));
+            var coarse = choice.Tiles.ToArray().Where(t => t.Level == 1).Select(t => (2 * t.Row) + t.Column).Order();
+            Assert.Equal(Enumerable.Range(0, 4 - split), coarse);
+            Assert.Equal(4 + (3 * split), choice.Tiles.Length);
+        }
     }
 
     /// <summary>

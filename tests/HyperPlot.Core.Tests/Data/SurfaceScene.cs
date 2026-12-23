@@ -53,6 +53,70 @@ internal sealed class SurfaceScene : IDisposable
 
     public SurfaceLevels Levels { get; }
 
+    /// <summary>
+    /// Takes heights out of the surface, before the levels are built. Places are given along the longer axis first, so that a
+    /// surface and its transpose have the same holes.
+    /// </summary>
+    /// <param name="holes">
+    /// "mask": everything from the 67th line on, and the line before it alternates between 100 and 0: at every level that line
+    /// is the common edge of a drawn cell and a hole. "corner": the one vertex (128, 0), a corner of the cells of level 6 and
+    /// above on both sides of it. "random": seeded single vertices, vertices that the levels 5 to 8 keep, and rectangles that
+    /// start and end at such vertices or one beside, some with a few finite vertices left inside.
+    /// </param>
+    /// <param name="seed">The seed of "random".</param>
+    public void Punch(string holes, int seed = 0)
+    {
+        var random = new Random(seed);
+        var (length, width) = (Math.Max(Columns, Rows), Math.Min(Columns, Rows));
+        ref float At(int along, int across) => ref Columns >= Rows ? ref Values[(across * Columns) + along] : ref Values[(along * Columns) + across];
+        switch (holes)
+        {
+            case "mask":
+                for (var across = 0; across < width; across++)
+                {
+                    At(66, across) = across % 2 == 0 ? 0 : 100;
+                    for (var along = 67; along < length; along++)
+                    {
+                        At(along, across) = float.NaN;
+                    }
+                }
+
+                break;
+            case "corner":
+                At(128, 0) = float.NaN;
+                break;
+            case "random":
+                for (var rectangle = 0; rectangle < 4; rectangle++)
+                {
+                    var step = 32 << random.Next(4);
+                    int Near(int count) => Math.Clamp((random.Next((count / step) + 1) * step) + random.Next(-1, 2), 0, count - 1);
+                    var (from, first) = (Near(length), Near(width));
+                    var (to, last) = (Math.Min(from + step + random.Next(-1, 2), length - 1), Math.Min(first + random.Next(1, width), width - 1));
+                    for (var along = from; along <= to; along++)
+                    {
+                        for (var across = first; across <= last; across++)
+                        {
+                            // What is left inside is a cell of a coarse level over nothing but holes.
+                            var left = rectangle % 2 == 0 && along % 32 == 0 && across % 32 == 0;
+                            At(along, across) = left ? At(along, across) : float.NaN;
+                        }
+                    }
+                }
+
+                for (var single = 0; single < 6; single++)
+                {
+                    var step = 32 << random.Next(4);
+                    var (along, across) = (random.Next(((length - 1) / step) + 1) * step, random.Next(((width - 1) / step) + 1) * step);
+                    At(along, across) = float.PositiveInfinity;
+                    At(random.Next(length), random.Next(width)) = float.NaN;
+                }
+
+                break;
+            default:
+                throw new ArgumentException(holes, nameof(holes));
+        }
+    }
+
     /// <summary>Returns the same surface worked out point by point.</summary>
     public SurfaceReference Reference()
     {
