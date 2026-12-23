@@ -238,7 +238,7 @@ public sealed class GroupHoverTests
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - One group of 200,000 rows over about 600 pixels, y in [1, 2) and every thousandth −1, on a scale whose transform is a
+    /// - One group of 200,000 rows over about 600 pixels, y in [1, 2) and every hundredth −1, on a scale whose transform is a
     ///   logarithm that counts the values it takes, over [1, 100]; the default hover, and the mode XY. Then every y −1 on
     ///   Scale.Log. 640 × 360.
     ///
@@ -246,7 +246,7 @@ public sealed class GroupHoverTests
     /// - Move to y = 50 in the middle; move onto y = 1.5 there. With every y −1, move to the middle.
     ///
     /// Expected:
-    /// - Above the data no hit, and fewer than 500 values taken; the window of the radius holds over 5,000 rows. On the data one
+    /// - Above the data no hit, and fewer than 100 values taken; the window of the radius holds over 5,000 rows. On the data one
     ///   hit. With no value that maps, none.
     /// </remarks>
     [Theory]
@@ -257,7 +257,7 @@ public sealed class GroupHoverTests
         const int Rows = 200_000;
         var random = new Random(8);
         using var x = Column.Wrap(Enumerable.Range(0, Rows).Select(i => (double)i).ToArray());
-        using var y = Column.Wrap(Enumerable.Range(0, Rows).Select(i => i % 1000 == 500 ? -1 : 1 + random.NextDouble()).ToArray());
+        using var y = Column.Wrap(Enumerable.Range(0, Rows).Select(i => i % 100 == 50 ? -1 : 1 + random.NextDouble()).ToArray());
         using var none = Column.Wrap(Enumerable.Repeat(-1.0, Rows).ToArray());
         var table = DataTable.Create().Add("x", x).Add("y", y).Add("none", none).Add("g", Categories(new int[Rows], "g", 1)).Build();
         var counting = new CountingLog();
@@ -273,7 +273,7 @@ public sealed class GroupHoverTests
         counting.Values = 0;
         hover.MoveTo(above);
         Assert.Equal(0, hover.Engine.Hover.Length);
-        Assert.InRange(counting.Values, 1, 499);
+        Assert.InRange(counting.Values, 1, 99);
         hover.MoveTo(on);
         Assert.Equal(1, hover.Engine.Hover.Length);
 
