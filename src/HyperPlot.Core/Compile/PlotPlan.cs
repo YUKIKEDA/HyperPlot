@@ -7,7 +7,7 @@ namespace HyperPlot;
 /// <summary>
 /// A compiled plot (design §4.8): the pyramid of each Y column, the M4 series of each layer, the learned domains, the layout
 /// of the guides (row G3, §4.6), and the recorded lines and guides, for a target of one size and scale. Each
-/// <see cref="Render(PlotSpec)"/> compares the spec with the last one drawn and does again only the stages that changed.
+/// <see cref="Render(PlotSpec, bool)"/> compares the spec with the last one drawn and does again only the stages that changed.
 /// </summary>
 /// <remarks>One thread at a time uses a plan. It owns its pyramids; the columns stay with their owner, who disposes them after the plan.</remarks>
 internal sealed partial class PlotPlan : IDisposable
@@ -346,7 +346,12 @@ internal sealed partial class PlotPlan : IDisposable
     /// length outside 0 to 64, or a default label past 64 characters (design §4.6). Shaping a text failed. An exception
     /// that a user's <see cref="IScale"/>, tick format, or <see cref="IGeom"/> throws comes out as it is.
     /// </exception>
-    internal RenderList Render(PlotSpec spec)
+    /// <param name="spec">The spec.</param>
+    /// <param name="again">
+    /// Whether this is a later round of the same render (design §5.5.2 "ヘッドレス"), which draws the rows the first read of a
+    /// table that grows.
+    /// </param>
+    internal RenderList Render(PlotSpec spec, bool again = false)
     {
         // The plan's frame opens before the compile and the scan, so that a Render of another plan of the backend inside
         // this one (a user's IScale) is found (design §8.4 "計画のフレーム" "再入"); a round of a render that waits is a stage
@@ -358,7 +363,7 @@ internal sealed partial class PlotPlan : IDisposable
             Join();
         }
 
-        Compile(spec);
+        Compile(spec, again ? RowsRead : null);
         ExtractTicks = 0;
         if (Prepare())
         {
@@ -407,7 +412,7 @@ internal sealed partial class PlotPlan : IDisposable
     /// </summary>
     internal (M4Batch[] Batches, ScaleOrigin[] Origins, ArraySegment<double>[] Boundaries) Extraction => (_allBatches, _allOrigins, _allBoundaries);
 
-    /// <summary>Gets the list the plan records into: the one <see cref="Render(PlotSpec)"/> returns, or a figure's plot's (row G6c).</summary>
+    /// <summary>Gets the list the plan records into: the one <see cref="Render(PlotSpec, bool)"/> returns, or a figure's plot's (row G6c).</summary>
     internal RenderList List => _list;
 
     /// <summary>Gets the number of panels the last compile made (row G6c): a figure's plots have at most 256 together.</summary>
@@ -555,14 +560,25 @@ internal sealed partial class PlotPlan : IDisposable
     internal static bool IsNone(in ScaleRange range) => double.IsNaN(range.Lower);
 
     /// <summary>
-    /// The first stage of <see cref="Render(PlotSpec)"/> (row G6c): checks the spec, and makes the layers and the panels again
+    /// The first stage of <see cref="Render(PlotSpec, bool)"/> (row G6c): checks the spec, and makes the layers and the panels again
     /// when the data stage asks. A figure compiles all its plots before any waits, so that its checks come first.
     /// </summary>
-    internal void Compile(PlotSpec spec)
+    /// <param name="spec">The spec.</param>
+    /// <param name="rows">The rows to draw of the spec's table if it grows (design §3.5), read before; null reads them.</param>
+    internal void Compile(PlotSpec spec, long? rows = null)
     {
-        Check(spec);
-        _newFailures.Clear();
         var previous = _spec;
+        var same = previous is not null && _source is not null && ReferenceEquals(spec, _source);
+        spec = PinRows(spec, rows);
+
+        // More rows change nothing that the check reads but the counts, and a frame that does not wait fails the layer they
+        // pass the limit of alone (PollIndexes).
+        if (Waits || !same)
+        {
+            CheckPinned(spec);
+        }
+
+        _newFailures.Clear();
 
         // Until this spec is drawn, the next one is compiled from the start: a stage that threw leaves no state to trust.
         _spec = null;
@@ -571,9 +587,11 @@ internal sealed partial class PlotPlan : IDisposable
 
     /// <summary>
     /// Throws unless a spec checks (design §4.7, §4.8): what <see cref="Compile"/> checks before it compiles. An engine checks a
-    /// spec when it is set, before its frame (row I1a, design §7.1).
+    /// spec when it is set, before its frame (row I1a, design §7.1). A table that grows is checked at the rows it has now.
     /// </summary>
-    internal void Check(PlotSpec spec)
+    internal void Check(PlotSpec spec) => CheckPinned(AtOnce(spec));
+
+    private void CheckPinned(PlotSpec spec)
     {
         Validate(spec);
         if (spec.Theme is null)
@@ -708,6 +726,14 @@ internal sealed partial class PlotPlan : IDisposable
         // What the makings made comes in at the start of a frame: a whole making's layers, and a single layer that stood by and
         // is ready (row W1b2).
         var made = TakeMade(spec);
+        if (_source is not null && made)
+        {
+            // A layer that replaced the drawn one brought its pin (design §4.8 "伸びる表"), and the layers a whole making held
+            // the rows of may follow again.
+            spec = _pinned!;
+            FollowRows();
+        }
+
         if (_whole is null && (!whole || made))
         {
             TakeNodes(spec, previous);
@@ -723,6 +749,11 @@ internal sealed partial class PlotPlan : IDisposable
                     StartRemake(spec, i);
                 }
             }
+        }
+
+        if (_source is not null && _whole is null && !Waits)
+        {
+            StartGrowth(spec);
         }
 
         // The versions are read before the wait and the extraction. An Invalidate that comes after this read leaves the
@@ -1413,12 +1444,7 @@ internal sealed partial class PlotPlan : IDisposable
         {
             var layer = plot.Layers[i] ?? throw new ArgumentNullException(nameof(plot), $"Layer {i} of the spec is null.");
             LayerPlan.Validate(plot.Data, layer, i, _channels);
-            if (plot.Coord is PolarCoordSpec && layer is PointLayerSpec point && point.X.Column.Length > MaxPolarPoints)
-            {
-                throw new InvalidOperationException(
-                    $"Layer {i} has {point.X.Column.Length} points in polar coordinates; a polar point layer has at most {MaxPolarPoints} (requirement G-7, design §5.5.2)."
-                );
-            }
+            LayerPlan.CheckRows(plot.Data, layer, i, plot.Coord);
         }
 
         CheckTextRows(plot);
@@ -2647,6 +2673,16 @@ internal sealed partial class PlotPlan : IDisposable
                 try
                 {
                     layer.Readiness = LayerReadiness.Ready;
+                    if (_source is not null)
+                    {
+                        // The rows of a table that grows may pass a layer's limit after the spec was checked.
+                        LayerPlan.CheckRows(_pendingSpec!.Data, layer.Spec, i, _pendingSpec.Coord);
+                        if (layer.Spec is TextLayerSpec)
+                        {
+                            CheckTextRows(_pendingSpec);
+                        }
+                    }
+
                     ThrowFault(layer);
                     layer.Readiness = layer.Poll(_indexes);
                 }
@@ -2696,7 +2732,10 @@ internal sealed partial class PlotPlan : IDisposable
         _newFailures.Add((layer, error));
     }
 
-    /// <summary>Returns the sum of the versions of the columns the layer at a position reads, in every panel: it grows when one moves.</summary>
+    /// <summary>
+    /// Returns the sum of the versions of the columns the layer at a position reads, in every panel: it grows when values
+    /// change, not when rows are appended, which would try a failed layer again at every frame.
+    /// </summary>
     private long VersionsOf(int layer)
     {
         var sum = 0L;
@@ -2706,7 +2745,7 @@ internal sealed partial class PlotPlan : IDisposable
             {
                 foreach (var column in panel.Layers[layer].Columns)
                 {
-                    sum += column.Version;
+                    sum += column.Edits;
                 }
             }
         }

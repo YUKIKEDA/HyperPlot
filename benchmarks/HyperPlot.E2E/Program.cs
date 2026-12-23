@@ -61,6 +61,9 @@ using HyperPlot.Samples;
 //   <dir>/HyperPlot.E2E.exe segment-colors <rule|errorbar|segment|polar-circle|polar-radial|polar-errorbar|polar-mixed|
 //     polar-segment> <number|one> [count] [frames]: the lines colored one by one of row R3e4 instead, with no data file
 //     (SegmentColorsScene).
+//   <dir>/HyperPlot.E2E.exe append <uniform|stored|points> [seconds] [rows an append]: requirement P-7's scene of 16 lines of a
+//     table that grows by 625,000 rows a second, the full view following, or of one growing point layer, of row C4a
+//     instead, with no data file (AppendScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
 {
@@ -74,6 +77,13 @@ if (args.Length > 0 && args[0] == "categorical")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.CategoricalScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "append")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.AppendScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "annotations")

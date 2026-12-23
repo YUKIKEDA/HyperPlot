@@ -272,7 +272,8 @@ public static class M4
             throw new ArgumentException($"The destination needs {MaxPointCount(boundaries.Length - 1)} points.", nameof(destination));
         }
 
-        if (x.Length != y.Column.Length)
+        // The columns of a table that grows have one length, which may move between two reads of it.
+        if (!Column.GrowTogether(x, y.Column) && x.Length != y.Column.Length)
         {
             throw new ArgumentException("The X and Y columns must have the same length.", nameof(x));
         }
@@ -466,27 +467,77 @@ public static class M4
 
         public long LowerBound(double boundary, long low, long high)
         {
-            // The whole column's search reads its chunks' statistics; a run's searches its elements, O(log n) reads.
+            // The whole column's search reads its chunks' statistics; a part's searches its elements, O(log n) reads.
             if (low <= 0 && high >= column.Length)
             {
                 return Math.Clamp(LowerBound(boundary), low, high);
             }
 
-            var (first, last) = (low, high);
-            while (first < last)
+            if (low >= high)
+            {
+                return low;
+            }
+
+            var (bottom, top) = (ValueAt(low), ValueAt(high - 1));
+            if (bottom >= boundary)
+            {
+                return low;
+            }
+
+            if (!(top >= boundary))
+            {
+                return high;
+            }
+
+            // From here d(x(first)) < boundary ≤ d(x(last)). Times are nearly evenly spaced, so the search starts where an even
+            // spacing would put the boundary and widens from there: a few reads side by side, where halving the rows reads
+            // about 25 places far apart. An uneven column costs at most about twice the halving.
+            var (first, last) = (low, high - 1);
+            var share = (boundary - bottom) / (top - bottom);
+            var guess = double.IsFinite(share) ? Math.Clamp(low + (long)(share * (last - first)), first, last) : first + ((last - first) >>> 1);
+            if (ValueAt(guess) >= boundary)
+            {
+                last = guess;
+                for (long step = 8; last - step > first; step *= 2)
+                {
+                    if (!(ValueAt(last - step) >= boundary))
+                    {
+                        first = last - step;
+                        break;
+                    }
+
+                    last -= step;
+                }
+            }
+            else
+            {
+                first = guess;
+                for (long step = 8; first + step < last; step *= 2)
+                {
+                    if (ValueAt(first + step) >= boundary)
+                    {
+                        last = first + step;
+                        break;
+                    }
+
+                    first += step;
+                }
+            }
+
+            while (last - first > 1)
             {
                 var middle = first + ((last - first) >>> 1);
-                if (ScaleSpace.Difference(column.GetValue(middle), origin) >= boundary)
+                if (ValueAt(middle) >= boundary)
                 {
                     last = middle;
                 }
                 else
                 {
-                    first = middle + 1;
+                    first = middle;
                 }
             }
 
-            return first;
+            return last;
         }
 
         public long LowerBound(double boundary)
@@ -497,12 +548,12 @@ public static class M4
             while (low < high)
             {
                 var middle = (low + high) >>> 1;
-                if (!column.TryGetStoredStats(middle, out var stats))
+                if (!column.TryGetStoredLast(middle, out var value))
                 {
                     return SearchElements(boundary);
                 }
 
-                if (ScaleSpace.Difference(stats.Last, origin) >= boundary)
+                if (ScaleSpace.Difference(value, origin) >= boundary)
                 {
                     high = middle;
                 }

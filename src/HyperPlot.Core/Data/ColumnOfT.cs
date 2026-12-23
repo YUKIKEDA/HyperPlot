@@ -7,11 +7,13 @@ namespace HyperPlot;
 /// A column with stored values, read one chunk at a time (design §3.1, §3.2). Make one with <see cref="Column.Wrap{T}(T[])"/>,
 /// <see cref="Column.Wrap{T}(T*, long)"/>, <see cref="Column.CopyToNative{T}(ReadOnlySpan{T})"/>,
 /// <see cref="Column.CreateNative{T}(long, NativeChunkFiller{T})"/>, or <see cref="Column.MapFile{T}(string, long, long?)"/>.
+/// An <see cref="AppendableTable"/> makes the ones that grow (design §3.5).
 /// </summary>
 /// <typeparam name="T">The element type: <see cref="float"/>, <see cref="double"/>, <see cref="int"/>, <see cref="long"/>, or <see cref="byte"/>.</typeparam>
 /// <remarks>
 /// Reads may run on any number of threads at once. <see cref="Invalidate(long, long)"/> may run beside them; a read that
-/// overlaps the change sees the old or the new values. <see cref="Dispose"/> must not run beside a read.
+/// overlaps the change sees the old or the new values. <see cref="Dispose"/> must not run beside a read. The columns of an
+/// <see cref="AppendableTable"/> are freed by the table: <see cref="Dispose"/> does nothing to them.
 /// </remarks>
 public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialColumn
     where T : unmanaged, INumber<T>
@@ -30,6 +32,17 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
         _stats = new StatsEntry?[ChunkCount];
         _generations = new long[ChunkCount];
     }
+
+    internal Column(AppendColumnStorage<T> storage, RowCounter rows)
+        : base(rows)
+    {
+        // The storage holds the statistics, and its values never change once committed: no generation moves.
+        (_storage, Appended) = (storage, storage);
+        (_stats, _generations) = ([], []);
+    }
+
+    /// <summary>Gets the storage of a column that grows (design §3.5), or null.</summary>
+    internal AppendColumnStorage<T>? Appended { get; }
 
     /// <summary>Gets where the values live.</summary>
     public ColumnStorageKind StorageKind => _storage.Kind;
@@ -66,6 +79,11 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     public ChunkStats<T> GetStats(int chunkIndex)
     {
         CheckChunkIndex(chunkIndex);
+        if (Appended is not null)
+        {
+            return Appended.StatsOf(chunkIndex, ChunkLengthOf(chunkIndex));
+        }
+
         var generation = Volatile.Read(ref _generations[chunkIndex]);
         var entry = Volatile.Read(ref _stats[chunkIndex]);
         if (entry is not null && entry.Generation == generation)
@@ -85,6 +103,11 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     /// <returns>The statistics. For an empty column, <see cref="ChunkStats{T}.Count"/> is 0.</returns>
     public ChunkStats<T> GetTotalStats()
     {
+        if (Appended is not null)
+        {
+            return Appended.TotalStats(Length);
+        }
+
         var total = ChunkStats<T>.Empty;
         for (var chunk = 0; chunk < ChunkCount; chunk++)
         {
@@ -99,11 +122,12 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     /// statistics of every chunk.
     /// </summary>
     /// <returns><see langword="true"/> for an empty column.</returns>
-    public bool IsNonDecreasing() => ChunkCount == 0 || GetTotalStats().IsNonDecreasing;
+    public bool IsNonDecreasing() => Appended?.IsNonDecreasing(Length) ?? (ChunkCount == 0 || GetTotalStats().IsNonDecreasing);
 
     /// <summary>
     /// Tells the column that values in a range changed, so that statistics computed before are not returned again. Call it
-    /// after writing to an array that <see cref="Column.Wrap{T}(T[])"/> wrapped.
+    /// after writing to an array that <see cref="Column.Wrap{T}(T[])"/> wrapped. The committed rows of an
+    /// <see cref="AppendableTable"/> do not change, so for its columns the call only raises <see cref="Column.Version"/>.
     /// </summary>
     /// <param name="start">The first changed element.</param>
     /// <param name="length">The number of changed elements.</param>
@@ -121,7 +145,7 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
 
         var first = (int)(start >> ChunkShift);
         var last = (int)((start + length - 1) >> ChunkShift);
-        for (var chunk = first; chunk <= last; chunk++)
+        for (var chunk = first; chunk <= last && Appended is null; chunk++)
         {
             Interlocked.Increment(ref _generations[chunk]);
         }
@@ -132,12 +156,47 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     /// <summary>Tells the column that any of its values may have changed.</summary>
     public void Invalidate() => Invalidate(0, Length);
 
-    /// <summary>Releases native memory or the mapped file. A wrapped array is left as it is.</summary>
-    public void Dispose() => _storage.Dispose();
+    /// <summary>
+    /// Releases native memory or the mapped file. A wrapped array is left as it is, and so is a column of an
+    /// <see cref="AppendableTable"/>, whose table frees it.
+    /// </summary>
+    public void Dispose()
+    {
+        if (Appended is null)
+        {
+            _storage.Dispose();
+        }
+    }
+
+    /// <inheritdoc />
+    internal override Column Pin(RowCounter rows) => Appended is null ? base.Pin(rows) : new Column<T>(Appended, rows);
+
+    /// <summary>
+    /// Returns a chunk's last value if its statistics are there, without computing any: what the search for an X reads
+    /// (design §5.5.1). A column that grows reads the value itself, which its appends just wrote.
+    /// </summary>
+    internal bool TryGetStoredLast(int chunkIndex, out T last)
+    {
+        if (Appended is not null)
+        {
+            last = GetChunk(chunkIndex)[^1];
+            return true;
+        }
+
+        var stored = TryGetStoredStats(chunkIndex, out var stats);
+        last = stats.Last;
+        return stored;
+    }
 
     /// <summary>Returns a chunk's statistics if they were computed for its current values; never computes them.</summary>
     internal bool TryGetStoredStats(int chunkIndex, out ChunkStats<T> stats)
     {
+        if (Appended is not null)
+        {
+            stats = Appended.StatsOf(chunkIndex, ChunkLengthOf(chunkIndex));
+            return true;
+        }
+
         var generation = Volatile.Read(ref _generations[chunkIndex]);
         var entry = Volatile.Read(ref _stats[chunkIndex]);
         if (entry is not null && entry.Generation == generation)
@@ -164,6 +223,12 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     /// </summary>
     internal bool TryIsNonDecreasing(out bool nonDecreasing)
     {
+        if (Appended is not null)
+        {
+            nonDecreasing = Appended.IsNonDecreasing(Length);
+            return true;
+        }
+
         nonDecreasing = true;
         var total = ChunkStats<T>.Empty;
         for (var chunk = 0; chunk < ChunkCount; chunk++)
@@ -241,6 +306,15 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     /// <inheritdoc />
     internal override bool TryGetRange(out ScaleEnd min, out ScaleEnd max)
     {
+        if (Appended is not null)
+        {
+            var found = Appended.TryGetRange(Length, out var low, out var high);
+            (min, max) = ScaleSpace.IsInteger<T>()
+                ? (ScaleEnd.Of(long.CreateTruncating(low)), ScaleEnd.Of(long.CreateTruncating(high)))
+                : (ScaleEnd.Of(double.CreateTruncating(low)), ScaleEnd.Of(double.CreateTruncating(high)));
+            return found;
+        }
+
         var total = GetTotalStats();
         (min, max) = ScaleSpace.IsInteger<T>()
             ? (ScaleEnd.Of(long.CreateTruncating(total.Min)), ScaleEnd.Of(long.CreateTruncating(total.Max)))
@@ -288,6 +362,13 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     /// <inheritdoc />
     internal override bool TryGetStoredRange(RowRange rows, out ScaleEnd min, out ScaleEnd max, out bool complete)
     {
+        if (Appended is not null)
+        {
+            // The appends made the statistics with the rows: they are always there.
+            complete = true;
+            return TryGetRange(rows, out min, out max);
+        }
+
         var (start, end) = (Math.Max(rows.Start, 0), rows.EndIn(Length));
         var total = ChunkStats<T>.Empty;
         var first = true;
@@ -518,7 +599,7 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     internal override GatherChannel MakeGather(ReadOnlySpan<long> counts) => new GatherChannel.StoredGather<T>(this, counts);
 
     /// <summary>Returns a chunk's generation, which <see cref="Invalidate(long, long)"/> raises (design §3.2).</summary>
-    internal long GetGeneration(int chunkIndex) => Volatile.Read(ref _generations[chunkIndex]);
+    internal long GetGeneration(int chunkIndex) => Appended is null ? Volatile.Read(ref _generations[chunkIndex]) : 0;
 
     private int ChunkLengthOf(int chunkIndex) => (int)Math.Min(ChunkLength, Length - ((long)chunkIndex << ChunkShift));
 
