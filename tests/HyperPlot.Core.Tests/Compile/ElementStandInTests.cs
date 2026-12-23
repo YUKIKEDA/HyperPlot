@@ -54,18 +54,14 @@ public sealed class ElementStandInTests
         SetTime(backend, panel.Layer, 1.2);
         for (var round = 0; round < 10; round++)
         {
-            using (var held = new ManualResetEventSlim())
+            using (new HeldThread(pool))
             {
-                var hold = pool.RunChunks(1, _ => held.Wait(), first: true);
                 for (var frame = 0; frame < 2; frame++)
                 {
                     Grow();
                     Assert.True(panel.Layer.Density);
                     Assert.Equal(round == 0, panel.ShowsElements);
                 }
-
-                held.Set();
-                Eventually.Completes(hold);
             }
 
             panel.Pictures.Wait();
@@ -118,15 +114,12 @@ public sealed class ElementStandInTests
         Draw(engine, backend);
         Assert.True(panel.ShowsElements);
 
-        using var held = new ManualResetEventSlim();
-        var hold = pool.RunChunks(1, _ => held.Wait(), first: true);
+        using var held = new HeldThread(pool);
         SetTime(backend, panel.Layer, 1.2);
         table.Append(10);
         Draw(engine, backend);
         Assert.True(panel.Layer.Density);
         Assert.True(panel.ShowsElements);
-        held.Set();
-        Eventually.Completes(hold);
     }
 
     /// <summary>
@@ -247,9 +240,8 @@ public sealed class ElementStandInTests
         var (first, second) = (PanelOf(engine, 0), PanelOf(engine, 1));
         backend.Tick.GpuTimeScale = ((1.2 * PredictedTime.Threshold) - (2 * first.Layer.CpuTime)) / (PredictedTime.Fixed + (2 * first.Layer.Terms));
         var mark = 0;
-        using (var held = new ManualResetEventSlim())
+        using (new HeldThread(pool))
         {
-            var hold = pool.RunChunks(1, _ => held.Wait(), first: true);
             for (var frame = 0; frame < 4; frame++)
             {
                 Marked();
@@ -257,9 +249,6 @@ public sealed class ElementStandInTests
                 Assert.Equal((true, true), (first.ShowsElements, second.ShowsElements));
                 Assert.Equal(double.NaN, backend.Tick.LastFed);
             }
-
-            held.Set();
-            Eventually.Completes(hold);
         }
 
         Settle(engine, backend);
@@ -276,6 +265,22 @@ public sealed class ElementStandInTests
             backend.Images.Sent();
             engine.RenderFrame(TimeSpan.FromMilliseconds(16 * ++mark));
             backend.Deliver(backend.OuterFrame, 100);
+        }
+    }
+
+    // The one thread of a pool, which makes nothing until the end of the scope, a failed assertion's too: the pool would wait for it.
+    private sealed class HeldThread : IDisposable
+    {
+        private readonly ManualResetEventSlim _let = new();
+        private readonly Task _hold;
+
+        public HeldThread(PlotWorkerPool pool) => _hold = pool.RunChunks(1, _ => _let.Wait(), first: true);
+
+        public void Dispose()
+        {
+            _let.Set();
+            Eventually.Completes(_hold);
+            _let.Dispose();
         }
     }
 
