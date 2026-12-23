@@ -38,7 +38,7 @@ public sealed class HeadlessRenderer : IDisposable
         Scale = scale;
         _backend = backend;
         _pool = pool;
-        _target = backend.CreateRenderTarget(new RenderTargetDescription(width, height));
+        _target = backend.CreateRenderTarget(new RenderTargetDescription(width, height, DepthFormat.Float32));
     }
 
     /// <summary>Gets the width in physical pixels.</summary>
@@ -141,14 +141,14 @@ public sealed class HeadlessRenderer : IDisposable
         // A headless render is a user of the backend's tick with no mark (design §8.4 "tick の始め方"): it joins the tick
         // the engines draw in, or starts a new one when it drew in that tick already. It never skips.
         _backend.Tick.Enter(ref _tick, null);
-        Render(plot, [], null);
+        Render(plot, [], default(FollowRule));
     }
 
     /// <summary>
-    /// Draws a plot over views and an overlay (rows I1a, I1b, design §7.1): the engine's frame. Each axis with a view draws its
-    /// range (§6.2), a panel each, and the overlay goes over the plot in the same frame.
+    /// Draws a plot over views (rows I1a, I1b, design §7.1): the engine's frame. Each axis with a view draws its range (§6.2), a
+    /// panel each, and an axis with none what the plot follows (row C4b).
     /// </summary>
-    internal void Render(PlotSpec plot, ReadOnlySpan<PanelDomains> views, RenderList? overlay)
+    internal void Render(PlotSpec plot, ReadOnlySpan<PanelDomains> views, in FollowRule follows)
     {
         ArgumentNullException.ThrowIfNull(plot);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -158,6 +158,7 @@ public sealed class HeadlessRenderer : IDisposable
         // after the first is a stage of it, which moves no frame of the cache.
         using var planFrame = _backend.Tick.Open(_plan!.Sharing);
         _plan.SetViews(views);
+        _plan.SetFollows(follows);
 
         // A headless image is the same whenever it is drawn: every visible tile of an image is sent, past a frame's budget
         // (design §4.8, row G9). An engine's frame, which does not wait, keeps the budget (Issue #319).
@@ -208,10 +209,6 @@ public sealed class HeadlessRenderer : IDisposable
             PointFraction = _plan.PointFraction;
             _plan.MarkRounds();
             IsProvisional = _plan.IsProvisional;
-            if (overlay is { Commands.Length: > 0 })
-            {
-                _backend.Draw(_target, overlay);
-            }
         }
         finally
         {
@@ -386,10 +383,10 @@ public sealed class HeadlessRenderer : IDisposable
     }
 
     /// <summary>
-    /// Draws a figure over each plot's views and an overlay (row I1b, design §7.1): the engine's frame of a figure. The overlay
-    /// goes over the plots in the same frame.
+    /// Draws a figure over each plot's views (row I1b, design §7.1) and what its axes with none follow (row C4b): the engine's
+    /// frame of a figure.
     /// </summary>
-    internal void Render(FigureSpec figure, PanelDomains[][]? views, RenderList? overlay)
+    internal void Render(FigureSpec figure, PanelDomains[][]? views, FollowRule[]? follows)
     {
         ArgumentNullException.ThrowIfNull(figure);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -402,7 +399,7 @@ public sealed class HeadlessRenderer : IDisposable
         _backend.Images.Unbounded = Waits;
         try
         {
-            _figure.Render(figure, views);
+            _figure.Render(figure, views, follows);
             using var frame = _backend.BeginFrame();
             DrawFigure(figure);
 
@@ -424,7 +421,7 @@ public sealed class HeadlessRenderer : IDisposable
                 }
 
                 var recordings = Recordings(_figure);
-                _figure.Render(figure, views, again: true);
+                _figure.Render(figure, views, follows, again: true);
                 rounds++;
                 if (Recordings(_figure) == recordings)
                 {
@@ -439,10 +436,6 @@ public sealed class HeadlessRenderer : IDisposable
             (Rounds, Capped) = (rounds, capped);
             PointFraction = DrawnFraction(_figure);
             IsProvisional = MarkRounds(_figure);
-            if (overlay is { Commands.Length: > 0 })
-            {
-                _backend.Draw(_target, overlay);
-            }
         }
         finally
         {
@@ -620,7 +613,7 @@ public sealed class HeadlessRenderer : IDisposable
         if (width != Width || height != Height)
         {
             // The new target first: if it fails, the renderer keeps the old one and its size.
-            var target = _backend.CreateRenderTarget(new RenderTargetDescription(width, height));
+            var target = _backend.CreateRenderTarget(new RenderTargetDescription(width, height, DepthFormat.Float32));
             _target.Dispose();
             _target = target;
             _kept?.Dispose();

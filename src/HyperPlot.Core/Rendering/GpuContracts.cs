@@ -1,12 +1,12 @@
 namespace HyperPlot.Rendering;
 
-/// <summary>The depth texture a render target carries (design §5.2, §13.1).</summary>
+/// <summary>The depth texture a render target carries (design §5.2, §13.2).</summary>
 public enum DepthFormat
 {
-    /// <summary>No depth texture. The only value v1 backends accept.</summary>
+    /// <summary>No depth texture: a list with a command that tests depth (<see cref="DepthMode"/>) cannot be drawn.</summary>
     None = 0,
 
-    /// <summary>A 32-bit float depth texture, for the 3D rows after v1. v1 backends throw <see cref="NotSupportedException"/>.</summary>
+    /// <summary>A 32-bit float depth texture. A backend may make it at the first command that tests depth, so that a target of 2D plots alone takes no memory for it.</summary>
     Float32 = 1,
 }
 
@@ -33,8 +33,7 @@ public interface IGpuBackend : IDisposable
     /// <summary>Makes a render target. After a device loss, makes the device and its targets again first.</summary>
     /// <param name="description">The size and the depth texture.</param>
     /// <returns>The render target; dispose it before the backend.</returns>
-    /// <exception cref="ArgumentOutOfRangeException">A side is below 1 or above <see cref="RenderTargetDescription.MaxSide"/>.</exception>
-    /// <exception cref="NotSupportedException"><see cref="RenderTargetDescription.Depth"/> is not <see cref="DepthFormat.None"/>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A side is below 1 or above <see cref="RenderTargetDescription.MaxSide"/>, or <see cref="RenderTargetDescription.Depth"/> is not a named value.</exception>
     /// <exception cref="GpuDeviceLostException">The device was lost; the next frame makes it again.</exception>
     /// <exception cref="InvalidOperationException">After a device loss, the device or a render target could not be made again; the backend stays lost, and the next frame tries again.</exception>
     /// <exception cref="ObjectDisposedException">The backend was disposed.</exception>
@@ -62,7 +61,10 @@ public interface IGpuBackend : IDisposable
     /// <param name="target">A render target of this backend.</param>
     /// <param name="list">The commands.</param>
     /// <exception cref="ArgumentNullException"><paramref name="target"/> or <paramref name="list"/> is null.</exception>
-    /// <exception cref="ArgumentException"><paramref name="target"/> belongs to another backend.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="target"/> belongs to another backend, or it has no depth texture and a command of <paramref name="list"/>
+    /// tests depth (<see cref="DepthMode"/>); nothing is drawn.
+    /// </exception>
     /// <exception cref="GpuDeviceLostException">The device was lost; the next frame makes it again.</exception>
     /// <exception cref="InvalidOperationException">
     /// After a device loss, the device or a render target could not be made again; the backend stays lost, and the next frame
@@ -147,7 +149,7 @@ public interface IRenderTarget : IDisposable
     /// <summary>Gets what the target was made from.</summary>
     RenderTargetDescription Description { get; }
 
-    /// <summary>Fills the target with one color, in a frame of its own if none is open.</summary>
+    /// <summary>Fills the target with one color, and its depth texture with the farthest depth, 1, in a frame of its own if none is open.</summary>
     /// <param name="color">The color, premultiplied by the target as design §5.2 writes.</param>
     /// <exception cref="GpuDeviceLostException">The device was lost; the next frame makes it again.</exception>
     /// <exception cref="InvalidOperationException">After a device loss, the device or a render target could not be made again; the backend stays lost, and the next frame tries again.</exception>

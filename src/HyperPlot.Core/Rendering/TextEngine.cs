@@ -200,6 +200,15 @@ public sealed class TextEngine
             {
                 AddStep(new DrawStep(DrawStepKind.DensityResolve, command.Index, 1, 0, list.DensityResolves[command.Index].Clip));
             }
+            else if (command.Kind == RenderCommandKind.Polyline3D)
+            {
+                AddStep(new DrawStep(DrawStepKind.Polyline3D, command.Index, 1, 0, list.Polylines3D[command.Index].Line.Clip));
+            }
+            else if (command.Kind == RenderCommandKind.Markers3D)
+            {
+                // Never joined with the call before: a call's markers all draw their cores, then all their edges (row K1b).
+                AddStep(new DrawStep(DrawStepKind.Markers3D, command.Index, 1, 0, list.Marker3DCalls[command.Index].Clip));
+            }
             else if (!TryPlace(texts[command.Index], width, height))
             {
                 ThrowAtlasFull(list, i);
@@ -551,6 +560,12 @@ internal enum DrawStepKind : byte
 
     /// <summary>One resolve of the density sums: the index is into <see cref="RenderList.DensityResolves"/> (row R3d1).</summary>
     DensityResolve,
+
+    /// <summary>One polyline in three dimensions: the index is into <see cref="RenderList.Polylines3D"/> (row K1b).</summary>
+    Polyline3D,
+
+    /// <summary>One call of markers in three dimensions: the index is into <see cref="RenderList.Marker3DCalls"/> (row K1b).</summary>
+    Markers3D,
 }
 
 /// <summary>One step of a backend's <c>Draw</c>, in the order of the list's commands.</summary>

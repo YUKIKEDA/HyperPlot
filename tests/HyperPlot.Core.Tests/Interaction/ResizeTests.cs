@@ -32,6 +32,97 @@ public sealed class ResizeTests
     }
 
     /// <summary>
+    /// A target too small for the axes and the panel between them draws what fits and takes the pointer and the operations,
+    /// with a selection or a measurement on the panel; made large again, it draws them as before.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The fixture's engine at 640 × 360, zoomed by 2, drawn, with one of: a rectangle selection, a range of x, a lasso, a
+    ///   measured range, a rectangle zoom under way.
+    ///
+    /// Steps:
+    /// - Resize to each square of 1 to 120 pixels, and to 640 wide and as high; draw; move and drag the pointer; zoom and pan.
+    /// - Put the view back, resize to 640 × 360, and draw.
+    ///
+    /// Expected:
+    /// - No throw. The panel's width and height are never negative. The last frame is as large as the first: the same numbers of
+    ///   rects and polylines in the plot's overlay.
+    /// </remarks>
+    [Theory]
+    [InlineData("rectangle")]
+    [InlineData("range")]
+    [InlineData("lasso")]
+    [InlineData("measure")]
+    [InlineData("drag")]
+    public void TooSmallForAPanel_DrawsAndTakesInput(string held)
+    {
+        using var f = new EngineFixture();
+        var (engine, panel) = (f.Engine, EngineFixture.Panel);
+        engine.Views.ZoomAt(panel, f.Middle, 2, animate: false);
+        engine.RenderFrame();
+        var view = (PanelView2D)engine.CurrentView(panel);
+        var (x, y) = (Part(view.X), Part(view.Y));
+        switch (held)
+        {
+            case "rectangle":
+                engine.Select(Selection2D.Rectangle(panel, x, y));
+                break;
+            case "range":
+                engine.Select(Selection2D.XRange(panel, x));
+                break;
+            case "lasso":
+                engine.Select(Selection2D.Lasso(panel, x, y, [new(0, 0), new(1, 0), new(0, 1)]));
+                break;
+            case "measure":
+                engine.Measure(Measurement2D.OfRange(panel, x));
+                break;
+            default:
+                _ = engine.OnPointer(f.Pointer(PointerEventKind.Down, f.Middle, PointerButtons.Right) with { Buttons = PointerButtons.Right });
+                break;
+        }
+
+        engine.RenderFrame();
+        var drawn = Drawn();
+        for (var side = 1; side <= 120; side++)
+        {
+            foreach (var width in (int[])[side, EngineFixture.Width])
+            {
+                engine.Resize(width, side, 1);
+                engine.RenderFrame();
+                var guide = engine.Plan!.Guides.PanelAt(0);
+                Assert.True(guide.Width >= 0 && guide.Height >= 0);
+                var middle = new Vector2(width / 2f, side / 2f);
+                _ = engine.OnPointer(
+                    f.Pointer(PointerEventKind.Move, middle) with
+                    {
+                        Buttons = held == "drag" ? PointerButtons.Right : PointerButtons.None,
+                    }
+                );
+                engine.Views.ZoomAt(panel, middle, 1.1, animate: false);
+                engine.Views.Pan(panel, new Vector2(1, 1));
+                engine.RenderFrame();
+                engine.Views.SetView(panel, view, animate: false);
+            }
+        }
+
+        _ = engine.OnPointer(f.Pointer(PointerEventKind.Leave, default));
+        engine.Resize(EngineFixture.Width, EngineFixture.Height, 1);
+        engine.RenderFrame();
+        if (held != "drag")
+        {
+            Assert.Equal(drawn, Drawn());
+        }
+
+        (int, int) Drawn() => (f.Backend.LastList!.Rects.Length, f.Backend.LastList.Polylines.Length);
+
+        static ViewRange Part(in ViewRange range)
+        {
+            var quarter = (range.HighValue - range.LowValue) / 4;
+            return ViewRange.FromValues(range.LowValue + quarter, range.HighValue - quarter);
+        }
+    }
+
+    /// <summary>
     /// A new size makes a new target and lays the plot out again (design §7.1): the view the user zoomed to, the history, and
     /// the pyramids stay.
     /// </summary>
@@ -68,7 +159,7 @@ public sealed class ResizeTests
         f.Engine.RenderFrame();
 
         Assert.NotSame(target, f.Engine.Target);
-        Assert.Equal(new RenderTargetDescription(1000, 500), f.Engine.Target.Description);
+        Assert.Equal(new RenderTargetDescription(1000, 500, DepthFormat.Float32), f.Engine.Target.Description);
         Assert.Equal((1000, 500), (f.Engine.Width, f.Engine.Height));
         var resized = f.Rect;
         Assert.True(resized.Width > rect.Width && resized.Height > rect.Height, $"{rect} → {resized}");

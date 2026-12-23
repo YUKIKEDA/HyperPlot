@@ -285,8 +285,10 @@ public sealed class PlotGrowthTests
     /// - Append 2,000 rows before every second frame, the elements past 131,072, until the layer was replaced 6 times.
     ///
     /// Expected:
-    /// - Every frame draws the layer: thousands of elements, or images, or as many resident points as the layer has rows. The
-    ///   layer's rows never go down, and it is replaced each time by one of more rows.
+    /// - Every frame draws the layer: thousands of elements, or images, or as many resident points as the layer has rows; the
+    ///   density with every tile sent. The layer's rows never go down, and it is replaced each time by one of more rows.
+    /// - The density does not guard the wait before the replacement: its few tiles at this size are all sent in the first frame
+    ///   that asks for them, so it is whole without the wait too.
     /// </remarks>
     [Theory]
     [InlineData("raw point")]
@@ -324,6 +326,7 @@ public sealed class PlotGrowthTests
                     list.Images.Length > 0 || (layer is IndexedPointPlan ? points >= length : elements > 50_000),
                     $"frame {frames}, replaced {replaced} times: {elements} elements, {points} points of {length}"
                 );
+                Assert.True(geom is not "density" || layer.HasDrawing, $"frame {frames}, replaced {replaced} times: tiles are missing");
                 if (!ReferenceEquals(layer, drawn))
                 {
                     Assert.True(length > drawn.Columns[0].Length || replaced == 0);
