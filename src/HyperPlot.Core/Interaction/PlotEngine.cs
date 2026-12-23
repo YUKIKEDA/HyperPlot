@@ -199,7 +199,8 @@ public sealed partial class PlotEngine : IDisposable
 
     /// <summary>
     /// Occurs when a plot's selection changes (design §6.4, row I3a): a new one, points added, cleared, or dropped for a spec
-    /// whose mapping changed. The argument is the plot's number.
+    /// whose mapping changed. The argument is the plot's number. When <see cref="SetPlot"/> or <see cref="SetFigure"/> starts
+    /// anew, it is told before the change, and the calls still answer for the plots drawn; a selection made then goes with them.
     /// </summary>
     public event Action<int>? SelectionChanged;
 
@@ -269,7 +270,14 @@ public sealed partial class PlotEngine : IDisposable
     {
         CheckThread();
         _renderer.Check(plot);
-        if (_figure is not null || _states.Length != 1)
+        if (StartsAnew(plotAlone: true, 1))
+        {
+            LeavePlots();
+        }
+
+        // Asked again: what LeavePlots tells may have set another.
+        _renderer.UsePlan();
+        if (StartsAnew(plotAlone: true, 1))
         {
             NewStates(1);
         }
@@ -298,7 +306,14 @@ public sealed partial class PlotEngine : IDisposable
         CheckThread();
         _renderer.Check(figure);
         var count = FigurePlan.PlotCount(figure);
-        if (_plot is not null || _states.Length != count)
+        if (StartsAnew(plotAlone: false, count))
+        {
+            LeavePlots();
+        }
+
+        // Asked again: what LeavePlots tells may have set another.
+        _renderer.UseFigure();
+        if (StartsAnew(plotAlone: false, count))
         {
             NewStates(count);
         }
@@ -2882,6 +2897,19 @@ public sealed partial class PlotEngine : IDisposable
         }
     }
 
+    /// <summary>Returns whether a plot alone, or a figure of a number of plots, shares no states with what is set now.</summary>
+    private bool StartsAnew(bool plotAlone, int count) => (plotAlone ? _figure is not null : _plot is not null) || _states.Length != count;
+
+    /// <summary>
+    /// Ends a drag held over the plots drawn and drops their selections, before plots that share no states with them: the tool
+    /// and the listeners are told while the plots drawn are still there to ask about.
+    /// </summary>
+    private void LeavePlots()
+    {
+        CancelCaptured();
+        _ = ClearSelections();
+    }
+
     /// <summary>
     /// Makes the states of another number of plots (design §6.2). Until their first frame no plot is drawn, as before the
     /// engine's first: the layout on the screen is of plots whose states are gone.
@@ -2896,10 +2924,8 @@ public sealed partial class PlotEngine : IDisposable
             PlanOf(k).SetAnnotationShifts([]);
         }
 
-        // From here no plot is drawn: a drag held over the plots before ends, and their selections go (row I3a).
+        // From here no plot is drawn.
         _drawn = false;
-        CancelCaptured();
-        _ = ClearSelections();
         _states = new PlotState[count];
         for (var k = 0; k < count; k++)
         {

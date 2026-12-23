@@ -93,6 +93,108 @@ public sealed class MultiPanelTests
     }
 
     /// <summary>
+    /// What a change of the number of plots drops is told while the plots drawn before still answer (design §6.2): a listener may ask
+    /// about them, and set another figure.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A figure of 2 plots, or a plot alone (0 in the data), drawn, with a selection in its last plot and a tool of the test's held
+    ///   down there, or a measure tool's drag.
+    ///
+    /// Steps:
+    /// - Set a figure of 3 plots, or a plot alone. In the tool's Cancel, MeasurementChanged, and SelectionChanged, ask for the last
+    ///   plot's view, rectangle, area, hits, and pixel, for the summary, and render a frame.
+    /// - Set a figure that does not check. Set again with a SelectionChanged listener that sets a figure of 4 plots.
+    ///
+    /// Expected:
+    /// - Each is told once, and each answer is that of before the call; the selection is already null. A figure that throws tells
+    ///   nothing. After the last set, its own plots are drawn, not the listener's.
+    /// </remarks>
+    /// <param name="before">The plots of the figure drawn; 0 for a plot alone.</param>
+    /// <param name="after">The plots of the figure set next; 0 for a plot alone.</param>
+    /// <param name="measure">Whether the drag held is the measure tool's.</param>
+    [Theory]
+    [InlineData(2, 3, false)]
+    [InlineData(2, 3, true)]
+    [InlineData(2, 0, false)]
+    [InlineData(2, 0, true)]
+    [InlineData(0, 3, false)]
+    [InlineData(0, 3, true)]
+    public void AnotherNumberOfPlots_TellsWhileTheOldOnesAnswer(int before, int after, bool measure)
+    {
+        using var f = new EngineFixture();
+        var engine = f.Engine;
+        var tool = new HeldTool();
+        engine.Bindings.Insert(
+            0,
+            new InputBinding(InputGesture.Drag(PointerButtons.Left), ModifierKeys.None, HitAreaKind.Panel, measure ? new MeasureTool() : tool)
+        );
+        Set(before);
+        engine.RenderFrame();
+        var panel = new PanelId(Math.Max(before, 1) - 1, 0);
+        var rectangle = engine.PanelRectangle(panel);
+        var at = new Vector2(rectangle.Left + (rectangle.Width / 2), rectangle.Top + (rectangle.Height / 2));
+        var range = ViewRange.FromValues(100.0, 500.0);
+        Hold();
+        var expected = Ask();
+        var told = new List<string>();
+        tool.Cancelled = () => Tell("cancel");
+        engine.MeasurementChanged += () => Tell("measure");
+        engine.SelectionChanged += plot => Tell($"selection {plot} {engine.Selection(plot)}");
+
+        _ = Assert.ThrowsAny<ArgumentException>(() => engine.SetFigure(Figure.HConcat(f.Spec) with { Spacing = -1 }));
+        Assert.Empty(told);
+        Assert.NotNull(engine.Selection(panel.Plot));
+        Set(after);
+        Assert.Equal([measure ? "measure" : "cancel", $"selection {panel.Plot} "], told);
+        Assert.Equal(default, engine.HitArea(at));
+
+        // What a listener sets does not stay: the call that told it goes on.
+        Set(before);
+        engine.RenderFrame();
+        Hold();
+        engine.SelectionChanged += _ => Set(4);
+        Set(after);
+        engine.RenderFrame();
+        Assert.Equal(after == 0, engine.Figure is null);
+        Assert.Equal(after == 0 ? 0 : after, engine.Figure?.Plans.Count ?? 0);
+        Assert.Null(engine.Selection(0));
+
+        void Hold()
+        {
+            engine.Select(Selection2D.XRange(panel, range));
+            _ = engine.OnPointer(f.Pointer(PointerEventKind.Down, at, PointerButtons.Left));
+            _ = engine.OnPointer(f.Pointer(PointerEventKind.Move, at + new Vector2(20, 10)) with { Buttons = PointerButtons.Left });
+        }
+
+        void Tell(string what)
+        {
+            told.Add(what);
+            Assert.Equal(expected, Ask());
+            engine.RenderFrame();
+        }
+
+        string Ask()
+        {
+            var hits = new SeriesHit[1];
+            var count = engine.HitTest(at, 8, HitMode.X, hits);
+            return $"{engine.CurrentView(panel)} {engine.PanelRectangle(panel)} {engine.HitArea(at)} {count} {hits[0]} {engine.PixelToView(panel, at)} {engine.Describe()}";
+        }
+
+        void Set(int plots)
+        {
+            if (plots == 0)
+            {
+                engine.SetPlot(f.Spec);
+            }
+            else
+            {
+                engine.SetFigure(Figure.HConcat([.. Enumerable.Repeat(f.Spec, plots)]));
+            }
+        }
+    }
+
+    /// <summary>
     /// Between a plot set and its first frame, the title is hit where the plot drawn has it (design §6.2): the theme of the plot
     /// set does not move it yet.
     /// </summary>
@@ -900,5 +1002,15 @@ public sealed class MultiPanelTests
             Fixture.Dispose();
             _y.Dispose();
         }
+    }
+
+    /// <summary>Holds the pointer from a press on, and tells when it is cancelled.</summary>
+    private sealed class HeldTool : IPlotTool
+    {
+        public Action? Cancelled { get; set; }
+
+        public ToolResult OnPointer(in PointerEvent e, ToolContext context) => ToolResult.Capture;
+
+        public void Cancel(ToolContext context) => Cancelled?.Invoke();
     }
 }
