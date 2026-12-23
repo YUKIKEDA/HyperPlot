@@ -31,6 +31,10 @@ Requires the .NET 10 SDK. A NativeAOT publish on Windows also needs MSVC (the Vi
 ./build.ps1
 ```
 
+### An application of your own
+
+A NativeAOT publish targets every x64 CPU by default. To target the CPU of the machine that publishes, pass `-p:IlcInstructionSet=native`; the program may then not start on an older CPU. The one figure measured so far is the build of the index of a layer with many elements: with 1e7 elements on one worker of an Intel Core i5-13400F, the build with `native` and 256-bit loops ran at 1.34 times the speed of the default build for rectangles and 1.56 times for bars ([record](docs/benchmarks/r3e3-element-index.md), in Japanese). The library now ships 128-bit loops, so the gain of its present version is not measured.
+
 ## License
 
 [MIT](LICENSE)

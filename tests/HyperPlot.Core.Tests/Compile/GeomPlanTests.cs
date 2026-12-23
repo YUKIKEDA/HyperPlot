@@ -756,8 +756,8 @@ public sealed class GeomPlanTests
     }
 
     /// <summary>
-    /// Segments and rects draw up to 131,072 elements on any panel, and throw past it with the count and the limit (design
-    /// §5.5.3); segments are one polyline; a rect's smaller mapped corner is its top left on reversed and log scales.
+    /// Segments and rects draw up to 131,072 elements on any panel, and past it a density of all of them (design §5.5.3, row
+    /// R3e3); segments are one polyline; a rect's smaller mapped corner is its top left on reversed and log scales.
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -768,8 +768,8 @@ public sealed class GeomPlanTests
     ///   and a log y with domain [1, 100].
     ///
     /// Expected:
-    /// - 131,072 draws: one polyline of 131,072 segments, 131,072 rects; 131,073 throws InvalidOperationException naming
-    ///   131073 and 131072 on both targets. The rects are (80, 50, 10, 50) and (40, 0, 20, 50).
+    /// - 131,072 draws: one polyline of 131,072 segments, 131,072 rects; 131,073 draws images and neither
+    ///   on both targets. The rects are (80, 50, 10, 50) and (40, 0, 20, 50).
     /// </remarks>
     [Fact]
     public void SegmentAndRect_LimitAndCorners()
@@ -815,9 +815,9 @@ public sealed class GeomPlanTests
 
                 foreach (var spec in new[] { segment, rect })
                 {
-                    var message = Assert.Throws<InvalidOperationException>(() => plan.Render(spec)).Message;
-                    Assert.Contains("131073", message, StringComparison.Ordinal);
-                    Assert.Contains("131072", message, StringComparison.Ordinal);
+                    var list = plan.Render(spec);
+                    Assert.Equal((1, 0), (list.Rects.Length, list.Segments.Length));
+                    Assert.True(list.Images.Length > 0);
                 }
             }
         }

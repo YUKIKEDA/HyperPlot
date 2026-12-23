@@ -161,8 +161,8 @@ public sealed class FillBuilder
     }
 
     /// <summary>
-    /// Colors each bar or rect by a number, through a sequential or a diverging color scale (design §4.1, row G7c). At most
-    /// 131,072 elements are drawn so.
+    /// Colors each bar or rect by a number, through a sequential or a diverging color scale (design §4.1, row G7c). More
+    /// than 131,072 in view are drawn as a density in the color of their mean (row R3e3, <see cref="Draw"/>).
     /// </summary>
     /// <typeparam name="T">The element type of the column.</typeparam>
     /// <param name="values">The numeric column of the plot's table, as long as the layer's elements.</param>
@@ -171,6 +171,28 @@ public sealed class FillBuilder
         where T : unmanaged, INumber<T>
     {
         ColorByRef = values;
+        return this;
+    }
+
+    /// <summary>Gets the way of drawing set so far (row R3e3).</summary>
+    internal ElementDraw DrawValue { get; private set; } = ElementDraw.Auto;
+
+    /// <summary>
+    /// Sets how the layer draws more than 131,072 rects or bars (design §5.5.3, row R3e3): each one, a density, or by the ones in
+    /// view, the default.
+    /// </summary>
+    /// <param name="draw">The way of drawing.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="draw"/> is not a named value.</exception>
+    /// <remarks>Bars read it only when a number colors them: bars in one color are drawn a pixel column at a time.</remarks>
+    public FillBuilder Draw(ElementDraw draw)
+    {
+        if ((uint)draw > (uint)ElementDraw.Density)
+        {
+            throw new ArgumentOutOfRangeException(nameof(draw), draw, "The way of drawing is a named ElementDraw value.");
+        }
+
+        DrawValue = draw;
         return this;
     }
 
