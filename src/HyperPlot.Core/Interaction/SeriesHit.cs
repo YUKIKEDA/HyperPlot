@@ -59,7 +59,8 @@ public readonly record struct SeriesHit(
 {
     /// <summary>
     /// Gets the mean of the color values of the elements drawn in a pixel of a density of elements (row R3e3), each weighted by
-    /// the area or the length it has there, or <see langword="null"/> for any other hit and for a layer in one color.
+    /// the area or the length it has there, or of the points of a bin of a density of points colored by a number (row R3d2);
+    /// <see langword="null"/> for any other hit and for a layer in one color.
     /// </summary>
     public double? MeanValue { get; init; }
 }

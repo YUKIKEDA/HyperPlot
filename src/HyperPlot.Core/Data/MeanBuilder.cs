@@ -17,23 +17,27 @@ internal sealed unsafe class MeanBuilder : IDisposable
     private const int DeepestLevel = 32;
 
     private readonly SpatialSnapshot _snapshot;
-    private readonly Column _values;
+
+    // The color column, or null for a layer whose tiles only count the drawn points.
+    private readonly Column? _values;
     private readonly double _center;
     private readonly double _half;
 
-    // Whether some point is not drawn, so that the density tiles count points that the means leave out.
+    // Whether the tiles have counts of their own: some point is not drawn, so that the density tiles count points that the
+    // means leave out, or the root has no density tile.
     private readonly bool _counts;
     private readonly double[][] _sumWork = new double[Groups][];
     private readonly ulong[][] _countWork = new ulong[Groups][];
     private readonly MeanTiles.Entry[] _entries;
+    private ulong[]? _largest;
 
     /// <summary>Initializes a new instance of the <see cref="MeanBuilder"/> class and chooses the levels that get tiles.</summary>
     /// <param name="snapshot">The full snapshot with its density tiles, which stays borrowed while the builder runs.</param>
-    /// <param name="values">The color column.</param>
+    /// <param name="values">The color column, or <see langword="null"/> for tiles that only count the drawn points.</param>
     /// <param name="build">The build, after every code is written.</param>
     /// <param name="rowsPerUnit">The most points of a unit.</param>
     /// <param name="budget">The bytes that the table, the density tiles, and the tiles of the means may take together.</param>
-    public MeanBuilder(SpatialSnapshot snapshot, Column values, PointEncodingBuild build, int rowsPerUnit, long budget)
+    public MeanBuilder(SpatialSnapshot snapshot, Column? values, PointEncodingBuild build, int rowsPerUnit, long budget)
     {
         _snapshot = snapshot;
         _values = values;
@@ -45,15 +49,20 @@ internal sealed unsafe class MeanBuilder : IDisposable
             _half = (totals.Greatest / 2) - (totals.Least / 2);
         }
 
-        _counts = totals.Drawn < snapshot.PointCount;
         var density = snapshot.Tiles!;
+        _counts = totals.Drawn < snapshot.PointCount || density.TileCount == 0;
+        var taken =
+            ((long)snapshot.Rows.Length * sizeof(SpatialRow))
+            + density.ByteCount
+            + (_counts ? MeanTiles.PaintedBytes * (long)Math.Max(1, density.TileCount) : 0);
         Levels = new TileLevels(
             snapshot,
             row => density.IndexOf(snapshot.Rows[row].Code, snapshot.Rows[row].Level) >= 0,
-            row => MeanTiles.EntryBytes + MeanTiles.SumBytes + (_counts ? MeanTiles.BinCount * (long)CountBytesBound(row) : 0),
-            budget - ((long)snapshot.Rows.Length * sizeof(SpatialRow)) - density.ByteCount,
+            row => MeanTiles.EntryBytes + SumBytes + (_counts ? MeanTiles.BinCount * (long)CountBytesBound(row) : 0),
+            budget - taken,
             rowsPerUnit,
-            readsEveryPoint: true
+            readsEveryPoint: true,
+            keepsRoot: true
         );
         _entries = new MeanTiles.Entry[Levels.TileCount];
         if (_entries.Length > 0)
@@ -65,6 +74,8 @@ internal sealed unsafe class MeanBuilder : IDisposable
             }
         }
     }
+
+    private int SumBytes => _values is null ? 0 : MeanTiles.SumBytes;
 
     /// <summary>Gets the tiles and the units of the level that is made now.</summary>
     public TileLevels Levels { get; }
@@ -78,7 +89,7 @@ internal sealed unsafe class MeanBuilder : IDisposable
         var work = Levels.UnitAt(unit);
         ref readonly var cell = ref _snapshot.Rows[Levels.RowOf(work.Tile)];
         var (sums, counts) = (_sumWork[group], _countWork[group]);
-        if (Levels.TileOf(cell.FirstChild + work.Quadrant) is var below and >= 0)
+        if (cell.FirstChild >= 0 && Levels.TileOf(cell.FirstChild + work.Quadrant) is var below and >= 0)
         {
             AddChildTile(below, work.Quadrant, sums, counts);
         }
@@ -93,11 +104,36 @@ internal sealed unsafe class MeanBuilder : IDisposable
         }
     }
 
+    /// <summary>
+    /// Finds the largest counts of the drawn points in each block of 16 × 16 bins of every density tile, when the tiles
+    /// have counts of their own: after the last level, whose tiles they are read from.
+    /// </summary>
+    /// <param name="build">The build, whose stop ends the work.</param>
+    public void FindLargest(PointEncodingBuild build)
+    {
+        if (!_counts)
+        {
+            return;
+        }
+
+        var density = _snapshot.Tiles!;
+        var tiles = new MeanTiles(density, _entries, _center, _half, Levels.StoppedLevel, SumBytes, null);
+        var largest = new ulong[Math.Max(1, density.TileCount) * MeanTiles.PaintedValues];
+        for (var tile = 0; tile < Math.Max(1, density.TileCount) && !build.IsStopped; tile++)
+        {
+            var (code, level) = density.TileCount > 0 ? density.CellOf(tile) : (0, 0);
+            tiles.TryGetPainted(code, level, out var painted);
+            painted.FindLargest(largest.AsSpan(tile * MeanTiles.PaintedValues, MeanTiles.PaintedValues));
+        }
+
+        _largest = largest;
+    }
+
     /// <summary>Hands the tiles over. Every level is done.</summary>
     /// <returns>The tiles, which own the blocks from here on.</returns>
     public MeanTiles Finish()
     {
-        var made = new MeanTiles(_snapshot.Tiles!, [.. _entries], _center, _half, Levels.StoppedLevel);
+        var made = new MeanTiles(_snapshot.Tiles!, [.. _entries], _center, _half, Levels.StoppedLevel, SumBytes, _largest);
         Array.Clear(_entries);
         return made;
     }
@@ -115,16 +151,16 @@ internal sealed unsafe class MeanBuilder : IDisposable
     private int CountBytesBound(int row)
     {
         ref readonly var cell = ref _snapshot.Rows[row];
-        _snapshot.Tiles!.TryGetTile(cell.Code, cell.Level, out var tile);
-        return DensityTiles.BytesPerBinFor(Math.Min(4 * tile.Largest, (ulong)cell.Count));
+        var most = _snapshot.Tiles!.TryGetTile(cell.Code, cell.Level, out var tile) ? 4 * tile.Largest : ulong.MaxValue;
+        return DensityTiles.BytesPerBinFor(Math.Min(most, (ulong)cell.Count));
     }
 
     private void AddChildTile(int child, int quadrant, Span<double> sums, Span<ulong> counts)
     {
         // The child was stored in the level before this one: BinCount sums, and as many counts of its width.
         var entry = _entries[child];
-        var below = new ReadOnlySpan<float>((void*)entry.Bins, MeanTiles.BinCount);
-        var belowCounts = new ReadOnlySpan<byte>((void*)(entry.Bins + MeanTiles.SumBytes), MeanTiles.BinCount * entry.CountBytes);
+        var below = new ReadOnlySpan<float>((void*)entry.Bins, SumBytes / sizeof(float));
+        var belowCounts = new ReadOnlySpan<byte>((void*)(entry.Bins + SumBytes), MeanTiles.BinCount * entry.CountBytes);
         var corner = ((quadrant >> 1) * Half * MeanTiles.Side) + ((quadrant & 1) * Half);
         for (var y = 0; y < Half; y++)
         {
@@ -132,7 +168,11 @@ internal sealed unsafe class MeanBuilder : IDisposable
             {
                 var to = corner + (y * MeanTiles.Side) + x;
                 var from = (2 * y * MeanTiles.Side) + (2 * x);
-                sums[to] += (double)below[from] + below[from + 1] + below[from + MeanTiles.Side] + below[from + MeanTiles.Side + 1];
+                if (!below.IsEmpty)
+                {
+                    sums[to] += (double)below[from] + below[from + 1] + below[from + MeanTiles.Side] + below[from + MeanTiles.Side + 1];
+                }
+
                 if (_counts)
                 {
                     counts[to] +=
@@ -163,8 +203,12 @@ internal sealed unsafe class MeanBuilder : IDisposable
         var rows = scratch.Rows.AsSpan(0, count);
         var values = scratch.Colors.AsSpan(0, count);
         var cells = scratch.Cells.AsSpan(0, count);
-        _snapshot.ReadRows(first, rows);
-        _values.ReadRows(rows, values);
+        if (_values is not null)
+        {
+            _snapshot.ReadRows(first, rows);
+            _values.ReadRows(rows, values);
+        }
+
         _snapshot.ReadCodes(first, cells);
         var codes = build.Codes!.GetRegion<uint>(0).Read(first, count);
 
@@ -185,6 +229,11 @@ internal sealed unsafe class MeanBuilder : IDisposable
                 counts[bin]++;
             }
 
+            if (_values is null)
+            {
+                continue;
+            }
+
             // A value that changed since its code was written may not be finite now: the build is made again, and until then
             // it does not take the rest of its bin with it.
             var scaled = _half > 0 ? (values[i] - _center) / _half : 0;
@@ -203,9 +252,9 @@ internal sealed unsafe class MeanBuilder : IDisposable
 
         var width = _counts ? DensityTiles.BytesPerBinFor(largest) : 0;
 
-        // The block holds BinCount sums and BinCount counts of the width.
-        var block = NativeMemory.AlignedAlloc((nuint)(MeanTiles.SumBytes + (MeanTiles.BinCount * width)), Alignment);
-        var stored = new Span<float>(block, MeanTiles.BinCount);
+        // The block holds BinCount sums, if the tiles have any, and BinCount counts of the width.
+        var block = NativeMemory.AlignedAlloc((nuint)(SumBytes + (MeanTiles.BinCount * width)), Alignment);
+        var stored = new Span<float>(block, SumBytes / sizeof(float));
         for (var bin = 0; bin < stored.Length; bin++)
         {
             stored[bin] = (float)sums[bin];
@@ -213,7 +262,7 @@ internal sealed unsafe class MeanBuilder : IDisposable
 
         if (_counts)
         {
-            DensityTiles.WriteCounts(counts, width, new Span<byte>((byte*)block + MeanTiles.SumBytes, MeanTiles.BinCount * width));
+            DensityTiles.WriteCounts(counts, width, new Span<byte>((byte*)block + SumBytes, MeanTiles.BinCount * width));
         }
 
         _entries[tile] = new MeanTiles.Entry { Bins = (nint)block, CountBytes = width };

@@ -200,6 +200,16 @@ internal sealed class IndexedPointPlan : LayerPlan
     private ResidencyCache? _cache;
     private bool _missing;
 
+    // The colors and the sizes of the points of a layer that has them by numbers (design §5.5.2 "行 R3d2 のエンコードの列", row
+    // R3d2): the encodings being made, the snapshot of theirs that is drawn, and the scales asked for last.
+    private PointEncodings? _encodings;
+    private PointEncodingSnapshot? _codes;
+    private PointEncodingMap? _encodingMap;
+
+    // The full snapshot of an x or a y that changed, which waits for its encodings while the one before is drawn with its own.
+    private SpatialSnapshot? _next;
+    private bool _waits;
+
     // The density's pieces this frame (design §5.5.2 "水準の選び方") and their top, planned by the scan before any part records.
     private DensityPiece[] _pieces = new DensityPiece[64];
     private SpatialCell[] _cells = new SpatialCell[256];
@@ -253,6 +263,7 @@ internal sealed class IndexedPointPlan : LayerPlan
     // point a hit test answered, which a hover marks where it is drawn (row R3c). The values, not the row, tell the hit
     // again: a split's or a facet's gathered row is taken back to the table's after this part answered.
     private double _markerRadius;
+    private double _leastRadius;
     private double _lastX = double.NaN;
     private double _lastY = double.NaN;
     private long _lastPosition = -1;
@@ -260,7 +271,8 @@ internal sealed class IndexedPointPlan : LayerPlan
     public IndexedPointPlan(PointLayerSpec spec, PlanBuild build, RowRange rows)
         : base(spec, rows)
     {
-        SetColumns(spec.X.Column, spec.Y.Column);
+        var columns = AndColors(spec.X.Column, spec.Y.Column);
+        SetColumns(spec.SizeBy is { } sizes ? [.. columns, sizes.Column] : columns);
         _categorical = spec.X.Column is CategoricalColumn;
         (_pool, _xTransform, _yTransform, _indexing) = (build.Pool, build.XTransform, build.YTransform, build.Indexing);
         _layer = build.Layer;
@@ -344,7 +356,11 @@ internal sealed class IndexedPointPlan : LayerPlan
     internal bool ScannedFull(long stage) => _scanFrame == stage && _scanFull;
 
     /// <inheritdoc />
-    internal override bool HasDrawing => !_missing;
+    /// <remarks>
+    /// Points with colors or sizes of numbers have a drawing once their encodings are there, though of the scales before, and
+    /// the pages of their codes, or the faces of their means, were sent with the rest (row R3d2).
+    /// </remarks>
+    internal override bool HasDrawing => !_missing && (!Encoded || _codes is not null);
 
     /// <inheritdoc />
     internal override DensitySwitch? Choice => _switch;
@@ -365,7 +381,30 @@ internal sealed class IndexedPointPlan : LayerPlan
     internal SpatialIndex? SpatialIndex => _index;
 
     /// <inheritdoc />
-    public override bool RecordedProvisional => _missing || (_snapshot is null && _coarse is not null);
+    /// <remarks>
+    /// A layer whose points have colors or sizes of numbers is provisional too until its encodings are there for its columns
+    /// and scales: it is drawn in one color and one size before the first (Issue #499 Decision 30).
+    /// </remarks>
+    public override bool RecordedProvisional =>
+        _missing || (_snapshot is null ? _coarse is not null : Encoded && (_next is not null || _codes is null || _codes.IsProvisional));
+
+    // Whether the points have a color or a size of numbers.
+    private bool Encoded => ElementColors is not null || ((PointLayerSpec)Spec).SizeBy is not null;
+
+    /// <summary>Gets the snapshot of the encodings the part draws with, or null while it draws in one color and one size. Tests only.</summary>
+    internal PointEncodingSnapshot? Codes => _codes;
+
+    /// <summary>
+    /// Gets the mean of the squares of the diameters of the points, in DIPs squared, for a part drawn with a size a point;
+    /// null for one size (Issue #499 Decision 34).
+    /// </summary>
+    internal double? MeanSquaredDiameter => _codes?.MeanSquaredDiameter;
+
+    // Whether the density is in the colors of the bins' means (Issue #499 Decision 8): a DensityMap takes the counts instead.
+    private bool ByMean => _codes?.Means is { HasMeans: true } && ((PointLayerSpec)Spec).DensityMap is null;
+
+    // The tiles the density is drawn from instead of the index's: with the colors of means, or of the drawn points alone.
+    private MeanTiles? Painted => _codes?.Means is { } means && (ByMean || !means.CountsAll) ? means : null;
 
     /// <summary>
     /// Gets the share of each block's points the last recording drew (design §5.5.2 "`Points` と予算"): its step's, below 1
@@ -471,18 +510,33 @@ internal sealed class IndexedPointPlan : LayerPlan
             ExceptionDispatchInfo.Throw(read);
         }
 
+        _waits = indexes.Waits;
+        if (_encodings?.Fault is { } unmade)
+        {
+            ExceptionDispatchInfo.Throw(unmade);
+        }
+
         // The newest full snapshot is the one drawn; an older one stays until the next is full. Before the first full one,
         // the coarse one is drawn as a density (design §5.5.2 "索引ができるまで").
         var current = _index.Acquire();
-        if (ReferenceEquals(current, _snapshot) || ReferenceEquals(current, _coarse))
+        if (ReferenceEquals(current, _next ?? _snapshot) || ReferenceEquals(current, _coarse))
         {
             current.Release();
         }
         else if (current.Stage == SpatialStage.Full)
         {
-            Drop();
             DropCoarse();
-            _snapshot = current;
+            if (_codes is not null && Encoded)
+            {
+                // The drawn points keep their colors and sizes until the new ones have theirs.
+                _next?.Release();
+                _next = current;
+            }
+            else
+            {
+                Drop();
+                _snapshot = current;
+            }
         }
         else if (_snapshot is null && current.Stage == SpatialStage.Coarse)
         {
@@ -499,12 +553,75 @@ internal sealed class IndexedPointPlan : LayerPlan
             : LayerReadiness.Ready;
     }
 
+    /// <summary>
+    /// Has the encodings of the newest full snapshot made for the scales, and draws with them once they are there (design
+    /// §5.5.2 "行 R3d2 のエンコードの列"): a new map or palette changes no point, and new values or a new domain make the codes
+    /// again while the ones before are drawn. A render that waits waits for them. Allocates only when something changed.
+    /// </summary>
+    internal override bool PollEncodings(ColorScale? colors, SizeScale? sizes)
+    {
+        if (!Encoded)
+        {
+            return true;
+        }
+
+        if ((_next ?? _snapshot) is not { Tiles: not null } points)
+        {
+            return false;
+        }
+
+        var (color, size) = (ElementColors, ((PointLayerSpec)Spec).SizeBy?.Column);
+        (colors, sizes) = (color is null ? null : colors!, size is null ? null : sizes!);
+        if (_encodings is null || !ReferenceEquals(_encodings.Points, points))
+        {
+            _encodings?.Dispose();
+            _encodingMap = PointEncodingMap.Of(colors, sizes);
+            _encodings = _pool.BuildPointEncodings(points, new PointEncodingInput(color, size, _encodingMap));
+        }
+        else if (
+            _encodingMap!.Color != colors?.Axis
+            || _encodingMap.Size != sizes?.Axis
+            || !Equals(_encodingMap.ColorTransform, colors?.Transform)
+            || !Equals(_encodingMap.SizeTransform, sizes?.Transform)
+        )
+        {
+            _encodingMap = PointEncodingMap.Of(colors, sizes);
+            _encodings.SetMap(_encodingMap);
+        }
+
+        if (_waits)
+        {
+            _encodings.WhenComplete().GetAwaiter().GetResult();
+        }
+
+        var codes = _encodings.Acquire();
+        if (ReferenceEquals(codes, _codes) || !codes.IsFull)
+        {
+            codes.Release();
+        }
+        else
+        {
+            if (_next is { } next)
+            {
+                Drop();
+                (_snapshot, _next) = (next, null);
+            }
+
+            DropCodes();
+            _codes = codes;
+        }
+
+        return _codes is { IsProvisional: false } && _next is null;
+    }
+
     public override void Record(RecordContext context)
     {
         _missing = false;
         var point = (PointLayerSpec)Spec;
         _cache = context.Images;
-        _markerRadius = point.Size * context.Scale / 2;
+        var (leastSize, greatestSize) = Diameters(context.Scale);
+        _markerRadius = greatestSize / 2;
+        _leastRadius = leastSize / 2;
 
         // The drawing and the cells' records come from the scan before the recording (design §5.5.2 "記録の前の走査"),
         // which every recording runs first, the plot's, the annotations', and a figure's alike.
@@ -557,7 +674,18 @@ internal sealed class IndexedPointPlan : LayerPlan
         }
 
         var color = point.Color ?? SeriesColor;
-
+        var codes = _codes is null
+            ? default
+            : new ResidentCodes(
+                Drawn: true,
+                Slot: -1,
+                First: 0,
+                Table: ElementColors is null ? -1 : TableOf(context, Colors!.Map!),
+                Reverse: Colors?.Inner is { Reverse: true },
+                leastSize,
+                greatestSize,
+                (float)point.Opacity
+            );
         var style = new ResidentMarkerRun(
             Slot: -1,
             First: 0,
@@ -571,7 +699,8 @@ internal sealed class IndexedPointPlan : LayerPlan
             ClampHigh: new Vector2(x.ClampHigh, y.ClampHigh),
             Clip: default,
             Highlight: context.Highlight,
-            Polar: polar
+            Polar: polar,
+            Codes: codes
         );
         var pages = context.Images.Points;
 
@@ -613,6 +742,11 @@ internal sealed class IndexedPointPlan : LayerPlan
                     run.Held = run.Slot >= 0 ? pages.StepOf(run.Slot) : step;
                     run.Points = points;
                     _missing |= run.Slot < 0 || run.Held > step;
+
+                    // The page of their codes comes beside it: neither is drawn without the other (design §5.1).
+                    run.CodeSlot = _codes is null ? -1 : pages.Request(snapshot, (int)page, block, step, _codes);
+                    run.CodeHeld = run.CodeSlot >= 0 ? pages.StepOf(run.CodeSlot) : run.Held;
+                    _missing |= _codes is not null && (run.CodeSlot < 0 || run.CodeHeld > step);
                 }
 
                 (run.Page, run.From, run.To) = (page, from, to);
@@ -622,6 +756,12 @@ internal sealed class IndexedPointPlan : LayerPlan
         run.Draw(list, style);
     }
 
+    // The diameters of the least and the greatest size, in physical pixels: one for a layer in one size.
+    private (float Least, float Greatest) Diameters(float scale) =>
+        _codes?.Map.Size is { } size
+            ? ((float)size.Least * scale, (float)size.Greatest * scale)
+            : (((PointLayerSpec)Spec).Size * scale, ((PointLayerSpec)Spec).Size * scale);
+
     /// <summary>
     /// Returns the step the layer draws at this frame (design §5.5.2 "`Points` と予算", "予算と時間の段"): its switch's for a
     /// <see cref="PointDraw.Points"/> layer and for a polar one, which the budget thins whatever its drawing (row R3e2);
@@ -630,7 +770,11 @@ internal sealed class IndexedPointPlan : LayerPlan
     private int StepOf(PointLayerSpec point) => point.Draw == PointDraw.Points || _polar ? _switch.DrawnStep : 0;
 
     /// <summary>Returns the points of a snapshot the part draws at the last recording's step, in the blocks of its pages (design §6.3).</summary>
-    private DrawnPoints DrawnOf(SpatialSnapshot snapshot) => new(snapshot.PointCount, Block, _drawnStep, StepsPerHalving);
+    private DrawnPoints DrawnOf(SpatialSnapshot snapshot)
+    {
+        var drawn = new DrawnPoints(snapshot.PointCount, Block, _drawnStep, StepsPerHalving);
+        return _codes is { } codes ? new DrawnPoints(drawn, codes, _leastRadius, _markerRadius) : drawn;
+    }
 
     /// <summary>
     /// Answers a hit test with what the part draws (design §6.3 "散布の索引の道", row R3c, Issue #471): its raw points by the
@@ -691,7 +835,7 @@ internal sealed class IndexedPointPlan : LayerPlan
             valueY,
             scan.Distance(found.Along, found.Across),
             derived: false,
-            provisional: found.Overflowed || _missing || snapshot.IsProvisional
+            provisional: found.Overflowed || _missing || snapshot.IsProvisional || (Encoded && _codes is not { IsProvisional: false })
         );
     }
 
@@ -805,8 +949,9 @@ internal sealed class IndexedPointPlan : LayerPlan
             y.ValueOf(bin.CornerY + (bin.ExtentY / 2)),
             0,
             derived: false,
-            provisional: _missing || snapshot.IsProvisional,
-            count: bin.Count
+            provisional: _missing || snapshot.IsProvisional || (Encoded && _codes is not { IsProvisional: false }),
+            count: bin.Count,
+            mean: bin.Mean
         );
     }
 
@@ -842,6 +987,11 @@ internal sealed class IndexedPointPlan : LayerPlan
 
         // The same walk as the recording's pieces (PlanPieces): the cell's own tile, or its deepest ancestor's.
         var cell = one[0];
+        if (Painted is { } means)
+        {
+            return TryMean(snapshot, means, cell, gx, gy, out bin);
+        }
+
         var tiles = snapshot.Tiles;
         for (var at = Math.Min(cell.Level, DensityMath.DeepestLevel); at >= 0 && tiles is not null; at--)
         {
@@ -856,13 +1006,52 @@ internal sealed class IndexedPointPlan : LayerPlan
         }
 
         return Make(snapshot, cell.Code, cell.Level, cell.Count, out bin);
+    }
 
-        static bool Make(SpatialSnapshot snapshot, ulong code, int level, long count, out DensityBin made)
+    private static bool Make(SpatialSnapshot snapshot, ulong code, int level, long count, out DensityBin made, double? mean = null)
+    {
+        var (cornerX, cornerY, extentX, extentY) = snapshot.CellBox(code, level);
+        made = new DensityBin(cornerX, cornerY, extentX, extentY, count, mean);
+        return true;
+    }
+
+    /// <summary>
+    /// Finds the bin of a density drawn from the encodings' tiles (row R3d2): the density tile's bin, with its points and the
+    /// mean its color is of; or, where some point is not drawn, the bin of the means, whose drawn points are counted exactly,
+    /// while those of a bin of the density are a share of them.
+    /// </summary>
+    private static bool TryMean(SpatialSnapshot snapshot, MeanTiles means, in SpatialCell cell, uint gx, uint gy, out DensityBin bin)
+    {
+        const int Bins = DensityTiles.BinLevels;
+        for (var at = Math.Min(cell.Level, DensityMath.DeepestLevel); at >= 0; at--)
         {
-            var (cornerX, cornerY, extentX, extentY) = snapshot.CellBox(code, level);
-            made = new DensityBin(cornerX, cornerY, extentX, extentY, count);
-            return true;
+            if (!means.TryGetPainted(cell.Code >> (2 * (cell.Level - at)), at, out var tile))
+            {
+                continue;
+            }
+
+            var shift = 32 - (at + Bins);
+            var (x, y) = ((int)((gx >> shift) & (DensityTiles.Side - 1)), (int)((gy >> shift) & (DensityTiles.Side - 1)));
+            var (mean, drawn) = tile.MeanAt(x, y);
+            var level = at + (tile.CountsAll ? Bins : tile.MeanLevels);
+            var count = tile.CountsAll ? (long)tile.CountAt(x, y) : (long)drawn;
+            if (count <= 0)
+            {
+                break;
+            }
+
+            return Make(
+                snapshot,
+                SpatialCode.Interleave(gx >> (32 - level), gy >> (32 - level)),
+                level,
+                count,
+                out bin,
+                double.IsNaN(mean) ? null : mean
+            );
         }
+
+        bin = default;
+        return false;
     }
 
     // The screen of a hit test: the record's map of each axis, as the recording makes it for the same frame.
@@ -886,6 +1075,11 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// <summary>Gives back the snapshot, lets its pages go, and disposes the index.</summary>
     public override void Release()
     {
+        // The encodings before their columns, and before the index's snapshots they borrow go back.
+        _encodings?.Dispose();
+        _encodings = null;
+        _next?.Release();
+        _next = null;
         Drop();
         DropCoarse();
         _index?.Dispose();
@@ -977,6 +1171,8 @@ internal sealed class IndexedPointPlan : LayerPlan
         (_scanFrame, _scanFull, _scanCount, _largestBin, _estimate, _needed) = (context.Images.Stage, false, 0, 0, 0, 0);
         (_scanInView, _scanCorner, _scanEdge) = (0, 0, 0);
         _polar = context.Polar;
+        _ = PollEncodings(Colors, Sizes);
+        var diameter = Diameters(context.Scale).Greatest;
         _switch.Enter(context, point);
         (_pieceCount, _top, _visibleCount) = (0, 0, 0);
         var snapshot = _snapshot ?? _coarse;
@@ -994,8 +1190,8 @@ internal sealed class IndexedPointPlan : LayerPlan
             if (snapshot.Stage == SpatialStage.Full)
             {
                 _scanFull = true;
-                ScanPolarCells(snapshot.ResidentCells, x, y, point.Size * context.Scale, context.PolarMap);
-                _needed = NeededOf(snapshot, snapshot.ResidentCells, _visible.AsSpan(0, _visibleCount));
+                ScanPolarCells(snapshot.ResidentCells, x, y, diameter, context.PolarMap);
+                _needed = NeededOf(snapshot, snapshot.ResidentCells, _visible.AsSpan(0, _visibleCount), PointBytes);
             }
 
             return;
@@ -1022,8 +1218,8 @@ internal sealed class IndexedPointPlan : LayerPlan
         {
             CountView(snapshot, view, x, y, rangeX, rangeY);
             var binArea = DensityMath.BinArea(Math.ScaleB(rangeX, -_tileLevel), Math.ScaleB(rangeY, -_tileLevel), x.PerUnit, y.PerUnit);
-            ScanCells(snapshot.ResidentCells, x, y, point.Size * context.Scale, binArea);
-            _needed = NeededOf(snapshot, snapshot.ResidentCells, _visible.AsSpan(0, _visibleCount));
+            ScanCells(snapshot.ResidentCells, x, y, diameter, binArea);
+            _needed = NeededOf(snapshot, snapshot.ResidentCells, _visible.AsSpan(0, _visibleCount), PointBytes);
         }
 
         // The largest bin: an Auto layer's is the pieces' top once the tiles have come; a Points layer plans no piece, so
@@ -1230,10 +1426,10 @@ internal sealed class IndexedPointPlan : LayerPlan
 
     /// <summary>
     /// Returns the bytes of the pages that hold a block of the cells the recording draws (design §5.5.2 "予算"): each page's
-    /// whole contents, 12 bytes a point, once, as the residency cache holds pages whole. The cells come in the copy's order,
-    /// so their pages do too.
+    /// whole contents, 12 bytes a point and 4 more for its code in a layer that has them (row R3d2), once, as the residency
+    /// cache holds pages whole. The cells come in the copy's order, so their pages do too.
     /// </summary>
-    internal static long NeededOf(SpatialSnapshot snapshot, ReadOnlySpan<ResidentCell> cells, ReadOnlySpan<int> visible)
+    internal static long NeededOf(SpatialSnapshot snapshot, ReadOnlySpan<ResidentCell> cells, ReadOnlySpan<int> visible, int pointBytes)
     {
         var (bytes, counted) = (0L, -1L);
         foreach (var c in visible)
@@ -1247,7 +1443,7 @@ internal sealed class IndexedPointPlan : LayerPlan
             var last = (cell.First + cell.Count - 1) / PointPages.PagePoints;
             for (var page = Math.Max(counted + 1, cell.First / PointPages.PagePoints); page <= last; page++)
             {
-                bytes += (long)PointPages.PointsOf(snapshot, (int)page) * PointPages.PointBytes;
+                bytes += (long)PointPages.PointsOf(snapshot, (int)page) * pointBytes;
             }
 
             counted = Math.Max(counted, last);
@@ -1255,6 +1451,9 @@ internal sealed class IndexedPointPlan : LayerPlan
 
         return bytes;
     }
+
+    // The bytes of a point's pages: counted whole from the first frame, before the encodings are there.
+    private int PointBytes => PointPages.PointBytes + (Encoded ? PointPages.CodeBytes : 0);
 
     /// <summary>
     /// Sets whether the part draws a density this frame, and returns the top of its pieces, for the top of the scale: 0
@@ -1334,6 +1533,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         }
 
         var tiles = snapshot.Tiles;
+        var painted = Painted;
         foreach (ref readonly var cell in _cells.AsSpan(0, found))
         {
             // The cell's own tile, or its deepest ancestor's: the ancestor's bins hold the cell's points too.
@@ -1341,7 +1541,9 @@ internal sealed class IndexedPointPlan : LayerPlan
             for (var at = Math.Min(cell.Level, DensityMath.DeepestLevel); at >= 0 && tiles is not null; at--)
             {
                 var code = cell.Code >> (2 * (cell.Level - at));
-                if (tiles.TryGetTile(code, at, out var tile))
+                var tile = default(DensityTile);
+                var means = default(PaintedTile);
+                if (painted is null ? tiles.TryGetTile(code, at, out tile) : painted.TryGetPainted(code, at, out means))
                 {
                     // The largest bin of the part of the tile the piece draws in view: the cell's box (a part of an
                     // ancestor's tile) cut to the view, widened to blocks of 16 bins (design §5.5.2 "最大のビン", Issue #572).
@@ -1355,7 +1557,9 @@ internal sealed class IndexedPointPlan : LayerPlan
                         Math.Max(rect.YMin, cellY),
                         Math.Min(rect.YMax, cellY + cellExtentY)
                     );
-                    var largest = tile.LargestInBox(tileCornerX, tileCornerY, tileX, tileY, part);
+                    var largest = painted is null
+                        ? tile.LargestInBox(tileCornerX, tileCornerY, tileX, tileY, part)
+                        : means.LargestInBox(tileCornerX, tileCornerY, tileX, tileY, part);
                     top = Math.Max(top, DensityMath.Normalized(largest, DensityMath.BinArea(tileX, tileY, x.PerUnit, y.PerUnit)));
                     drawn = true;
                     break;
@@ -1408,12 +1612,14 @@ internal sealed class IndexedPointPlan : LayerPlan
             return;
         }
 
-        if (point.DensityMap is null && (_ramp is null || _rampColor != color))
+        if (point.DensityMap is null && !ByMean && (_ramp is null || _rampColor != color))
         {
             (_ramp, _rampColor) = (DensityMath.Ramp(color), color);
         }
 
-        var map = point.DensityMap ?? _ramp!;
+        // The colors of the means are the color scale's; else the counts go through the density's map or the layer's color.
+        var byMean = ByMean;
+        var map = byMean ? Colors!.Map! : point.DensityMap ?? _ramp!;
         var table = TableOf(context, map);
         foreach (ref readonly var piece in _pieces.AsSpan(0, _pieceCount))
         {
@@ -1443,7 +1649,7 @@ internal sealed class IndexedPointPlan : LayerPlan
             var (kind, constant, high) = DensityMath.Paint(point.DensityNorm, top, area);
             var record = tileRecord with
             {
-                Flags = (kind << 2) | ImageInstance.ZeroTransparent,
+                Flags = (kind << 2) | ImageInstance.ZeroTransparent | (byMean ? ReverseFlag : 0),
                 Table = (uint)table,
                 Constant = constant,
                 Low = 0,
@@ -1451,16 +1657,21 @@ internal sealed class IndexedPointPlan : LayerPlan
                 Opacity = (float)point.Opacity,
                 Highlight = (uint)context.Highlight,
             };
-            context.List.DrawImage(record, ImagePlan.PageOf(rgba: false, slot));
+            context.List.DrawImage(record, byMean ? ImagePlan.MeanPageOf(slot) : ImagePlan.PageOf(rgba: false, slot));
         }
     }
 
+    // The bit of a face of means that reads the color table turned round, as an image's reversed scale.
+    private uint ReverseFlag => Colors!.Inner!.Reverse ? ImageInstance.Reversed : 0;
+
     /// <summary>
     /// Adds the part's density to the sums (design §5.5.2 "行 R3d1 のカテゴリの密度の合成"): each piece's points a square
-    /// physical pixel in the part's color, a fill's too, by the pixels whose centers lie in the cell.
+    /// physical pixel in the part's color, a fill's too, by the pixels whose centers lie in the cell. A part of colors of numbers
+    /// adds each bin in the color of its mean (row R3d2), and has no fill: its root always has a tile.
     /// </summary>
     private void AddDensity(RecordContext context, SpatialSnapshot snapshot, in AxisMap x, in AxisMap y, Color color)
     {
+        var table = ByMean ? TableOf(context, Colors!.Map!) : -1;
         foreach (ref readonly var piece in _pieces.AsSpan(0, _pieceCount))
         {
             if (piece.TileLevel < 0)
@@ -1489,11 +1700,19 @@ internal sealed class IndexedPointPlan : LayerPlan
                     continue;
                 }
 
-                var tile = TileRecord(context, snapshot, piece, slot, x, y, out var area);
-                context.List.AddDensity(tile.OfDensity(color, (float)DensityMath.Normalized(1, area)), ImagePlan.PageOf(rgba: false, slot));
+                var tile = TileRecord(context, snapshot, piece, slot, x, y, out var area).OfDensity(color, (float)DensityMath.Normalized(1, area));
+                if (table >= 0)
+                {
+                    context.List.AddDensity(tile with { Flags = tile.Flags | ReverseFlag, Table = (uint)table }, ImagePlan.MeanPageOf(slot));
+                }
+                else
+                {
+                    context.List.AddDensity(tile, ImagePlan.PageOf(rgba: false, slot));
+                }
             }
 
-            _panel.Added(color);
+            // The colors of a map are opaque here: their own alpha is in the sums.
+            _panel.Added(table >= 0 ? color with { A = 255 } : color);
         }
     }
 
@@ -1523,7 +1742,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         return table >= 0
             ? table
             : throw new InvalidOperationException(
-                $"Layer {Index} draws a density with a color map past the {ResidencyCache.MaxColorTables} the backend holds in one frame (design §5.2)."
+                $"Layer {Index} draws its points or their density with a color map past the {ResidencyCache.MaxColorTables} the backend holds in one frame (design §5.2)."
             );
     }
 
@@ -1534,7 +1753,16 @@ internal sealed class IndexedPointPlan : LayerPlan
     private int SlotOf(RecordContext context, SpatialSnapshot snapshot, in DensityPiece piece)
     {
         int slot;
-        if (snapshot.Stage == SpatialStage.Full)
+        if (Painted is { } means)
+        {
+            if (!means.TryGetPainted(piece.TileCode, piece.TileLevel, out var painted))
+            {
+                return -1;
+            }
+
+            slot = context.Images.RequestPainted(_codes!, piece.TileLevel, piece.TileCode, painted, ByMean);
+        }
+        else if (snapshot.Stage == SpatialStage.Full)
         {
             if (snapshot.Tiles is not { } tiles || !tiles.TryGetTile(piece.TileCode, piece.TileLevel, out var tile))
             {
@@ -1583,8 +1811,21 @@ internal sealed class IndexedPointPlan : LayerPlan
         };
     }
 
+    private void DropCodes()
+    {
+        if (_codes is { } codes)
+        {
+            _cache?.Points.Forget(codes);
+            _cache?.ForgetDensity(codes);
+            codes.Release();
+            _codes = null;
+        }
+    }
+
+    // Lets go of the snapshot and of the encodings of its points.
     private void Drop()
     {
+        DropCodes();
         if (_snapshot is { } snapshot)
         {
             _cache?.Points.Forget(snapshot);
@@ -1606,6 +1847,10 @@ internal sealed class IndexedPointPlan : LayerPlan
         public long Page = -1;
         public int Slot = -1;
         public int Held;
+
+        // The slot of the page's codes and the step it holds them at; −1 and the points' step for a run without them.
+        public int CodeSlot = -1;
+        public int CodeHeld;
         public int Points;
         public int From;
         public int To;
@@ -1613,7 +1858,7 @@ internal sealed class IndexedPointPlan : LayerPlan
         /// <summary>
         /// Records the run: in one call when the page holds the step it draws, the layer's or a shorter one, since the kept
         /// points of the blocks follow one another in its buffer; block by block when the page holds more points than the
-        /// layer's step draws of each.
+        /// layer's step draws of each. A run with codes draws the points that both pages hold, and nothing without either.
         /// </summary>
         public readonly void Draw(RenderList list, in ResidentMarkerRun style)
         {
@@ -1624,30 +1869,49 @@ internal sealed class IndexedPointPlan : LayerPlan
 
             var (first, last) = (From / block, (To - 1) / block);
             var kept = PointPages.Kept(block, Held, perHalving);
-            if (Held >= step)
+            var codesKept = PointPages.Kept(block, CodeHeld, perHalving);
+            var drawn = Math.Max(step, Math.Max(Held, CodeHeld));
+            if (Held == drawn && CodeHeld == drawn)
             {
-                var count = ((last - first) * kept) + PointPages.Kept(Math.Min(block, Points - (last * block)), Held, perHalving);
-                if (count > 0)
-                {
-                    list.DrawResidentMarkers(style with { Slot = Slot, First = first * kept, Count = count });
-                }
-
+                var count = ((last - first) * kept) + PointPages.Kept(Math.Min(block, Points - (last * block)), drawn, perHalving);
+                Draw(list, style, first * kept, first * codesKept, count);
                 return;
             }
 
             for (var b = first; b <= last; b++)
             {
-                var count = PointPages.Kept(Math.Min(block, Points - (b * block)), step, perHalving);
-                if (count > 0)
-                {
-                    list.DrawResidentMarkers(style with { Slot = Slot, First = b * kept, Count = count });
-                }
+                Draw(list, style, b * kept, b * codesKept, PointPages.Kept(Math.Min(block, Points - (b * block)), drawn, perHalving));
             }
+        }
+
+        private readonly void Draw(RenderList list, in ResidentMarkerRun style, int first, int firstCode, int count)
+        {
+            if (count <= 0)
+            {
+                return;
+            }
+
+            if (!style.Codes.Drawn)
+            {
+                list.DrawResidentMarkers(style with { Slot = Slot, First = first, Count = count });
+                return;
+            }
+
+            var there = Slot >= 0 && CodeSlot >= 0;
+            list.DrawResidentMarkers(
+                style with
+                {
+                    Slot = there ? Slot : -1,
+                    First = first,
+                    Count = count,
+                    Codes = style.Codes with { Slot = there ? CodeSlot : -1, First = firstCode },
+                }
+            );
         }
     }
 
-    /// <summary>A bin of a density a hit stands for: its box as differences from the snapshot's origins, and its points.</summary>
-    private readonly record struct DensityBin(double CornerX, double CornerY, double ExtentX, double ExtentY, long Count);
+    /// <summary>A bin of a density a hit stands for: its box as differences from the snapshot's origins, its points, and the mean its color is of.</summary>
+    private readonly record struct DensityBin(double CornerX, double CornerY, double ExtentX, double ExtentY, long Count, double? Mean = null);
 
     /// <summary>
     /// Where the frame draws the part's points (design §6.3 "描いた位置で測る"): each axis's map of the recording, and a

@@ -280,44 +280,51 @@ float AngleUnitsFrom(uint position, uint base, uint2 turn)
     return up ? rest : -rest;
 }
 
-// A resident marker of a polar panel (design §5.5.2 "索引の道の polar" "写し方", row R3e2): placed in its cell as
-// ResidentMarkerVS places it, in the stretched space (along the data's x and y axes, held where an axis clamps), then mapped
-// as PolarTransform.Map maps it: a the angle pixel and c the radius pixel, r = r0 + c, the center + r · (sin θ, −cos θ). The
-// angle's units from the base lose their whole turns first (AngleUnitsFrom), which move no point. A point with c below 0
-// past the width of the inner edge, or past R − r0 + OuterTolerance, is not drawn: its four vertices share one position
-// outside the clip space, so its triangles have no area and are culled, and its center is NaN, which only marks it for a
-// test that reads the centers through a stream output. A polar panel takes no selection, so the share
-// is 1.
-ResidentVertex PolarMarkerVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+// The place of a resident marker of a polar panel in its cell (design §5.5.2 "索引の道の polar" "写し方", row R3e2), as
+// ResidentMarkerVS places it, in the stretched space (along the data's x and y axes, held where an axis clamps): a the angle
+// pixel and c the radius pixel. The functions below have no early return, which the compiler would turn into more code.
+struct PolarPlace
 {
-    ResidentPoint p = Points[ResidentFirst + instance];
-    ResidentCell cell = Cells[ResidentCells + p.Cell];
+    ResidentCell Cell;
+    float2 Units;
+    float2 AngleRadius;
+};
+
+// The angle's units from the base lose their whole turns first (AngleUnitsFrom), which move no point.
+PolarPlace PolarPlaceOf(ResidentPoint p)
+{
+    PolarPlace place;
+    place.Cell = Cells[ResidentCells + p.Cell];
     uint2 turn = Turns[PolarTurns + p.Cell];
-    float2 units = PolarThetaIsY != 0
-        ? float2(UnitsFrom(p.X, cell.Base.x), AngleUnitsFrom(p.Y, cell.Base.y, turn))
-        : float2(AngleUnitsFrom(p.X, cell.Base.x, turn), UnitsFrom(p.Y, cell.Base.y));
-    float2 along = cell.Pixel + units * cell.Scale;
+    place.Units = PolarThetaIsY != 0
+        ? float2(UnitsFrom(p.X, place.Cell.Base.x), AngleUnitsFrom(p.Y, place.Cell.Base.y, turn))
+        : float2(AngleUnitsFrom(p.X, place.Cell.Base.x, turn), UnitsFrom(p.Y, place.Cell.Base.y));
+    float2 along = place.Cell.Pixel + place.Units * place.Cell.Scale;
     along = clamp(along, ResidentClampLow, ResidentClampHigh);
-    float2 ac = PolarThetaIsY != 0 ? along.yx : along;
-    ResidentVertex output;
+    place.AngleRadius = PolarThetaIsY != 0 ? along.yx : along;
+    return place;
+}
+
+// False for a point that is not drawn: with c below 0 past the width of the inner edge, or past R − r0 + OuterTolerance.
+bool PolarHolds(PolarPlace place)
+{
     // The inner edge c = 0 with the width the GPU cannot tell from it: a point's units are floored, so a value at the edge
     // comes up to a unit under it, and the float sum of c rounds by up to 2^-23 of its two parts. A point that far under 0
     // is drawn, as the CPU path draws a point at 0 (design §5.5.2 "範囲の端").
-    float radiusBase = PolarThetaIsY != 0 ? cell.Pixel.x : cell.Pixel.y;
-    float radiusScale = PolarThetaIsY != 0 ? cell.Scale.x : cell.Scale.y;
-    float radiusStep = (PolarThetaIsY != 0 ? units.x : units.y) * radiusScale;
+    float radiusBase = PolarThetaIsY != 0 ? place.Cell.Pixel.x : place.Cell.Pixel.y;
+    float radiusScale = PolarThetaIsY != 0 ? place.Cell.Scale.x : place.Cell.Scale.y;
+    float radiusStep = (PolarThetaIsY != 0 ? place.Units.x : place.Units.y) * radiusScale;
     float under = abs(radiusScale) + (abs(radiusBase) + abs(radiusStep)) * (1.0 / 8388608.0);
-    if (!(ac.y >= -under && ac.y <= PolarOuter))
-    {
-        output.Position = float4(-2, -2, 1, 1);
-        output.Center = asfloat(0x7FC00000).xx;
-        return output;
-    }
+    return place.AngleRadius.y >= -under && place.AngleRadius.y <= PolarOuter;
+}
 
+// The pixel of a place, as PolarTransform.Map maps it: r = r0 + c, the center + r · (sin θ, −cos θ).
+float2 PolarCenterOf(PolarPlace place)
+{
     // The angle pixel as its whole pixels and its fraction, each of the base and of the step summed apart: their float sum
     // reaches 2L, where a float keeps half the bits it keeps under L. A clamped angle, inside [0, L], is split as it is.
-    float base = PolarThetaIsY != 0 ? cell.Pixel.y : cell.Pixel.x;
-    float step = PolarThetaIsY != 0 ? units.y * cell.Scale.y : units.x * cell.Scale.x;
+    float base = PolarThetaIsY != 0 ? place.Cell.Pixel.y : place.Cell.Pixel.x;
+    float step = PolarThetaIsY != 0 ? place.Units.y * place.Cell.Scale.y : place.Units.x * place.Cell.Scale.x;
     float baseWhole = floor(base);
     float stepWhole = floor(step);
     float whole = baseWhole + stepWhole;
@@ -332,12 +339,29 @@ ResidentVertex PolarMarkerVS(uint vertex : SV_VertexID, uint instance : SV_Insta
     float most = PolarThetaIsY != 0 ? ResidentClampHigh.y : ResidentClampHigh.x;
     if (!(base + step >= least && base + step <= most))
     {
-        whole = floor(ac.x);
-        fraction = ac.x - whole;
+        whole = floor(place.AngleRadius.x);
+        fraction = place.AngleRadius.x - whole;
     }
 
     float2 direction = PolarDirection(whole, fraction);
-    float2 center = PolarCenter + (PolarInner + ac.y) * float2(direction.x, -direction.y);
+    return PolarCenter + (PolarInner + place.AngleRadius.y) * float2(direction.x, -direction.y);
+}
+
+// A resident marker of a polar panel. The four vertices of a point that is not drawn share one position outside the clip
+// space, so its triangles have no area and are culled, and its center is NaN, which only marks it for a test that reads the
+// centers through a stream output. A polar panel takes no selection, so the share is 1.
+ResidentVertex PolarMarkerVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    PolarPlace place = PolarPlaceOf(Points[ResidentFirst + instance]);
+    ResidentVertex output;
+    if (!PolarHolds(place))
+    {
+        output.Position = float4(-2, -2, 1, 1);
+        output.Center = asfloat(0x7FC00000).xx;
+        return output;
+    }
+
+    float2 center = PolarCenterOf(place);
     float reach = ResidentSize * 0.5 + 0.5;
     float2 low = floor(center - reach);
     float2 high = ceil(center + reach);
@@ -369,4 +393,112 @@ float4 ResidentMarkerPS(ResidentVertex input) : SV_Target
 float4 ResidentHighlightPS(ResidentVertex input) : SV_Target
 {
     return ResidentColor * (ResidentCoverage(input) * input.Position.z);
+}
+
+// Resident markers with a color and a size of their own (design §5.1, §5.5.2 "行 R3d2 のエンコードの列", row R3d2): each
+// point has 4 more bytes beside its page (PointCode in Core), the place of its color in the color table and its diameter. A
+// run of them is drawn by entry points of its own, so that a run in one color and one size keeps its shaders as they are.
+
+cbuffer ResidentCodes : register(b2)
+{
+    uint CodeFirst;               // the run's first code in the page of codes
+    int CodeTable;                // the row of the color table, or -1 for points in the run's color
+    uint CodeReverse;             // not 0 when the color scale is reversed
+    float CodeOpacity;            // the layer's opacity, which a color of the table takes
+    float CodeLeast;              // the least diameter, in physical pixels
+    float CodeStep;               // the pixels from a size to the next one
+    float2 CodeUnused;
+};
+
+StructuredBuffer<uint> Codes : register(t7);
+Texture2D<float4> CodeColors : register(t8);
+
+struct EncodedVertex
+{
+    float4 Position : SV_Position;
+    nointerpolation float3 Center : CENTER;   // the center, and the radius
+    nointerpolation float4 Color : COLOR;     // premultiplied
+};
+
+// The color of a code as ColorMap.Map finds it (PointCode.ColorOf), at the layer's opacity as the CPU path rounds its alpha.
+float4 CodeColor(uint code)
+{
+    if (CodeTable < 0)
+    {
+        return ResidentColor;
+    }
+
+    uint index = code & 0xFF;
+    index = CodeReverse != 0 ? 255 - index + ((code >> 8) & 1) : index;
+    float4 color = CodeColors.Load(int3(index, CodeTable, 0));
+    float alpha = round(color.a * 255 * CodeOpacity) / 255;
+    return float4(color.rgb * alpha, alpha);
+}
+
+EncodedVertex Encoded(uint vertex, uint code, float2 center, float share)
+{
+    float diameter = CodeLeast + (float)((code >> 16) - 1) * CodeStep;
+    float reach = diameter * 0.5 + 0.5;
+    float2 low = floor(center - reach);
+    float2 high = ceil(center + reach);
+    float2 corner = float2((vertex & 2) != 0 ? high.x : low.x, (vertex & 1) != 0 ? high.y : low.y);
+    EncodedVertex output;
+    output.Position = float4(corner.x * ResidentInverseSize.x * 2 - 1, 1 - corner.y * ResidentInverseSize.y * 2, share, 1);
+    output.Center = float3(center, diameter * 0.5);
+    output.Color = CodeColor(code);
+    return output;
+}
+
+// A point that is not drawn, as PolarMarkerVS leaves one out: a size of 0, for a value of the color or the size that is
+// missing, or a point outside a polar panel's circle.
+EncodedVertex NotDrawn()
+{
+    EncodedVertex output;
+    output.Position = float4(-2, -2, 1, 1);
+    output.Center = asfloat(0x7FC00000).xxx;
+    output.Color = 0;
+    return output;
+}
+
+EncodedVertex EncodedMarkerVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    uint code = Codes[CodeFirst + instance];
+    if ((code >> 16) == 0)
+    {
+        return NotDrawn();
+    }
+
+    ResidentPoint p = Points[ResidentFirst + instance];
+    ResidentCell cell = Cells[ResidentCells + p.Cell];
+    float2 along = cell.Pixel + float2(UnitsFrom(p.X, cell.Base.x), UnitsFrom(p.Y, cell.Base.y)) * cell.Scale;
+    along = clamp(along, ResidentClampLow, ResidentClampHigh);
+    float2 center = ResidentSwap != 0 ? along.yx : along;
+    return Encoded(vertex, code, center, Holds(ResidentHighlight, center) ? 1 : Faded);
+}
+
+EncodedVertex EncodedPolarMarkerVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    uint code = Codes[CodeFirst + instance];
+    PolarPlace place = PolarPlaceOf(Points[ResidentFirst + instance]);
+    if ((code >> 16) == 0 || !PolarHolds(place))
+    {
+        return NotDrawn();
+    }
+
+    return Encoded(vertex, code, PolarCenterOf(place), 1);
+}
+
+float EncodedCoverage(EncodedVertex input)
+{
+    return ShapeCoverage(ResidentKind & 0xFF, input.Position.xy, input.Center.xy, input.Center.z, (ResidentKind >> 8) * (0.5 / 16.0));
+}
+
+float4 EncodedMarkerPS(EncodedVertex input) : SV_Target
+{
+    return input.Color * EncodedCoverage(input);
+}
+
+float4 EncodedHighlightPS(EncodedVertex input) : SV_Target
+{
+    return input.Color * (EncodedCoverage(input) * input.Position.z);
 }

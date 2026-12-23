@@ -17,6 +17,7 @@ internal sealed unsafe class D3D11DensityPipeline
     private readonly D3D11Backend _backend;
     private readonly D3D11ImagePipeline _images;
     private ID3D11PixelShader* _addShader;
+    private ID3D11PixelShader* _meanAddShader;
     private ID3D11VertexShader* _panelShader;
     private ID3D11PixelShader* _resolveShader;
     private ID3D11PixelShader* _zeroShader;
@@ -48,6 +49,7 @@ internal sealed unsafe class D3D11DensityPipeline
         }
 
         _addShader = MakePixelShader(Shaders.DensityAddPS);
+        _meanAddShader = MakePixelShader(Shaders.MeanAddPS);
         _resolveShader = MakePixelShader(Shaders.DensityResolvePS);
         _zeroShader = MakePixelShader(Shaders.DensityZeroPS);
         _addBlend = MakeBlend(add: true);
@@ -93,6 +95,7 @@ internal sealed unsafe class D3D11DensityPipeline
         Release(ref _addBlend);
         Release(ref _zeroShader);
         Release(ref _resolveShader);
+        Release(ref _meanAddShader);
         Release(ref _addShader);
         Release(ref _largestShader);
         Release(ref _panelShader);
@@ -103,7 +106,7 @@ internal sealed unsafe class D3D11DensityPipeline
     {
         _images.Bind(target);
         var context = _backend.Context;
-        context->PSSetShader(_addShader, null, 0);
+        _images.Use(_addShader, _meanAddShader);
         context->OMSetBlendState(_addBlend, null, 0xFFFFFFFF);
         var sums = target.SumsView;
         context->OMSetRenderTargets(1, &sums, null);

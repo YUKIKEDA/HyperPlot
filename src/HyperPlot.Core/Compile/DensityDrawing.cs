@@ -578,6 +578,7 @@ internal sealed class DensitySwitch(int layer)
 
         var (count, largest, needed, full) = (0L, 0.0, 0L, false);
         var (inView, corner, edge) = (0L, 0L, 0L);
+        var (squares, sized) = (0.0, false);
         foreach (var part in CollectionsMarshal.AsSpan(_parts))
         {
             if (part.ScannedFull(frame))
@@ -589,8 +590,14 @@ internal sealed class DensitySwitch(int layer)
                     true
                 );
                 (inView, corner, edge) = (inView + part.ScannedInView, corner + part.ScannedCorner, edge + part.ScannedEdge);
+                squares += (part.MeanSquaredDiameter ?? ((double)point.Size * point.Size)) * part.ScannedCount;
+                sized |= part.MeanSquaredDiameter is not null;
             }
         }
+
+        // The markers' diameter in physical pixels, as the recording scales it: of points with a size each, the one whose
+        // square is the mean of the squares, since the times take the markers' area (design §5.5.2 "行 R3d2 のエンコードの列").
+        var diameter = (sized && count > 0 ? (float)Math.Sqrt(squares / count) : point.Size) * scale;
 
         // A polar layer has no density (design §5.5.2 "索引の道の polar" "予算の役", row R3e2): whatever its drawing, it is
         // counted in the budget as a Points layer, out of the panels' and the tick's sums; an Auto or a Density one also
@@ -606,15 +613,14 @@ internal sealed class DensitySwitch(int layer)
                 return Share.None;
             }
 
-            var size = point.Size * scale;
-            _diameter = size;
-            TimeStep = point.Draw == PointDraw.Points ? -1 : NextTimeStep(TimeStep, count, size, largest, timeScale, _perHalving);
+            _diameter = diameter;
+            TimeStep = point.Draw == PointDraw.Points ? -1 : NextTimeStep(TimeStep, count, diameter, largest, timeScale, _perHalving);
             (LastTime, LastTimeAtFourBins) =
                 TimeStep < 0
                     ? (0, 0)
                     : (
-                        StepTime(TimeStep, count, size, largest, timeScale, _perHalving),
-                        StepTime(TimeStep, count, size, PredictedTime.LevelJump * largest, timeScale, _perHalving)
+                        StepTime(TimeStep, count, diameter, largest, timeScale, _perHalving),
+                        StepTime(TimeStep, count, diameter, PredictedTime.LevelJump * largest, timeScale, _perHalving)
                     );
             return Share.Counted;
         }
@@ -623,7 +629,7 @@ internal sealed class DensitySwitch(int layer)
         // terms at the step it draws.
         if (point.Draw != PointDraw.Auto)
         {
-            (_density, Needed, LastCount, LastLargestBin, _diameter) = (point.Draw == PointDraw.Density, needed, count, largest, point.Size * scale);
+            (_density, Needed, LastCount, LastLargestBin, _diameter) = (point.Draw == PointDraw.Density, needed, count, largest, diameter);
             LastCounts = (inView, corner, edge);
             return _density || !full ? Share.None : Share.Counted;
         }
@@ -636,9 +642,8 @@ internal sealed class DensitySwitch(int layer)
             return Share.None;
         }
 
-        // The markers' diameter in physical pixels, as the recording scales it. Both times are this machine's: the reference
-        // machine's times the scale (design §5.5.2 "ほかの機械"); the count and the budget take no scale.
-        var diameter = point.Size * scale;
+        // Both times are this machine's: the reference machine's times the scale (design §5.5.2 "ほかの機械"); the count and
+        // the budget take no scale.
         (_terms, _termsAtFour) = (
             PredictedTime.Terms(count, inView, corner, edge, diameter, largest),
             PredictedTime.Terms(count, inView, corner, edge, diameter, PredictedTime.LevelJump * largest)

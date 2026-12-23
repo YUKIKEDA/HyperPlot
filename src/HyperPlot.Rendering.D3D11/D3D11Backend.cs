@@ -174,6 +174,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     /// <summary>Gets the regions of the selections of the list being drawn (row R3c): the resident markers and the images read them.</summary>
     internal D3D11Highlights Highlights => _highlights;
 
+    /// <summary>Gets the view of the color tables, which the resident markers with colors of their own read (row R3d2).</summary>
+    internal ID3D11ShaderResourceView* ColorTables => _images.Tables;
+
     /// <summary>Gets the polar trapezoids' pipeline, for the tests of its buffer.</summary>
     internal D3D11SectorPipeline Sectors => _sectors;
 

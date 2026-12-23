@@ -15,7 +15,11 @@ public enum PointDraw
     /// </summary>
     Auto = 0,
 
-    /// <summary>Always raw points.</summary>
+    /// <summary>
+    /// Always raw points, whatever time they take: a view that <see cref="Auto"/> draws as a density can take longer than
+    /// 16.7 ms a frame so. A whole view of 1e7 points of 2 to 12 DIPs (<see cref="PointLayerSpec.SizeBy"/>) does on the
+    /// reference machine (requirement P-4).
+    /// </summary>
     Points = 1,
 
     /// <summary>Always a density.</summary>

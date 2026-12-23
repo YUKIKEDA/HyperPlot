@@ -118,8 +118,9 @@ public sealed class PointBuilder
     }
 
     /// <summary>
-    /// Colors each point by a number, through a sequential or a diverging color scale (design §4.1, §5.5.2). A layer of at
-    /// most 131,072 rows is drawn so.
+    /// Colors each point by a number, through a sequential or a diverging color scale (design §4.1, §5.5.2). A density has
+    /// the color of the mean of each bin's values (row R3d2). A layer of more than 131,072 rows is drawn in one color, in
+    /// provisional frames, until its points' colors are made.
     /// </summary>
     /// <typeparam name="T">The element type of the column.</typeparam>
     /// <param name="values">The numeric column of the plot's table, as long as the layer's points.</param>
@@ -132,8 +133,8 @@ public sealed class PointBuilder
     }
 
     /// <summary>
-    /// Sizes each point by a number, through the plot's size scale (design §4.1, §5.5.2, row R3f). A layer of at most
-    /// 131,072 rows is drawn so.
+    /// Sizes each point by a number, through the plot's size scale (design §4.1, §5.5.2, row R3f). A layer of more than
+    /// 131,072 rows is drawn in one size, in provisional frames, until its points' sizes are made (row R3d2).
     /// </summary>
     /// <typeparam name="T">The element type of the column.</typeparam>
     /// <param name="values">The numeric column of the plot's table, as long as the layer's points.</param>
@@ -178,7 +179,8 @@ public sealed class PointBuilder
     /// </summary>
     /// <param name="norm">How a bin's points map to a place on the colors.</param>
     /// <param name="map">
-    /// The colors from the emptiest bin to the fullest, or null for shades from transparent to the layer's color. A layer
+    /// The colors from the emptiest bin to the fullest, or null for shades from transparent to the layer's color, or to the
+    /// color of the mean of each bin's values under a numeric ColorBy. A layer
     /// split by a categorical ColorBy takes none: compiling the plot throws <see cref="ArgumentException"/>.
     /// </param>
     /// <param name="threshold">The most points in the view <see cref="PointDraw.Auto"/> draws as raw points, whatever the predicted time: 1 or more.</param>
