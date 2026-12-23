@@ -18,6 +18,12 @@ public sealed record PlotSpec : SpecNode
     /// <summary>Gets the scale of y, shared by every layer. By default a linear scale that learns its domain (design §4.2).</summary>
     public ScaleSpec ScaleY { get; init; } = Scale.Linear();
 
+    /// <summary>
+    /// Gets the scale of z, shared by every layer (design §13.2, row K1). Null takes <see cref="Scale.Linear"/>, which learns
+    /// its domain. Only a <see cref="Cartesian3DCoordSpec"/> takes one.
+    /// </summary>
+    public ScaleSpec? ScaleZ { get; init; }
+
     /// <summary>Gets the title above the plot; null or empty for none (design §4.6).</summary>
     public string? Title { get; init; }
 

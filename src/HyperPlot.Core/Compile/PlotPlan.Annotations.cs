@@ -106,6 +106,15 @@ internal sealed partial class PlotPlan
             );
         }
 
+        // Issue #509 Decision 38: refused before anything is drawn, not left out.
+        if (annotations.Count > 0 && plot.Coord is Cartesian3DCoordSpec)
+        {
+            throw new ArgumentException(
+                $"The spec has {annotations.Count} annotations, and the coordinate system is a Cartesian3DCoordSpec, which takes none (design §13.2).",
+                nameof(plot)
+            );
+        }
+
         var polar = plot.Coord is PolarCoordSpec;
         for (var i = 0; i < annotations.Count; i++)
         {

@@ -1,18 +1,21 @@
 namespace HyperPlot;
 
-/// <summary>Which position scales the panels of a facet share (design §4.5, row G6b), as ggplot2's <c>scales</c> does.</summary>
+/// <summary>
+/// Which position scales the panels of a facet share (design §4.5, row G6b), as ggplot2's <c>scales</c> does. The z of a
+/// <see cref="Cartesian3DCoordSpec"/> is shared unless every scale is free (row K1).
+/// </summary>
 public enum FacetScales
 {
-    /// <summary>Both x and y are shared: one domain learned from every panel.</summary>
+    /// <summary>x, y, and z are shared: one domain each, learned from every panel.</summary>
     Fixed,
 
-    /// <summary>x is learned from each panel's layers; y is shared.</summary>
+    /// <summary>x is learned from each panel's layers; y and z are shared.</summary>
     FreeX,
 
-    /// <summary>y is learned from each panel's layers; x is shared.</summary>
+    /// <summary>y is learned from each panel's layers; x and z are shared.</summary>
     FreeY,
 
-    /// <summary>Both x and y are learned from each panel's layers.</summary>
+    /// <summary>x, y, and z are learned from each panel's layers.</summary>
     Free,
 }
 

@@ -156,7 +156,10 @@ public sealed class InfiniteWidthTests
             new M4Batch(),
             new RenderList(),
             new GeomFrame()
-        );
+        )
+        {
+            Space = new PanelSpace3D(PlotWorkerPool.Shared),
+        };
         var x = new GeomFrame.Axis(null, ScaleRange.FromDouble(0, 100), false, false, 0, 100);
         context.Begin(x, new GeomFrame.Axis(null, domain, true, false, 0, 100), panel.Boundaries, 1, false, (0, 0, 100, 100), null);
         AssertBoundaries(domain, context.YBoundaries(), 100);
@@ -199,7 +202,10 @@ public sealed class InfiniteWidthTests
             new M4Batch(),
             new RenderList(),
             new GeomFrame()
-        );
+        )
+        {
+            Space = new PanelSpace3D(PlotWorkerPool.Shared),
+        };
         var x = new GeomFrame.Axis(null, ScaleRange.FromDouble(0, 100), false, false, 0, 100);
         context.Begin(x, new GeomFrame.Axis(null, domain, true, false, 0, 100), panel.Boundaries, 1, false, (0, 0, 100, 100), null);
         foreach (var boundaries in new[] { panel.Boundaries.ToArray(), context.YBoundaries().ToArray() })

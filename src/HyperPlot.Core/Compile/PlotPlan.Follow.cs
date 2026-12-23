@@ -80,11 +80,11 @@ internal sealed partial class PlotPlan
     }
 
     /// <summary>
-    /// Returns whether a y with no view fits the rows of the x shown: a facet's panels, a plot in polar coordinates, and a domain
+    /// Returns whether a y with no view fits the rows of the x shown: a facet's panels, a plot in polar coordinates or in three dimensions, and a domain
     /// given keep theirs (design §6.2 "追従").
     /// </summary>
     private bool FitsY(PlotSpec spec) =>
-        _follows.FitY && _facet is null && spec.Coord is not PolarCoordSpec && spec.ScaleY is ContinuousScaleSpec scale && Learns(scale);
+        _follows.FitY && _facet is null && spec.Coord is CartesianCoordSpec && spec.ScaleY is ContinuousScaleSpec scale && Learns(scale);
 
     /// <summary>Returns the y and the y2 that fit the rows an x shows, before nice: the ones fitted last while it shows none to fit.</summary>
     private (ScaleRange Y, ScaleRange Y2) FittedY(PlotSpec spec, PlotPanel panel, in ScaleRange x, out bool found)
@@ -145,7 +145,7 @@ internal sealed partial class PlotPlan
             _follows.X == XFollow.Full
             || spec.ScaleX is not ContinuousScaleSpec scale
             || !Learns(scale)
-            || spec.Coord is PolarCoordSpec { Theta: PolarTheta.X }
+            || spec.Coord is PolarCoordSpec { Theta: PolarTheta.X } or Cartesian3DCoordSpec
             || spec.Data.Length < 2
         )
         {

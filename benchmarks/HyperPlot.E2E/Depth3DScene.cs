@@ -21,12 +21,12 @@ internal static class Depth3DScene
     /// <summary>Runs the scene and prints its figures; returns the exit code.</summary>
     /// <param name="args">
     /// time, then line or point; walk, knot, or uniform; none, test, or write; the width and the height; the layers; and the
-    /// frames measured (600 by default). Or order, then walk, knot, or uniform; the markers; their size; the width and the
+    /// frames measured (600 by default). passes takes the same, and adds the GPU time of each pass of its one line. Or order, then walk, knot, or uniform; the markers; their size; the width and the
     /// height; the frames; and hardware or warp.
     /// </param>
     public static int Run(ReadOnlySpan<string> args)
     {
-        if (args.Length >= 7 && args[0] == "time" && args[1] is "line" or "point")
+        if (args.Length >= 7 && args[0] is "time" or "passes" && args[1] is "line" or "point")
         {
             return Time(
                 args[1] == "line",
@@ -40,7 +40,8 @@ internal static class Depth3DScene
                 Number(args[4]),
                 Number(args[5]),
                 Number(args[6]),
-                args.Length > 7 ? Number(args[7]) : 600
+                args.Length > 7 ? Number(args[7]) : 600,
+                passes: args[0] == "passes"
             );
         }
 
@@ -50,13 +51,14 @@ internal static class Depth3DScene
         }
 
         Console.Error.WriteLine("depth-3d time <line|point> <walk|knot|uniform> <none|test|write> <width> <height> <layers> [frames]");
+        Console.Error.WriteLine("depth-3d passes line <walk|knot|uniform> <none|test|write> <width> <height> 1 [frames]");
         Console.Error.WriteLine("depth-3d order <walk|knot|uniform> <markers> <size> <width> <height> <frames> <hardware|warp>");
         return 2;
     }
 
     private static int Number(string text) => int.Parse(text, CultureInfo.InvariantCulture);
 
-    private static int Time(bool line, string data, DepthMode mode, int width, int height, int layers, int frames)
+    private static int Time(bool line, string data, DepthMode mode, int width, int height, int layers, int frames, bool passes)
     {
         const int Rows = 131_072;
         var (x, y, z) = (new double[layers][], new double[layers][], new double[layers][]);
@@ -82,6 +84,7 @@ internal static class Depth3DScene
                 gpu[at] = time.Duration.TotalMilliseconds;
             }
         };
+        using var timer = passes ? new LinePassTimer(backend, mode == DepthMode.TestWrite ? 4 : 3, total) : null;
         long allocated = 0;
         var period = TimeSpan.FromMilliseconds(16.7);
         TickTimer.Begin();
@@ -107,6 +110,7 @@ internal static class Depth3DScene
                 }
             }
 
+            timer?.Begin(f);
             var recorded = Stopwatch.GetTimestamp();
             using (backend.BeginFrame())
             {
@@ -140,7 +144,24 @@ internal static class Depth3DScene
         Show("cpu", f => convert[f] + record[f] + draw[f]);
         Show("gpu", f => gpu[f]);
         Show("cpu+gpu", f => convert[f] + record[f] + draw[f] + gpu[f]);
+        string[] names = ["coverage", "color", "zero", "depth"];
+        for (var i = 0; i < (timer?.Times.Length ?? 0); i++)
+        {
+            Groups(names[i], timer!.Times[i]);
+        }
+
         return 0;
+
+        // The frames of a pass by its time, for the two groups the prototype saw (ADR 0004).
+        void Groups(string name, double[] times)
+        {
+            double[] read = [.. times.Skip(Warmup).Take(frames).Where(t => !double.IsNaN(t))];
+            double[] edges = [0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, double.PositiveInfinity];
+            var counts = string.Join(' ', edges.Select((edge, i) => read.Count(t => t < edge && (i == 0 || t >= edges[i - 1]))));
+            Print(
+                $"  pass {name}: p50={PointsScene.Percentile(read, 0.5):F3} p95={PointsScene.Percentile(read, 0.95):F3} max={read.Max():F3} ms frames={read.Length} below 0.05 0.1 0.2 0.4 0.8 1.6 3.2 inf: {counts}"
+            );
+        }
 
         void Show(string name, Func<int, double> value)
         {

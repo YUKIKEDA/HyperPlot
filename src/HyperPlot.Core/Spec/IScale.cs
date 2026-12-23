@@ -21,7 +21,9 @@ namespace HyperPlot;
 /// callable from several threads at once. The index does not call <see cref="Inverse"/>. An exception that
 /// <see cref="Forward"/> throws there ends the build of the index, which keeps the exception. The colors and the sizes of a
 /// layer's points in the order of the index are made the same way, with the <see cref="Forward"/> of the color scale and of
-/// the size scale; there <c>values</c> and <c>destination</c> are the same span, as for the sizes of a frame's points.
+/// the size scale; there <c>values</c> and <c>destination</c> are the same span, as for the sizes of a frame's points. A long
+/// line in three dimensions (design §13.2) calls <see cref="Forward"/> from the workers as well, each time it is recorded; an
+/// exception there comes out of the render.
 /// </para>
 /// </remarks>
 public interface IScale

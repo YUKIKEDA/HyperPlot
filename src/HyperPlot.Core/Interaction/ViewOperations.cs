@@ -98,8 +98,9 @@ public sealed class ViewOperations
     /// <param name="animate">Whether it animates; false by default.</param>
     /// <exception cref="ArgumentNullException"><paramref name="view"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The view is not two-dimensional, an end is not finite, a low end is not below its high end, a range's width is not a
-    /// finite double (design §4.8), or the range of a polar plot's angle is not its full turn (row I1b).
+    /// The view is not two-dimensional, the panel is three-dimensional, an end is not finite, a low end is not below its high
+    /// end, a range's width is not a finite double (design §4.8), or the range of a polar plot's angle is not its full turn
+    /// (row I1b).
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">The panel is not drawn.</exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame.</exception>
@@ -134,13 +135,13 @@ public sealed class ViewOperations
     /// <summary>
     /// Sets what a plot's x axis shows while it has no view (design §6.2 "追従", requirement P-7, row C4b): the full range, or
     /// the latest width or rows, moved by each frame that finds new rows. The y axes keep the range of all the rows; with an
-    /// <see cref="AutoRangeY"/> in <see cref="PlotEngine.Constraints"/>, they fit the rows shown, but in a facet or in polar
-    /// coordinates, where they keep the range of all the rows.
+    /// <see cref="AutoRangeY"/> in <see cref="PlotEngine.Constraints"/>, they fit the rows shown, but in a facet, in polar
+    /// coordinates, or in three dimensions, where they keep the range of all the rows.
     /// </summary>
     /// <remarks>
     /// An x axis that has a view keeps it: <see cref="Reset"/> goes to the range set here. The setting outlives the views and
     /// a new spec, until the number of plots changes. It may be set before the first frame. A scale with a domain given, a
-    /// band scale, and the angle of a polar plot show their whole range whatever it is. A secondary x scale shows the same
+    /// band scale, the angle of a polar plot, and a plot in three dimensions show their whole range whatever it is. A secondary x scale shows the same
     /// shares of its full range as x of its own. The moves of following are told by no <see cref="PlotEngine.ViewChanged"/>,
     /// copied to no linked panel, and enter no history.
     /// </remarks>

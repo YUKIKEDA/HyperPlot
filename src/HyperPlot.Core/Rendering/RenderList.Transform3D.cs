@@ -69,9 +69,81 @@ public sealed partial class RenderList
             return;
         }
 
+        if (IsSolid(style))
+        {
+            var room = OpenSegments3D(points.Length);
+            var count = ProjectSolid3D(_transform, points, room, out var low, out var high);
+            CloseSolid3D(style, count, low, high, depth);
+            return;
+        }
+
         var first = _segment3DCount;
         var firstPiece = _piece3DCount;
         var (min, max) = RecordSegments3D(points, style);
+        AddPolyline3D(style, first, firstPiece, min, max, depth);
+    }
+
+    /// <summary>Returns whether a stroke is one of round segments alone: no segment then depends on those before it.</summary>
+    internal static bool IsSolid(in LineStyle style) => !UsesPieces(style) && style.Dash is null;
+
+    /// <summary>Gets the panel's transform to pixels, for the lines the workers project.</summary>
+    internal PixelTransform3D PixelTransform => _transform;
+
+    /// <summary>
+    /// Projects the points of a solid line and cuts its segments at the near and the far face; returns the number of segments
+    /// written, at most one a pair of points, and the box of their ends in pixels, empty without any. Called by the workers too.
+    /// </summary>
+    internal static int ProjectSolid3D(
+        in PixelTransform3D transform,
+        ReadOnlySpan<Vector3> points,
+        Span<Segment3DRecord> segments,
+        out Vector2 min,
+        out Vector2 max
+    )
+    {
+        (min, max) = (new Vector2(float.PositiveInfinity), new Vector2(float.NegativeInfinity));
+        var matrix = transform;
+        var count = 0;
+        var previous = default(Vector3);
+        var previousInside = false;
+        for (var i = 0; i < points.Length; i++)
+        {
+            var inside = matrix.TryProject(points[i], out var pixel);
+            var (start, end) = (previous, pixel);
+            if ((inside && previousInside) || (i > 0 && matrix.TryCut(points[i - 1], points[i], out start, out end, out _)))
+            {
+                segments[count++] = new Segment3DRecord(start, 0, end);
+
+                // The ends are finite, so the forms that do not look for a NaN do.
+                var (from, to) = (new Vector2(start.X, start.Y), new Vector2(end.X, end.Y));
+                min = Vector2.MinNative(min, Vector2.MinNative(from, to));
+                max = Vector2.MaxNative(max, Vector2.MaxNative(from, to));
+            }
+
+            (previous, previousInside) = (pixel, inside);
+        }
+
+        return count;
+    }
+
+    /// <summary>Returns room for a solid line's segments after those recorded, until <see cref="CloseSolid3D"/> takes the first of them.</summary>
+    internal ArraySegment<Segment3DRecord> OpenSegments3D(int count)
+    {
+        MakeRoom(ref _segments3D, _segment3DCount, count);
+        return new ArraySegment<Segment3DRecord>(_segments3D, _segment3DCount, count);
+    }
+
+    /// <summary>Records the polyline of the first segments of the room <see cref="OpenSegments3D"/> gave; nothing for none.</summary>
+    internal void CloseSolid3D(in LineStyle style, int count, Vector2 min, Vector2 max, DepthMode depth)
+    {
+        var first = _segment3DCount;
+        _segment3DCount += count;
+        AddPolyline3D(style, first, _piece3DCount, min, max, depth);
+    }
+
+    /// <summary>Adds the command of the segments and the pieces recorded from the given ones on; nothing without a segment.</summary>
+    private void AddPolyline3D(in LineStyle style, int first, int firstPiece, Vector2 min, Vector2 max, DepthMode depth)
+    {
         if (_segment3DCount == first)
         {
             return;
@@ -204,14 +276,14 @@ public sealed partial class RenderList
     }
 
     /// <summary>
-    /// Projects the points, cuts the segments at the near and the far face, and records what is left with its joins and
-    /// caps; returns the box of what it recorded, in pixels. A cut ends a run, as a cap, but not the dash pattern.
+    /// Projects the points of a line that is not solid, cuts the segments at the near and the far face, and records what is
+    /// left with its joins and caps; returns the box of what it recorded, in pixels. A cut ends a run, as a cap, but not the
+    /// dash pattern.
     /// </summary>
     private (Vector2 Min, Vector2 Max) RecordSegments3D(ReadOnlySpan<Vector3> points, in LineStyle style)
     {
         var transform = _transform;
         var pieces = UsesPieces(style);
-        var dashed = style.Dash is not null;
         var stroke = pieces ? new Stroke(style) : default;
         var min = new Vector2(float.PositiveInfinity);
         var max = new Vector2(float.NegativeInfinity);
@@ -238,13 +310,12 @@ public sealed partial class RenderList
                 var (from, to) = (new Vector2(start.X, start.Y), new Vector2(end.X, end.Y));
                 _segments3D[_segment3DCount++] = new Segment3DRecord(start, along, end);
 
-                // Only a dash reads the length along the line.
                 if (pieces)
                 {
                     nearest = open ? nearest : start.Z;
                     along += AddPieces3D(ref run, ref nearest, start, end, along, stroke);
                 }
-                else if (dashed)
+                else
                 {
                     along += Vector2.Distance(from, to);
                 }
