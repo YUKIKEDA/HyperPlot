@@ -17,6 +17,7 @@ internal sealed record Options(
     long DensitySplit,
     int BucketTarget,
     string? Temp,
+    int Builds,
     int Batch,
     bool StoredX
 )
@@ -26,7 +27,7 @@ internal sealed record Options(
         if (args.Length == 0)
         {
             throw new ArgumentException(
-                "Name a scene: generate, hash, build, provisional, cold-frame, generate-points, hash-points, spatial, elements, encodings, mean-pictures, surface, allocate, or append."
+                "Name a scene: generate, hash, build, provisional, cold-frame, generate-points, generate-places, hash-points, spatial, elements, encodings, mean-pictures, octree, surface, allocate, or append."
             );
         }
 
@@ -44,6 +45,7 @@ internal sealed record Options(
             0,
             0,
             null,
+            3,
             1_000,
             false
         );
@@ -64,6 +66,7 @@ internal sealed record Options(
                 "--batch" => options with { Batch = int.Parse(args[++i], CultureInfo.InvariantCulture) },
                 "--stored-x" => options with { StoredX = true },
                 "--bucket-target" => options with { BucketTarget = int.Parse(args[++i], CultureInfo.InvariantCulture) },
+                "--builds" => options with { Builds = int.Parse(args[++i], CultureInfo.InvariantCulture) },
                 "--temp" => options with { Temp = args[++i] },
                 _ => throw new ArgumentException($"Unknown option '{args[i]}'."),
             };
