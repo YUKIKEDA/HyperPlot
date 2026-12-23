@@ -14,6 +14,7 @@ using HyperPlot.DataPath;
 //   HyperPlot.DataPath allocate --file - [--points N] [--temp /mnt/c/...]
 //   HyperPlot.DataPath touch --file - [--points N] [--temp D:\...]
 //   HyperPlot.DataPath elements --file - [--distribution rect|bar|segment|rule] [--points N] [--workers 8] [--rows-per-unit N] [--bucket-target N]
+//   HyperPlot.DataPath surface --file - [--distribution smooth|noisy|spiky[-uneven]] [--workers 8]
 //   HyperPlot.DataPath encodings --file - [--distribution uniform|clustered] [--points N] [--workers 8] [--temp D:\...]
 //   HyperPlot.DataPath mean-pictures --file - [--distribution uniform|clustered] [--points N] --temp D:\...\pictures
 //   HyperPlot.DataPath generate-places --file D:\...\places [--distribution uniform|clustered] [--points N] [--seed N]
@@ -60,6 +61,9 @@ switch (options.Scene)
         break;
     case "elements":
         ElementScenes.Run(options);
+        break;
+    case "surface":
+        SurfaceScenes.Run(options);
         break;
     case "encodings":
         EncodingScenes.Build(options);
