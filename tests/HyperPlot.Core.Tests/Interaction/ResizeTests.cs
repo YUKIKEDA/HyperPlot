@@ -68,7 +68,7 @@ public sealed class ResizeTests
         f.Engine.RenderFrame();
 
         Assert.NotSame(target, f.Engine.Target);
-        Assert.Equal(new RenderTargetDescription(1000, 500), f.Engine.Target.Description);
+        Assert.Equal(new RenderTargetDescription(1000, 500, DepthFormat.Float32), f.Engine.Target.Description);
         Assert.Equal((1000, 500), (f.Engine.Width, f.Engine.Height));
         var resized = f.Rect;
         Assert.True(resized.Width > rect.Width && resized.Height > rect.Height, $"{rect} → {resized}");

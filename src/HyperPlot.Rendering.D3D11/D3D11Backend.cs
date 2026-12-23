@@ -35,6 +35,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     private readonly D3D11ElementLinePipeline _elementLines;
     private readonly D3D11ImagePipeline _images;
     private readonly D3D11DensityPipeline _densities;
+    private readonly D3D11DepthStates _depthStates;
+    private readonly D3D11Line3DPipeline _lines3D;
+    private readonly D3D11Marker3DPipeline _markers3D;
     private readonly D3D11Highlights _highlights;
     private readonly DWriteTextBackend? _directWrite;
     private readonly D3D11FrameTimer _timer;
@@ -64,6 +67,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         _rects = new D3D11RectPipeline(this);
         _columns = new D3D11ColumnPipeline(this);
         _markers = new D3D11MarkerPipeline(this);
+        _depthStates = new D3D11DepthStates(this);
+        _lines3D = new D3D11Line3DPipeline(this, _depthStates);
+        _markers3D = new D3D11Marker3DPipeline(this, _depthStates);
         _residentMarkers = new D3D11ResidentMarkerPipeline(this);
         _sectors = new D3D11SectorPipeline(this);
         _elementLines = new D3D11ElementLinePipeline(this);
@@ -156,6 +162,12 @@ public sealed unsafe class D3D11Backend : IGpuBackend
     /// <summary>Gets the pipeline of the markers, for the tests of its buffer.</summary>
     internal D3D11MarkerPipeline Markers => _markers;
 
+    /// <summary>Gets the pipeline of the polylines in three dimensions, for the tests of its buffer.</summary>
+    internal D3D11Line3DPipeline Lines3D => _lines3D;
+
+    /// <summary>Gets the pipeline of the markers in three dimensions, for the tests of its buffer.</summary>
+    internal D3D11Marker3DPipeline Markers3D => _markers3D;
+
     /// <summary>Gets the pipeline of the resident markers, for the tests of its pages.</summary>
     internal D3D11ResidentMarkerPipeline ResidentMarkers => _residentMarkers;
 
@@ -201,9 +213,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         ArgumentOutOfRangeException.ThrowIfGreaterThan(description.Width, RenderTargetDescription.MaxSide, nameof(description));
         ArgumentOutOfRangeException.ThrowIfLessThan(description.Height, 1, nameof(description));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(description.Height, RenderTargetDescription.MaxSide, nameof(description));
-        if (description.Depth != DepthFormat.None)
+        if ((uint)description.Depth > (uint)DepthFormat.Float32)
         {
-            throw new NotSupportedException("A depth texture comes with the 3D rows after v1 (design §13.1).");
+            throw new ArgumentOutOfRangeException(nameof(description), description.Depth, "The depth is a named DepthFormat value.");
         }
 
         using var frame = BeginSending();
@@ -290,6 +302,11 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         }
 
         own.ThrowIfDisposed();
+        if (list.NeedsDepth && own.Description.Depth == DepthFormat.None)
+        {
+            throw new ArgumentException("The render target has no depth texture, and a command of the list tests depth.", nameof(target));
+        }
+
         using var frame = BeginSending();
 
         // Shaping and the atlas come first, so that a text that fails draws nothing of the list (design §5.6).
@@ -308,7 +325,12 @@ public sealed unsafe class D3D11Backend : IGpuBackend
             return;
         }
 
+        // The two-dimensional commands neither test nor write depth, whatever the target has (design §5.3 "深度"); a step in
+        // three dimensions sets its own state and puts this one back.
+        _context->OMSetDepthStencilState(_depthStates.None, 0);
         _lines.Upload(list);
+        _lines3D.Upload(list);
+        _markers3D.Upload(list.Markers3D);
         _rects.Upload(list.Rects);
         _columns.Upload(list.Columns);
         _markers.Upload(list.Markers);
@@ -318,6 +340,8 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         _sectors.Upload(list.Sectors);
         _elementLines.Upload(list.ElementLines);
         var polylines = list.Polylines;
+        var polylines3D = list.Polylines3D;
+        var marker3DCalls = list.Marker3DCalls;
         var elementLineCalls = list.ElementLineCalls;
         var sectorCalls = list.SectorCalls;
         var densityResolves = list.DensityResolves;
@@ -360,6 +384,12 @@ public sealed unsafe class D3D11Backend : IGpuBackend
                     case DrawStepKind.ElementLines:
                         _elementLines.Bind(own);
                         break;
+                    case DrawStepKind.Polyline3D:
+                        _lines3D.Bind(own);
+                        break;
+                    case DrawStepKind.Markers3D:
+                        _markers3D.Bind(own);
+                        break;
                     default:
                         _columns.Bind(own);
                         break;
@@ -397,6 +427,12 @@ public sealed unsafe class D3D11Backend : IGpuBackend
                     break;
                 case DrawStepKind.ElementLines:
                     _elementLines.Draw(own, elementLineCalls[step.Index]);
+                    break;
+                case DrawStepKind.Polyline3D:
+                    _lines3D.Draw(own, polylines3D[step.Index]);
+                    break;
+                case DrawStepKind.Markers3D:
+                    _markers3D.Draw(own, marker3DCalls[step.Index]);
                     break;
                 default:
                     _columns.Draw(own, step);
@@ -461,6 +497,12 @@ public sealed unsafe class D3D11Backend : IGpuBackend
                 break;
             case DrawStepKind.ElementLines:
                 _elementLines.Unbind();
+                break;
+            case DrawStepKind.Polyline3D:
+                _lines3D.Unbind();
+                break;
+            case DrawStepKind.Markers3D:
+                _markers3D.Unbind();
                 break;
             default:
                 break;
@@ -638,6 +680,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
             _residentMarkers.Make();
             _sectors.Make();
             _elementLines.Make();
+            _depthStates.Make();
+            _lines3D.Make();
+            _markers3D.Make();
             _images.Make();
             _densities.Make();
             _timer.Make();
@@ -751,6 +796,9 @@ public sealed unsafe class D3D11Backend : IGpuBackend
         _timer.Release();
         _densities.Release();
         _images.Release();
+        _markers3D.Release();
+        _lines3D.Release();
+        _depthStates.Release();
         _elementLines.Release();
         _sectors.Release();
         _columns.Release();
