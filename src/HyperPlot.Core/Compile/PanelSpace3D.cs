@@ -1,4 +1,5 @@
 using System.Numerics;
+using HyperPlot.Rendering;
 
 namespace HyperPlot;
 
@@ -8,8 +9,9 @@ namespace HyperPlot;
 /// frame of the same data allocates nothing.
 /// </summary>
 /// <remarks>The spans returned hold until the next call. One thread uses it at a time, the plan's.</remarks>
-internal sealed class PanelSpace3D
+internal sealed class PanelSpace3D(PlotWorkerPool pool)
 {
+    private readonly LineJobs3D _lines = new();
     private SpaceAxis3D _x;
     private SpaceAxis3D _y;
     private SpaceAxis3D _z;
@@ -54,11 +56,31 @@ internal sealed class PanelSpace3D
     /// <param name="first">The run's first row.</param>
     /// <param name="length">The run's number of rows.</param>
     /// <returns>The vertices, as <c>DrawPolyline3D</c> takes them.</returns>
-    public ReadOnlySpan<Vector3> Polyline(Column x, Column y, Column z, int first, int length)
+    private ReadOnlySpan<Vector3> Polyline(Column x, Column y, Column z, int first, int length)
     {
         Read(x, y, z, first, length, length * BoxClip3D.VerticesPerRow);
         var count = _clip.Polyline(_xs.AsSpan(0, length), _ys.AsSpan(0, length), _zs.AsSpan(0, length), _points, _rows);
         return _points.AsSpan(0, count);
+    }
+
+    /// <summary>
+    /// Records a run of rows as one polyline: on the workers when it is long and solid (Issue #843 Decision 1), else on the
+    /// calling thread.
+    /// </summary>
+    /// <param name="list">The list, whose transform is the panel's.</param>
+    /// <param name="columns">The three columns, x first.</param>
+    /// <param name="first">The run's first row.</param>
+    /// <param name="length">The run's number of rows.</param>
+    /// <param name="style">The stroke, in physical pixels.</param>
+    public void RecordLine(RenderList list, ReadOnlySpan<Column> columns, int first, int length, in LineStyle style)
+    {
+        if (length >= LineJobs3D.LeastRows && RenderList.IsSolid(style))
+        {
+            _lines.Record(pool, list, (_x, _y, _z), columns, first, length, style);
+            return;
+        }
+
+        list.DrawPolyline3D(Polyline(columns[0], columns[1], columns[2], first, length), style, DepthMode.TestWrite);
     }
 
     private void Read(Column x, Column y, Column z, int first, int length, int vertices)

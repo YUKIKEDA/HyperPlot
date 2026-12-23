@@ -19,7 +19,9 @@ namespace HyperPlot;
 /// The build of the spatial tile index of a scatter layer (design §3.4) calls <see cref="Forward"/> from the threads of
 /// the workers, from several of them at the same time, a span of the column at a time: <see cref="Forward"/> must be
 /// callable from several threads at once. The index does not call <see cref="Inverse"/>. An exception that
-/// <see cref="Forward"/> throws there ends the build of the index, which keeps the exception.
+/// <see cref="Forward"/> throws there ends the build of the index, which keeps the exception. A long line in three
+/// dimensions (design §13.2) calls <see cref="Forward"/> from the workers as well, each time it is recorded; an exception
+/// there comes out of the render.
 /// </para>
 /// </remarks>
 public interface IScale

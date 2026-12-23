@@ -23,7 +23,7 @@ public sealed class PlotWorkerPool : IDisposable
     private static bool _isWorkerThread;
 
     private PoolWork[] _works = [];
-    private M4Batch? _batches;
+    private IFrameJobs? _batches;
     private IndexSnapshot? _freeList;
     private volatile bool _disposed;
 
@@ -498,28 +498,26 @@ public sealed class PlotWorkerPool : IDisposable
         }
 
         batch.Begin(origin, boundaries);
-        lock (_gate)
-        {
-            batch.Next = _batches;
-            Volatile.Write(ref _batches, batch);
-        }
-
-        try
-        {
-            Wake();
-            while (CallerTakesJobs && batch.TryRunOne()) { }
-
-            batch.Wait();
-        }
-        finally
-        {
-            Unlink(batch);
-        }
-
+        RunLinked(batch);
         if (batch.FirstError() is { } error)
         {
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
         }
+    }
+
+    /// <summary>Runs a frame's jobs on the workers and the caller, and waits for the last (row K1c). The jobs keep their exceptions.</summary>
+    /// <param name="jobs">The jobs, all left to take.</param>
+    /// <exception cref="ObjectDisposedException">The pool was disposed before the call.</exception>
+    /// <exception cref="InvalidOperationException">Called on one of a pool's worker threads.</exception>
+    internal void Run(IFrameJobs jobs)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_isWorkerThread)
+        {
+            throw new InvalidOperationException("A worker thread cannot run a frame's jobs: it would wait for its own work.");
+        }
+
+        RunLinked(jobs);
     }
 
     /// <summary>
@@ -563,11 +561,7 @@ public sealed class PlotWorkerPool : IDisposable
             }
 
             batches[i].Begin(origins[i], boundaries[i]);
-            lock (_gate)
-            {
-                batches[i].Next = _batches;
-                Volatile.Write(ref _batches, batches[i]);
-            }
+            Link(batches[i]);
         }
 
         try
@@ -575,14 +569,14 @@ public sealed class PlotWorkerPool : IDisposable
             Wake();
             for (var i = 0; i < count; i++)
             {
-                while (batches[i].Count > 0 && CallerTakesJobs && batches[i].TryRunOne()) { }
+                while (batches[i].Count > 0 && CallerTakesJobs && ((IFrameJobs)batches[i]).TryRunOne()) { }
             }
 
             for (var i = 0; i < count; i++)
             {
                 if (batches[i].Count > 0)
                 {
-                    batches[i].Wait();
+                    ((IFrameJobs)batches[i]).Wait();
                 }
             }
         }
@@ -665,7 +659,7 @@ public sealed class PlotWorkerPool : IDisposable
     internal bool IsDisposed => _disposed;
 
     /// <summary>Returns whether a batch is in the list the workers read; tests wait for it before they release a worker.</summary>
-    internal bool IsQueued(M4Batch batch)
+    internal bool IsQueued(IFrameJobs batch)
     {
         lock (_gate)
         {
@@ -799,7 +793,32 @@ public sealed class PlotWorkerPool : IDisposable
         }
     }
 
-    private void Unlink(M4Batch batch)
+    private void RunLinked(IFrameJobs jobs)
+    {
+        Link(jobs);
+        try
+        {
+            Wake();
+            while (CallerTakesJobs && jobs.TryRunOne()) { }
+
+            jobs.Wait();
+        }
+        finally
+        {
+            Unlink(jobs);
+        }
+    }
+
+    private void Link(IFrameJobs batch)
+    {
+        lock (_gate)
+        {
+            batch.Next = _batches;
+            Volatile.Write(ref _batches, batch);
+        }
+    }
+
+    private void Unlink(IFrameJobs batch)
     {
         lock (_gate)
         {
@@ -877,7 +896,7 @@ public sealed class PlotWorkerPool : IDisposable
         // The jobs of a frame come before pyramid chunks (design §8.1). With no batch, the build path takes no lock; a batch
         // linked just after this read wakes the threads, so it is not missed. The switch is read after the list: a test sets
         // it before it links a batch, so a worker that sees the batch sees the switch too.
-        M4Batch? batch = null;
+        IFrameJobs? batch = null;
         if (Volatile.Read(ref _batches) is not null && WorkersTakeJobs)
         {
             lock (_gate)

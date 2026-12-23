@@ -1932,7 +1932,7 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     public PointBudget Budget => Images.PointBudget;
 
     /// <summary>Gets the panel's box in three dimensions, which the layers with a Z record with (design §13.2, row K1).</summary>
-    public PanelSpace3D Space { get; } = new();
+    public required PanelSpace3D Space { get; init; }
 
     /// <summary>Gets or sets the number of the plot in its figure, 0 for a plot alone (design §5.5.2 "替える順").</summary>
     public int Plot { get; set; }

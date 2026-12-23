@@ -152,7 +152,11 @@ internal sealed partial class PlotPlan : IDisposable
         _scale = scale;
         _guides = new PlotGuides(text, scale, width, height);
         _text = text;
-        _context = new RecordContext(_guides, new M4Batch(), _list, new GeomFrame()) { Images = images ?? new ResidencyCache() };
+        _context = new RecordContext(_guides, new M4Batch(), _list, new GeomFrame())
+        {
+            Images = images ?? new ResidencyCache(),
+            Space = new PanelSpace3D(pool),
+        };
         _ownImages = images is null;
         _sharing = _inFigure ? null : _context.Images.Register();
         GatherBatches();

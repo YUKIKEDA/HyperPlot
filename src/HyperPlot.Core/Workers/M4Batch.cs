@@ -11,7 +11,7 @@ namespace HyperPlot;
 /// One thread at a time calls <see cref="Add{TX, TY}"/>, <see cref="Add{TY}"/>, <see cref="Clear"/>,
 /// <see cref="PlotWorkerPool.Extract(M4Batch, ScaleOrigin, double[])"/>, <see cref="GetResult"/>, and <see cref="GetError"/> on one batch.
 /// </remarks>
-public sealed class M4Batch
+public sealed class M4Batch : IFrameJobs
 {
     private readonly List<Job> _jobs = [];
 
@@ -25,11 +25,11 @@ public sealed class M4Batch
     /// <summary>Gets the number of series.</summary>
     public int Count => _jobs.Count;
 
-    /// <summary>Gets or sets the next batch in the pool's list of batches being extracted (design §8.1).</summary>
-    internal M4Batch? Next { get; set; }
+    /// <inheritdoc />
+    IFrameJobs? IFrameJobs.Next { get; set; }
 
-    /// <summary>Gets a value indicating whether a job is left to take.</summary>
-    internal bool HasWork => Volatile.Read(ref _next) < _jobs.Count;
+    /// <inheritdoc />
+    bool IFrameJobs.HasWork => Volatile.Read(ref _next) < _jobs.Count;
 
     /// <summary>Adds a series with a stored X column. Allocates its job here, so that extraction does not.</summary>
     /// <typeparam name="TX">The X element type.</typeparam>
@@ -126,8 +126,8 @@ public sealed class M4Batch
         Volatile.Write(ref _next, 0);
     }
 
-    /// <summary>Takes one job that is left and runs it. Returns false when none was left. Called by the workers and the caller.</summary>
-    internal bool TryRunOne()
+    /// <inheritdoc />
+    bool IFrameJobs.TryRunOne()
     {
         var index = Interlocked.Increment(ref _next) - 1;
         if (index >= _jobs.Count)
@@ -151,7 +151,7 @@ public sealed class M4Batch
     /// Waits until every job that was taken has ended. A monitor on an object of the batch, not an event: nothing to
     /// dispose, and nothing allocated a frame.
     /// </summary>
-    internal void Wait()
+    void IFrameJobs.Wait()
     {
         lock (_sync)
         {

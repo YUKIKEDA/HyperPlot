@@ -624,7 +624,7 @@ public sealed class Coord3DTests
     /// <remarks>
     /// Preconditions:
     /// - An engine at 640 × 480 whose text backend records nothing; points with looks and plain, a dashed line cut at the box, a
-    ///   log z, and titles. Five cameras, and the same specs made again.
+    ///   solid line long enough for the workers, a log z, and titles. Five cameras, and the same specs made again.
     ///
     /// Steps:
     /// - Draw every spec three times, collect, and count the bytes of drawing them all again.
@@ -635,7 +635,7 @@ public sealed class Coord3DTests
     [Fact]
     public void Frames_Turned_AllocateNothing()
     {
-        const int Rows = 3000;
+        const int Rows = LineJobs3D.LeastRows + 1000;
         var random = new Random(5);
         using var x = Column.Wrap(Enumerable.Range(0, Rows).Select(_ => random.NextDouble() * 10).ToArray());
         using var y = Column.Wrap(Enumerable.Range(0, Rows).Select(_ => (float)random.NextDouble() * 10).ToArray());
@@ -649,6 +649,7 @@ public sealed class Coord3DTests
                 .Point(cx, cy, cz, p => p.ColorBy(t.Cat("k")).ShapeBy(t.Cat("k")).SizeBy(cx))
                 .Point(cx, cy, cz)
                 .Line(cx, cy, cz, l => l.Dash(new LineDash(6, 3)).Label("path"))
+                .Line(cx, cy, cz, l => l.Width(1).Label("solid"))
                 .ScaleX(Scale.Linear().WithDomain(2, 8).WithTitle("x"))
                 .ScaleZ(Scale.Log().WithTitle("z"))
                 .Coord(Coord.Cartesian3D(new Camera3D(turn, (turn * 0.5) - 1, Projection3D.Perspective(0.5))))
