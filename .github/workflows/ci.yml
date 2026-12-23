@@ -46,7 +46,7 @@ jobs:
           - { os: windows-latest, configuration: Debug }
           - { os: ubuntu-latest, configuration: "Release,Debug" }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh

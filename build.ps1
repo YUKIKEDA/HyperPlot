@@ -40,7 +40,7 @@ foreach ($current in $Configuration) {
             continue
         }
 
-        # A test process with no test ending for 8 minutes is dumped and stopped, before the CI job's 30 minutes: the dump and
+        # A test process with no test ending for 8 minutes is dumped and stopped, before the CI job's 60 minutes: the dump and
         # the tests that were running are in TestResults (Issue #260). The longest test takes under 5 minutes in Debug.
         $results = Join-Path $PSScriptRoot "TestResults/$($project.BaseName)-$current"
 
