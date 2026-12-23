@@ -155,7 +155,7 @@ internal sealed partial class PlotPlan
                 Hold(remake);
             }
 
-            if (_standby[i] is { } standby && Ready(standby) && Shows(i, standby))
+            if (_standby[i] is { } standby && Ready(i, standby) && Shows(i, standby))
             {
                 Swap(i, standby);
                 changed = true;
@@ -173,9 +173,10 @@ internal sealed partial class PlotPlan
 
     /// <summary>
     /// Returns whether every panel's new layer is ready, polling them as the frame polls the drawn ones, and its pyramids
-    /// are built (Issue #297 Decision 7): a new layer over coarse pyramids would draw coarser than the one it replaces.
+    /// are built (Issue #297 Decision 7): a new layer over coarse pyramids would draw coarser than the one it replaces. One
+    /// that failed is ready, and shows without a recording aside, which would wait for what it will never draw.
     /// </summary>
-    private bool Ready(LayerPlan[] standby)
+    private bool Ready(int position, LayerPlan[] standby)
     {
         var ready = true;
         foreach (var layer in standby)
@@ -195,7 +196,8 @@ internal sealed partial class PlotPlan
             }
             catch (Exception)
             {
-                // A failure shows at the frame after the swap, when the drawn layer polls it.
+                // A failure shows once it is swapped in, when the frame polls the drawn layers.
+                _trials[position] = _trials[position] with { Shows = true };
                 return true;
             }
         }

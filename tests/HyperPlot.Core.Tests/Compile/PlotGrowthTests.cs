@@ -460,6 +460,67 @@ public sealed class PlotGrowthTests
     }
 
     /// <summary>
+    /// A point layer made again whose colors cannot be made fails at once, not after the time a layer waits for what it
+    /// draws, and is made again for the next rows (design §4.8 "伸びる表").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait, on a clock that stands still; a line, and beside it 200,000 points colored by a number
+    ///   through a user's transform with a domain given, settled.
+    ///
+    /// Steps:
+    /// - Have the transform throw on the workers, append 2,000 rows, and draw until a failure is told. Then have it map again,
+    ///   append 2,000 more, and draw until a frame is not provisional.
+    ///
+    /// Expected:
+    /// - WorkFailed occurs once, for layer 1, with the transform's exception, though no time passed. The line has every row at
+    ///   each step, and at last the points too, in their colors.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_ColorsOfTheNewRowsFail_FailsTheLayerAtOnce()
+    {
+        var data = new Data(204_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        var backend = new NullBackend();
+        backend.Images.Tick.Time = new ManualTime();
+        using var engine = new PlotEngine(backend, 200, 100, 1, pool);
+        List<WorkFailure> failures = [];
+        engine.WorkFailed += (in WorkFailure failure) => failures.Add(failure);
+        var transform = new FailsOffThread(Environment.CurrentManagedThreadId);
+        data.AppendTo(table, 200_000, stored: true);
+        var spec = Beside(table.Table, "raw number point");
+        var scale = Scale.Transform(transform) with { Domain = (-1_000, 1_000) };
+        engine.SetPlot(spec with { ScaleColor = Scale.Sequential(ColorMaps.Viridis, scale) });
+        Settle(engine);
+        Assert.Empty(failures);
+
+        transform.Fails = true;
+        data.AppendTo(table, 202_000, stored: true);
+        Eventually.True(
+            () =>
+            {
+                engine.RenderFrame();
+                backend.Images.Sent();
+                return failures.Count > 0;
+            },
+            "the failure"
+        );
+        var failed = Assert.Single(failures);
+        Assert.Equal(1, failed.Layer);
+        Assert.Equal("The colors' transform.", Assert.IsType<InvalidOperationException>(failed.Exception).Message);
+        Assert.Equal(202_000, Rows(engine).Line);
+
+        transform.Fails = false;
+        data.AppendTo(table, data.Length, stored: true);
+        Settle(engine);
+        Assert.Single(failures);
+        Assert.Equal((data.Length, data.Length), Rows(engine));
+        Assert.Equal(data.Length, Points(engine.Plan!.List));
+        Assert.True(engine.Plan.Layers[1] is IndexedPointPlan { Codes: not null });
+    }
+
+    /// <summary>
     /// A layer whose rows pass its geom's limit as the table grows fails alone, once, and the others go on; a render that waits
     /// throws.
     /// </summary>
@@ -769,6 +830,30 @@ public sealed class PlotGrowthTests
                 _ => throw new ArgumentOutOfRangeException(nameof(geom), geom, null),
             }
         ).Build();
+    }
+
+    /// <summary>The identity, which throws on every thread but one while it is told to: the workers' calls fail.</summary>
+    private sealed class FailsOffThread(int thread) : IScale
+    {
+        private volatile bool _fails;
+
+        public bool Fails
+        {
+            get => _fails;
+            set => _fails = value;
+        }
+
+        public void Forward(ReadOnlySpan<double> values, Span<double> destination)
+        {
+            if (_fails && Environment.CurrentManagedThreadId != thread)
+            {
+                throw new InvalidOperationException("The colors' transform.");
+            }
+
+            values.CopyTo(destination);
+        }
+
+        public void Inverse(ReadOnlySpan<double> values, Span<double> destination) => values.CopyTo(destination);
     }
 
     /// <summary>The rows of the tests: x evenly spaced, t with uneven steps and repeats, a and b waves of other periods.</summary>
