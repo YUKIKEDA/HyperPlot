@@ -583,21 +583,27 @@ public sealed class PlotGrowthTests
     /// <remarks>
     /// Preconditions:
     /// - An engine that does not wait on a clock that stands still, and a pool of 2 threads; raw points of 200,000 rows colored by
-    ///   one column, and others colored and sized by another, so that both learn the color scale. The size scale's transform
-    ///   blocks a worker while it is told to. Settled.
+    ///   one column, and others colored by another and sized by the first, so that both learn the color scale. The size scale's
+    ///   transform blocks a worker at one of the new values while it is told to, so that the other worker still makes the first
+    ///   layer and reads its pages. Settled.
     ///
     /// Steps:
     /// - Block, append 2,000 rows, and draw 500 frames; move the clock by 1 second before each frame until a layer is replaced; let
-    ///   the worker go, and settle.
+    ///   the worker go, and settle. Before the worker goes, append 1,000 rows more and draw 300 frames a second apart.
     ///
     /// Expected:
-    /// - No layer is replaced while the clock stands still, and every frame draws all the points. The first layer is then
-    ///   replaced alone, after 5 frames or more. Settled, both have the new rows.
+    /// - No layer is replaced while the clock stands still, every frame draws all the points, and the pages of
+    ///   the layer that waits are used in each frame, so that the cache keeps them. The first layer is then
+    ///   replaced alone, after 5 frames or more, and is not made for the rows after them before the slow one is replaced: the two
+    ///   start together. Settled, both have the newest rows.
     /// </remarks>
     [Fact]
     public void RenderFrame_ALayerOfAGroupIsSlow_ReplacesTheOtherAfterFiveSeconds()
     {
-        var data = new Data(202_000, nan: false);
+        const int Longer = 202_000;
+        const float Held = 500;
+        var data = new Data(203_000, nan: false);
+        data.SetB(201_000, Held);
         using var gate = new ManualResetEventSlim(true);
         using var pool = new PlotWorkerPool(2);
         using var table = Data.Create(stored: true);
@@ -606,19 +612,36 @@ public sealed class PlotGrowthTests
         using var engine = new PlotEngine(backend, 200, 100, 1, pool);
         data.AppendTo(table, 200_000, stored: true);
         var joined = Shared(table.Table, "joined");
-        var size = Scale.Size(Scale.Transform(new WaitsOffThread(Environment.CurrentManagedThreadId, gate)));
-        engine.SetPlot(joined with { Layers = [joined.Layers[0], joined.Layers[1], joined.Layers[3]], ScaleSize = size });
+        var size = Scale.Size(Scale.Transform(new WaitsOffThread(Environment.CurrentManagedThreadId, gate, Held)));
+        var slow = (PointLayerSpec)joined.Layers[3] with { SizeBy = table.Table.Col<float>("b") };
+        engine.SetPlot(joined with { Layers = [joined.Layers[0], joined.Layers[1], slow], ScaleSize = size });
         Settle(engine);
         var plan = engine.Plan!;
+        var pages = backend.Images.Points;
+        var (drawn, ticks) = (pages.UsedThisFrame, 0L);
         gate.Reset();
         try
         {
-            data.AppendTo(table, data.Length, stored: true);
+            data.AppendTo(table, Longer, stored: true);
             for (var i = 0; i < 500; i++)
             {
                 Draw();
                 Assert.Equal((200_000, 200_000, 400_000), (plan.Layers[1].Columns[0].Length, plan.Layers[2].Columns[0].Length, Points(plan.List)));
                 Thread.Sleep(1);
+            }
+
+            Eventually.True(
+                () =>
+                {
+                    Draw();
+                    return pages.UsedThisFrame > drawn;
+                },
+                "the pages of the layer that waits"
+            );
+            for (var i = 0; i < 10; i++)
+            {
+                Draw();
+                Assert.True(pages.UsedThisFrame > drawn, "the pages of the layer that waits were not used");
             }
 
             var frames = 0;
@@ -628,12 +651,21 @@ public sealed class PlotGrowthTests
                     time.Advance(TimeSpan.FromSeconds(1));
                     frames++;
                     Draw();
-                    return plan.Layers[1].Columns[0].Length == data.Length;
+                    return plan.Layers[1].Columns[0].Length == Longer;
                 },
                 "the first layer's replacement"
             );
             Assert.True(frames >= 5, $"{frames} seconds");
             Assert.Equal(200_000, plan.Layers[2].Columns[0].Length);
+
+            data.AppendTo(table, data.Length, stored: true);
+            for (var i = 0; i < 300; i++)
+            {
+                time.Advance(TimeSpan.FromSeconds(1));
+                Draw();
+                Assert.Equal((Longer, 200_000), (plan.Layers[1].Columns[0].Length, plan.Layers[2].Columns[0].Length));
+                Thread.Sleep(1);
+            }
         }
         finally
         {
@@ -643,9 +675,10 @@ public sealed class PlotGrowthTests
         Settle(engine);
         Assert.Equal((data.Length, 2 * data.Length), (plan.Layers[2].Columns[0].Length, Points(plan.List)));
 
+        // A display tick each: the clock stands still, and what is sent in one tick is bounded.
         void Draw()
         {
-            engine.RenderFrame();
+            engine.RenderFrame(TimeSpan.FromTicks(++ticks));
             backend.Images.Sent();
         }
     }
