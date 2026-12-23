@@ -37,19 +37,27 @@ public sealed class HoverTool : IPlotTool
     /// <summary>The characters a <see cref="TooltipFormatter"/> may write.</summary>
     public const int TooltipLength = 1024;
 
-    private HitMode _mode = HitMode.X;
+    private HitMode? _mode;
     private float _radius = 8;
     private HoverCrosshair _crosshair = HoverCrosshair.Vertical;
 
-    /// <summary>Gets or sets what each series looks for: <see cref="HitMode.X"/> by default.</summary>
-    /// <exception cref="ArgumentOutOfRangeException">The value is not a named <see cref="HitMode"/>.</exception>
-    public HitMode Mode
+    /// <summary>
+    /// Gets or sets what each series looks for, or <see langword="null"/>, the default, for what suits each layer: a line or
+    /// a step with a <see cref="LineLayerSpec.Group"/> answers with the one series whose point lies nearest the pointer within
+    /// <see cref="Radius"/>, and every other layer as in <see cref="HitMode.X"/>. A mode set here holds for every layer, and
+    /// each series answers.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is not null and not a named <see cref="HitMode"/>.</exception>
+    public HitMode? Mode
     {
         get => _mode;
-        set => _mode = Check(value, value is HitMode.X or HitMode.XY, "The mode is a named HitMode value.");
+        set => _mode = Check(value, value is null or HitMode.X or HitMode.XY, "The mode is null or a named HitMode value.");
     }
 
-    /// <summary>Gets or sets the radius of <see cref="HitMode.XY"/>, in DIPs: finite and 0 or more. 8 by default.</summary>
+    /// <summary>
+    /// Gets or sets the radius of <see cref="HitMode.XY"/>, and of a layer with a <see cref="LineLayerSpec.Group"/> under the
+    /// default <see cref="Mode"/>, in DIPs: finite and 0 or more. 8 by default.
+    /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The value is not finite or negative.</exception>
     public float Radius
     {
@@ -73,7 +81,9 @@ public sealed class HoverTool : IPlotTool
 
     /// <summary>
     /// Gets or sets what writes the tooltip, or null for the default: a line a hit, "name: x, y", the name the layer's label
-    /// or its geom, the values in the format of their axes' tick labels. Pass a static lambda or a method group.
+    /// or its geom, the values in the format of their axes' tick labels. A line or a step split into series adds the names of
+    /// the series' categories to the name, "name (color, group): x, y": the one of its <see cref="LayerSpec.ColorBy"/>, then
+    /// the one of its <see cref="LineLayerSpec.Group"/>. Pass a static lambda or a method group.
     /// </summary>
     public TooltipFormatter? TooltipFormat { get; set; }
 

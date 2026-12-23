@@ -492,7 +492,9 @@ public sealed partial class PlotEngine
     /// <summary>
     /// Records the cursor on the panels the hover's cursor groups join (design §6.4 "カーソル", Issue #373 Decisions 4 and 16):
     /// the crosshair at the pointer's place of the scales, and a marker at each hit of <see cref="HitMode.X"/> there. An axis
-    /// of another kind draws no line across it, and an x of another kind no markers; a polar panel draws nothing.
+    /// of another kind draws no line across it, and an x of another kind no markers; a polar panel draws nothing. Under the
+    /// default mode a layer with a Group has no markers here (design §6.5, Issue #866): on the hover's panel it answers with one
+    /// line, and the cursor's y says nothing of which line of this panel that is.
     /// </summary>
     private void DrawLinkedCursor(RenderList list, HoverTool tool, PanelId origin)
     {
@@ -551,12 +553,14 @@ public sealed partial class PlotEngine
                 continue;
             }
 
-            var count = plan.HitTest(to.Plot, to.Panel, at, 0, HitMode.X, _linkHits);
+            // The radius of 0 leaves the grouped layers of the default mode out.
+            HitMode? mode = tool.Mode is null ? null : HitMode.X;
+            var count = plan.HitTest(to.Plot, to.Panel, at, 0, mode, _linkHits);
             if (count > _linkHits.Length)
             {
                 // More series than ever before: the buffer grows once, and the hits are asked again.
                 _linkHits = new SeriesHit[count];
-                count = plan.HitTest(to.Plot, to.Panel, at, 0, HitMode.X, _linkHits);
+                count = plan.HitTest(to.Plot, to.Panel, at, 0, mode, _linkHits);
             }
 
             for (var i = 0; i < count; i++)

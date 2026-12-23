@@ -35,11 +35,17 @@ internal ref struct HitScan
     private readonly bool _summing;
     private readonly ScaleRange _range;
 
-    public HitScan(Span<SeriesHit> results, PyramidStore store, int plot, int panel, HitMode mode, float radius, double along, double across)
+    // Whether the layer answers with its nearest hit alone (Issue #840 Decision 16); the hits found before the layer, and the
+    // distance of the hit it has.
+    private bool _nearestOnly;
+    private int _before;
+    private double _nearest;
+
+    public HitScan(Span<SeriesHit> results, PyramidStore store, int plot, int panel, double along, double across)
     {
         _results = results;
         _store = store;
-        (Plot, Panel, Mode, Radius, Along, Across) = (plot, panel, mode, radius, along, across);
+        (Plot, Panel, Along, Across) = (plot, panel, along, across);
     }
 
     /// <summary>
@@ -63,9 +69,14 @@ internal ref struct HitScan
 
     public int Panel { get; }
 
-    public HitMode Mode { get; }
+    /// <summary>Gets what the layer's series look for, as <see cref="Ask"/> set it.</summary>
+    public HitMode Mode { get; private set; }
 
-    public float Radius { get; }
+    /// <summary>
+    /// Gets the radius of <see cref="HitMode.XY"/>: a layer that answers with its nearest hit alone narrows it to the hit it
+    /// has, so that the series after it are searched no further.
+    /// </summary>
+    public float Radius { get; private set; }
 
     /// <summary>Gets the cursor's pixel along the layer's x axis.</summary>
     public double Along { get; }
@@ -160,11 +171,32 @@ internal ref struct HitScan
     }
 
     /// <summary>
+    /// Sets what the next layer's series look for. With <paramref name="nearestOnly"/> the layer adds one hit at most, its
+    /// nearest; of equal distances the later series answers, which is drawn over (design §6.5, Issue #840 Decision 16).
+    /// </summary>
+    public void Ask(HitMode mode, float radius, bool nearestOnly)
+    {
+        (Mode, Radius, _nearestOnly) = (mode, radius, nearestOnly);
+        (_before, _nearest) = (Found, double.PositiveInfinity);
+    }
+
+    /// <summary>
     /// Writes a hit when the buffer has room, and counts it either way. A hit of a row stands for one point; a bin of a
-    /// density for its points (row R3c).
+    /// density for its points (row R3c). A layer asked for its nearest hit alone keeps the nearer of it and the one it has.
     /// </summary>
     public void Add(int series, long row, double x, double y, double distance, bool derived, bool provisional, long count = 1)
     {
+        if (_nearestOnly)
+        {
+            if (distance > _nearest)
+            {
+                return;
+            }
+
+            // The next float above: a series at the same distance is still found.
+            (Found, _nearest, Radius) = (_before, distance, Math.Min(Radius, MathF.BitIncrement((float)distance)));
+        }
+
         if (Found < _results.Length)
         {
             _results[Found] = new SeriesHit(
