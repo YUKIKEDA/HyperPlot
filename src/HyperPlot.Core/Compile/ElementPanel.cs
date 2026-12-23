@@ -241,13 +241,11 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
         }
     }
 
-    // Whether the elements shown until now still stand for the density that is not made yet. A layer that is a density for
-    // its time shows them no longer than it must: a picture moved to the view is as good, and nothing at all is better than
-    // a frame of twice the time or more (design §5.5.3 "替わる間").
-    private bool StandsIn() =>
-        layer.Why == BudgetLayer.Reason.Time
-            ? !_pictures.Reaches(_view, _looks) && layer.LastTime < 2 * PredictedTime.Threshold
-            : !_pictures.Shows(_view, _looks);
+    // Whether the elements shown until now still stand for the density that is not made yet. They do no longer than they must:
+    // a view that moves in every frame has no picture of its own until it rests, and all that time the elements would take
+    // as long as before. A picture moved to the view is as good, and nothing at all is better than a frame of twice the time
+    // or more (design §5.5.3 "替わる間").
+    private bool StandsIn() => !_pictures.Reaches(_view, _looks) && layer.LastTime < 2 * PredictedTime.Threshold;
 
     private void End(RecordContext context, bool waits)
     {

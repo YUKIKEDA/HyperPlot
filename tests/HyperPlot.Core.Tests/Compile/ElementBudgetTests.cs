@@ -278,6 +278,46 @@ public sealed class ElementBudgetTests
     }
 
     /// <summary>
+    /// A layer zoomed out past the most elements shows the picture there is, moved to the view, and not the elements of before
+    /// until the view rests.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 200,000 rects 20 units high and 0.2 wide over [0, 100]², on a machine of 0.01 times the time; an engine that does not
+    ///   wait.
+    ///
+    /// Steps:
+    /// - Settle the whole view, then a tenth of x; then widen x in every frame from 80 to 100.
+    ///
+    /// Expected:
+    /// - The whole view is a density, the tenth the elements, and every frame of the way out a density again.
+    /// </remarks>
+    [Fact]
+    public void ZoomingOut_ShowsThePicture_NotTheElementsOfBefore()
+    {
+        using var scene = new Tall(200_000);
+        var (engine, backend) = Engine(waits: false);
+        using var owned = engine;
+        backend.Tick.GpuTimeScale = 0.01;
+        engine.SetPlot(scene.Spec(ElementDraw.Auto));
+        Settle(engine, backend);
+        Assert.False(PanelOf(engine).ShowsElements);
+
+        engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(0.0, 10.0), ViewRange.FromValues(0.0, 100.0)));
+        Settle(engine, backend);
+        Assert.True(PanelOf(engine).ShowsElements);
+
+        for (var width = 80.0; width <= 100; width += 2)
+        {
+            engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(0.0, width), ViewRange.FromValues(0.0, 100.0)));
+            backend.Images.Sent();
+            engine.RenderFrame();
+            Assert.False(PanelOf(engine).ShowsElements);
+            Assert.True(backend.LastList!.Images.Length > 0);
+        }
+    }
+
+    /// <summary>
     /// An engine that does not wait never draws the elements of a layer of twice the time, not in the first frame either, and
     /// its frames at rest allocate nothing, as a density and as elements.
     /// </summary>
@@ -456,6 +496,35 @@ public sealed class ElementBudgetTests
         engine.RenderFrame();
         Assert.False(PanelOf(engine).ShowsElements);
         Assert.Equal(0.75f, PanelOf(engine).Pictures.Shown!.Values[0], 1e-5f);
+    }
+
+    /// <summary>A density of few elements follows values that change in place: the elements kept for its pictures are read again.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 8,192 rects over the whole panel, the values their rows' numbers; an engine that waits.
+    ///
+    /// Steps:
+    /// - Draw; set every value to 1,000 and invalidate the column; draw.
+    ///
+    /// Expected:
+    /// - A density of the mean 4,095.5, then of 1,000.
+    /// </remarks>
+    [Fact]
+    public void ChangedValues_AreReadAgain()
+    {
+        const int Count = 8192;
+        using var scene = new Wide(Count);
+        var (engine, _) = Engine(waits: true);
+        using var owned = engine;
+        engine.SetPlot(scene.Spec());
+        engine.RenderFrame();
+        Assert.False(PanelOf(engine).ShowsElements);
+        Assert.Equal((Count - 1) / 2f, PanelOf(engine).Pictures.Shown!.Values[0], 0.5f);
+
+        scene.SetValues(1000);
+        engine.RenderFrame();
+        Assert.False(PanelOf(engine).ShowsElements);
+        Assert.Equal(1000f, PanelOf(engine).Pictures.Shown!.Values[0], 0.01f);
     }
 
     /// <summary>The plots of a figure share the frame: together over the time, a layer of one of them is a density.</summary>
@@ -650,13 +719,21 @@ public sealed class ElementBudgetTests
         private readonly Column<double> _half;
         private readonly Column<double> _value;
         private readonly DataTable _table;
+        private readonly double[] _values;
 
         public Wide(int count)
         {
             (_low, _high) = (Column.Wrap(Enumerable.Repeat(-10.0, count).ToArray()), Column.Wrap(Enumerable.Repeat(110.0, count).ToArray()));
             _half = Column.Wrap(Enumerable.Repeat(50.0, count).ToArray());
-            _value = Column.Wrap(Enumerable.Range(0, count).Select(i => (double)i).ToArray());
+            _values = [.. Enumerable.Range(0, count).Select(i => (double)i)];
+            _value = Column.Wrap(_values);
             _table = DataTable.Create().Add("a", _low).Add("b", _high).Add("h", _half).Add("v", _value).Build();
+        }
+
+        public void SetValues(double value)
+        {
+            Array.Fill(_values, value);
+            _value.Invalidate();
         }
 
         public RectLayerSpec Layer(bool isHalf = false)
