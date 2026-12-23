@@ -180,10 +180,21 @@ internal static class ElementsScene
     }
 
     // The script "zoom" of the sequences frame by frame, twice there and back after one to warm up: what each frame drew, its
-    // stages, its elements, the pixels shaded, and the GPU's time.
+    // stages, its elements, the pixels shaded, the time predicted for its elements and the clock's ratio in it, and the GPU's time.
     private static void Zoom(PlotEngine engine, PointsScene.CountingBackend backend, Dictionary<long, double> gpu)
     {
-        var rows = new List<(DateTime At, double Zoom, string Kind, int Elements, double Shaded, long Frame, double[] Stages)>();
+        var rows =
+            new List<(
+                DateTime At,
+                double Zoom,
+                string Kind,
+                int Elements,
+                double Shaded,
+                double Predicted,
+                double Ratio,
+                long Frame,
+                double[] Stages
+            )>();
         var (began, last) = (Stopwatch.GetTimestamp(), (ElementSet?)null);
         for (var f = 0; f < 360; f++)
         {
@@ -200,7 +211,7 @@ internal static class ElementsScene
             var (elements, shaded) = Shaded(engine.Plan.List);
             if (f >= 120)
             {
-                rows.Add((at, zoom, kind, elements, shaded, frame, stages));
+                rows.Add((at, zoom, kind, elements, shaded, panel.Layer.LastTime, backend.Inner.Tick.ClockRatio, frame, stages));
             }
         }
 
@@ -209,11 +220,11 @@ internal static class ElementsScene
             _ = Timed(engine, backend, ref began);
         }
 
-        Print($"frame,at,zoom,kind,elements,shaded_mpx,cpu,scan,record,draw,end,rest,gc_pause,gpu");
+        Print($"frame,at,zoom,kind,elements,shaded_mpx,predicted,ratio,cpu,scan,record,draw,end,rest,gc_pause,gpu");
         foreach (var row in rows)
         {
             Print(
-                $"frame,{row.At:HH:mm:ss.fff},{row.Zoom:F2},{row.Kind},{row.Elements},{row.Shaded / 1e6:F1},{string.Join(',', row.Stages.Select(static s => s.ToString("F2", CultureInfo.InvariantCulture)))},{gpu.GetValueOrDefault(row.Frame, double.NaN):F2}"
+                $"frame,{row.At:HH:mm:ss.fff},{row.Zoom:F2},{row.Kind},{row.Elements},{row.Shaded / 1e6:F1},{row.Predicted:F2},{row.Ratio:F2},{string.Join(',', row.Stages.Select(static s => s.ToString("F2", CultureInfo.InvariantCulture)))},{gpu.GetValueOrDefault(row.Frame, double.NaN):F2}"
             );
         }
     }

@@ -72,7 +72,7 @@ internal static class RectFillScene
         }
 
         using var backend = D3D11Backend.Create();
-        using var engine = new PlotEngine(backend, Width, Height) { WaitsForIndexes = true };
+        using var engine = new PlotEngine(backend, Width, Height) { WaitsForIndexes = !pans };
 
         // The clock rises on a part of the elements first, so that no frame of the whole layer runs at the lowest clock.
         engine.SetPlot(Spec(geom, numbered, alpha, Math.Clamp((int)(1e9 / each), 1, count), share));
