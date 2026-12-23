@@ -34,13 +34,17 @@ env:
 
 jobs:
   gate:
-    name: build.ps1 (${{ matrix.os }})
+    name: build.ps1 (${{ matrix.os }}, ${{ matrix.configuration }})
     strategy:
       fail-fast: false
       matrix:
         # Windows is the merge gate: the GPU tests (WARP) and the WPF adapter run there. Linux runs the same script for the
         # layers that need neither (design §10).
-        os: [windows-latest, ubuntu-latest]
+        # Windows takes one job for each configuration: the two together reached the 30 minutes (Issue #831).
+        include:
+          - { os: windows-latest, configuration: Release }
+          - { os: windows-latest, configuration: Debug }
+          - { os: ubuntu-latest, configuration: "Release,Debug" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -65,14 +69,14 @@ jobs:
         run: (Get-Item "$env:SystemRoot\System32\d3d10warp.dll").VersionInfo.FileVersion
 
       - name: Gate
-        run: ./build.ps1
+        run: ./build.ps1 -Configuration ${{ matrix.configuration }}
 
       # A golden image test that fails leaves the image drawn and the difference beside its binary (design §10.1).
       - name: Upload golden image output
         if: failure() && runner.os == 'Windows'
         uses: actions/upload-artifact@v7
         with:
-          name: golden-output
+          name: golden-output-${{ matrix.configuration }}
           path: tests/HyperPlot.Rendering.D3D11.Tests/bin/*/*/golden-output/
           if-no-files-found: ignore
 
@@ -81,6 +85,6 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
-          name: hang-dump-${{ runner.os }}
+          name: hang-dump-${{ runner.os }}-${{ matrix.configuration }}
           path: TestResults/
           if-no-files-found: ignore
