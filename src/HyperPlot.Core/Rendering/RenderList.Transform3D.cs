@@ -223,6 +223,9 @@ public sealed partial class RenderList
         var run = default(RunState);
         var last = default(Vector3);
         var open = false;
+
+        // The least depth of the run's points at the pixel it has reached: what a join or a cap there shows.
+        var nearest = 0f;
         MakeRoom(ref _segments3D, _segment3DCount, points.Length);
         for (var i = 0; i < points.Length; i++)
         {
@@ -238,7 +241,8 @@ public sealed partial class RenderList
                 // Only a dash reads the length along the line.
                 if (pieces)
                 {
-                    along += AddPieces3D(ref run, start, end, along, stroke);
+                    nearest = open ? nearest : start.Z;
+                    along += AddPieces3D(ref run, ref nearest, start, end, along, stroke);
                 }
                 else if (dashed)
                 {
@@ -254,7 +258,7 @@ public sealed partial class RenderList
 
             if (open && (!drawn || cut))
             {
-                EndRun3D(ref run, last, along, stroke, pieces);
+                EndRun3D(ref run, last, nearest, along, stroke, pieces);
                 open = false;
             }
 
@@ -269,21 +273,27 @@ public sealed partial class RenderList
 
         if (open)
         {
-            EndRun3D(ref run, last, along, stroke, pieces);
+            EndRun3D(ref run, last, nearest, along, stroke, pieces);
         }
 
         return (min, max);
     }
 
-    private float AddPieces3D(ref RunState run, Vector3 start, Vector3 end, float along, in Stroke stroke)
+    /// <summary>
+    /// Adds the pieces a segment brings, at the depth <paramref name="nearest"/> of the run's nearest point at its start. A
+    /// segment of no length on the target is seen from its end and brings none: its points share the next piece's place, so
+    /// the nearest of them goes on to that piece (design §5.3 "端から見た線分").
+    /// </summary>
+    private float AddPieces3D(ref RunState run, ref float nearest, Vector3 start, Vector3 end, float along, in Stroke stroke)
     {
         var first = _pieceCount;
         var length = AddSegmentPieces(ref run, new Vector2(start.X, start.Y), new Vector2(end.X, end.Y), along, stroke);
-        TakePieces(first, start.Z);
+        TakePieces(first, nearest);
+        nearest = length == 0 ? MathF.Min(nearest, end.Z) : end.Z;
         return length;
     }
 
-    private void EndRun3D(ref RunState run, Vector3 end, float along, in Stroke stroke, bool pieces)
+    private void EndRun3D(ref RunState run, Vector3 end, float nearest, float along, in Stroke stroke, bool pieces)
     {
         if (!pieces)
         {
@@ -292,12 +302,12 @@ public sealed partial class RenderList
 
         var first = _pieceCount;
         EndRun(ref run, new Vector2(end.X, end.Y), along, stroke);
-        TakePieces(first, end.Z);
+        TakePieces(first, nearest);
     }
 
     /// <summary>
     /// Moves the pieces recorded from <paramref name="first"/>, all at one point, out of the two-dimensional lines' array into
-    /// this row's, with the point's depth: the two kinds of line choose their joins and caps by the same code.
+    /// this row's, with <paramref name="depth"/>: the two kinds of line choose their joins and caps by the same code.
     /// </summary>
     private void TakePieces(int first, float depth)
     {

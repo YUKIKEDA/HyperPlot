@@ -107,6 +107,53 @@ public sealed class RenderListTransform3DTests
     }
 
     /// <summary>
+    /// A join or a cap has the least depth of the run's points at its pixel: a part of the line seen from its end has no
+    /// segment that brings a piece (design §5.3 "端から見た線分").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Positions in pixels and depth on a 64 × 64 panel; a line of width 2 with miter joins and square caps.
+    /// - A line from (10, 8) to (20, 8) and (20, 18), with three points at each of the three places, whose least depths are 0.1, 0.2, and 0.3
+    ///   at the first, the middle, and the last of the three; then a break and the point (40, 8) alone, twice, at 0.6 and 0.5.
+    ///
+    /// Steps:
+    /// - Record it.
+    ///
+    /// Expected:
+    /// - A cap at 0.1, a miter at 0.2, a cap at 0.3, and a square at 0.5.
+    /// </remarks>
+    [Fact]
+    public void DrawPolyline3D_SeenFromItsEnd_GivesThePiecesTheNearestDepth()
+    {
+        var list = new RenderList();
+        list.SetTransform(Pixels());
+
+        list.DrawPolyline3D(
+            [
+                new(10, 8, 0.1f),
+                new(10, 8, 0.7f),
+                new(10, 8, 0.8f),
+                new(20, 8, 0.7f),
+                new(20, 8, 0.2f),
+                new(20, 8, 0.8f),
+                new(20, 18, 0.8f),
+                new(20, 18, 0.7f),
+                new(20, 18, 0.3f),
+                new(float.NaN, 0, 0),
+                new(40, 8, 0.6f),
+                new(40, 8, 0.5f),
+            ],
+            new LineStyle(Black, 2) { Join = LineJoin.Miter, Cap = LineCap.Square },
+            DepthMode.TestWrite
+        );
+
+        Assert.Equal(
+            [(PieceKind.SquareCap, 0.1f), (PieceKind.Miter, 0.2f), (PieceKind.SquareCap, 0.3f), (PieceKind.Square, 0.5f)],
+            list.Pieces3D.ToArray().Select(p => (p.Kind, p.Depth))
+        );
+    }
+
+    /// <summary>
     /// A line wholly outside a face, one that only touches a face from outside, and one behind the camera record nothing.
     /// </summary>
     /// <remarks>
