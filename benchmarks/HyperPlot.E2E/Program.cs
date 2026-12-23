@@ -69,9 +69,9 @@ using HyperPlot.Samples;
 //     numbers on the index path of row R3d2 instead, with no data file (EncodedPointsScene).
 //   <dir>/HyperPlot.E2E.exe groups <series> <rows a series> <runs|mixed|one|color> [frames]: the grouped lines of row R3g
 //     instead, with no data file (GroupScene).
-//   <dir>/HyperPlot.E2E.exe append <uniform|stored|points> [seconds] [rows an append]: requirement P-7's scene of 16 lines of a
-//     table that grows by 625,000 rows a second, the full view following, or of one growing point layer, of row C4a
-//     instead, with no data file (AppendScene).
+//   <dir>/HyperPlot.E2E.exe append <uniform|stored|points> [seconds] [rows an append] [full|width|rows]: requirement P-7's scene of
+//     16 lines of a table that grows by 625,000 rows a second, the full view following (row C4a) or the latest 10 s of x or
+//     as many rows (row C4b), or of one growing point layer instead, with no data file (AppendScene).
 // The data files (4 GB each at 1e9 points) are made from a seed when missing and kept; delete them after.
 if (args.Length > 0 && args[0] == "points")
 {

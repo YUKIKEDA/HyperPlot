@@ -192,6 +192,48 @@ public sealed class ViewOperationTests
     }
 
     /// <summary>
+    /// The y fitted to a view whose rows hold one value is a width around it, as a learned domain of one value has (design §4.2,
+    /// §6.2), not the y before.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A line of 1,000 points, the last 500 all of one y: 1,000, 0, or 2^60; the y scale linear, log, or with zero; AutoRangeY;
+    ///   animations off.
+    ///
+    /// Steps:
+    /// - Set an x view over rows 600 to 700.
+    ///
+    /// Expected:
+    /// - y is [v − 0.5, v + 0.5] in the scale's space, exact at 2^60; a view takes no zero. The y is a view: the rows of this table do not grow.
+    /// </remarks>
+    [Theory]
+    [InlineData("linear", 1000)]
+    [InlineData("linear", 0)]
+    [InlineData("linear", 1L << 60)]
+    [InlineData("zero", 1000)]
+    [InlineData("log", 1000)]
+    public void AutoRangeY_RowsOfOneValue_HaveAWidth(string kind, long value)
+    {
+        using var y = Column.Wrap(Enumerable.Range(0, 1000).Select(i => i < 500 ? i + 1.0 : value).ToArray());
+        var table = DataTable.Create().Add("x", Column.Uniform(0, 1, 1000)).Add("y", y).Build();
+        using var f = new EngineFixture();
+        f.Engine.Options.ZoomAnimation = TimeSpan.Zero;
+        f.Engine.Constraints.Add(new AutoRangeY(f.Engine));
+        ScaleSpec scale =
+            kind == "log" ? Scale.Log()
+            : kind == "zero" ? Scale.Linear() with { Zero = true }
+            : Scale.Linear();
+        f.Engine.SetPlot(Plot.Create(table).Line(table.Col<double>("x"), table.Col<double>("y")).Build() with { ScaleY = scale });
+        f.Engine.RenderFrame();
+        f.Engine.Views.SetView(EngineFixture.Panel, new PanelView2D(ViewRange.FromValues(600, 700), f.View().Y));
+        f.Engine.RenderFrame();
+        Assert.False(f.Engine.Views.IsFollowing(EngineFixture.Panel, ViewAxes.Y));
+        var at = kind == "log" ? 3 : value;
+        var shown = f.View().Y;
+        Assert.Equal((-0.5, 0.5), (shown.Origin - at + shown.Lower, shown.Origin - at + shown.Upper));
+    }
+
+    /// <summary>
     /// The y fitted to the visible x keeps the y where the design says so (design §6.2, PR #275's review): an x of a log
     /// scale, a stat's line alone, a line split by categories that lie in runs, whose x starts again in each run, and a
     /// facet's panel, whose rows are a part of the columns (row I1b).

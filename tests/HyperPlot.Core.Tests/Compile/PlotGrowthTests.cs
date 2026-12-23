@@ -308,8 +308,10 @@ public sealed class PlotGrowthTests
     ///
     /// Expected:
     /// - Every frame draws the layer: thousands of elements, or images, or as many resident points as the layer has rows, with
-    ///   the pages of their codes. Points of a number are always drawn by it. The layer's rows never go down, and it is replaced
-    ///   each time by one of more rows.
+    ///   the pages of their codes; the density with every tile sent. Points of a number are always drawn by it. The layer's
+    ///   rows never go down, and it is replaced each time by one of more rows.
+    /// - The density does not guard the wait before the replacement: its few tiles at this size are all sent in the first frame
+    ///   that asks for them, so it is whole without the wait too.
     /// </remarks>
     [Theory]
     [InlineData("raw point")]
@@ -353,6 +355,7 @@ public sealed class PlotGrowthTests
                     $"frame {frames}, replaced {replaced} times: {elements} elements, {points} points of {length}"
                 );
                 Assert.True(!byNumber || layer is IndexedPointPlan { Codes: not null }, "a frame drew the points in one color and one size");
+                Assert.True(geom is not "density" || layer.HasDrawing, $"frame {frames}, replaced {replaced} times: tiles are missing");
                 if (!ReferenceEquals(layer, drawn))
                 {
                     Assert.True(length > drawn.Columns[0].Length || replaced == 0);
