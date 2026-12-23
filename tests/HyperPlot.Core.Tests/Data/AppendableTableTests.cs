@@ -37,7 +37,8 @@ public sealed class AppendableTableTests
     /// Steps:
     /// - Append them in batches that end at, one before, and one past the edges of the buckets of 64, 512, 4,096, 32,768, and
     ///   262,144 rows and of the chunks, and in batches of random lengths between, with one of 0 rows.
-    /// - After each of those commits, read the total, the last chunk's statistics, the order, and 20 random ranges.
+    /// - After each of those commits, read the total, the last chunk's statistics, the order, and 20 random ranges and the two
+    ///   rows at the first chunk's edge, from the pyramid and from the column.
     ///
     /// Expected:
     /// - The length is the rows committed; each value equals the loop's, a sum within 1e-9 of the sum of magnitudes; no
@@ -534,11 +535,15 @@ public sealed class AppendableTableTests
             var last = new Loop<T>();
             last.Add(values.AsSpan(chunk * Chunk, rows - (chunk * Chunk)));
             last.Check(column.GetStats(chunk));
-            for (var i = 0; i < 20; i++)
+            for (var i = 0; i < 21; i++)
             {
-                // Half of the ranges end at the last row, where the open buckets are.
-                var start = random.Next(rows);
-                var end = i % 2 == 0 ? rows : random.Next(start, rows) + 1;
+                // Half of the ranges end at the last row, where the open buckets are; one is the two rows at a chunk's edge.
+                var edge = i == 20 && rows > Chunk;
+                var start = edge ? Chunk - 1 : random.Next(rows);
+                var end =
+                    edge ? Chunk + 1
+                    : i % 2 == 0 ? rows
+                    : random.Next(start, rows) + 1;
                 var range = new Loop<T>();
                 range.Add(values.AsSpan(start, end - start));
                 var answer = pyramid.GetMinMax(start, end - start);
@@ -546,6 +551,12 @@ public sealed class AppendableTableTests
                 if (range.Count > 0)
                 {
                     Assert.Equal((range.Min, range.Max), (answer.Min, answer.Max));
+                }
+
+                Assert.Equal(range.Count > 0, column.TryGetRange(new RowRange(start, end), out var low, out var high));
+                if (range.Count > 0)
+                {
+                    Assert.Equal((double.CreateChecked(range.Min), double.CreateChecked(range.Max)), (low.Value, high.Value));
                 }
             }
         }

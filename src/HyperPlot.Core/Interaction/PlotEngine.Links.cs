@@ -384,9 +384,10 @@ public sealed partial class PlotEngine
     /// <summary>
     /// Copies a panel's view to the panels its view groups join (design §6.4 "ビュー", Issue #373 Decisions 2, 3, 10, 11): the
     /// values of the axes it moved, and the camera (design §13.8), as they are now, to each member in the order of the panels,
-    /// through the member's constraints, into no history, told with <see cref="ViewChangeReason.Link"/>. A member of another
-    /// kind of axis, a polar one, and a panel a facet moved with one already are passed over; a panel in two dimensions takes
-    /// the x and the y alone.
+    /// through the member's constraints, into no history, told with <see cref="ViewChangeReason.Link"/>. A member whose range
+    /// of an axis reset here, or camera, is its own with no view has none after it, so that both follow the data (design §6.2
+    /// "追従", row C4b). A member of another kind of axis, a polar one, and a panel a facet moved with one already are passed
+    /// over; a panel in two dimensions takes the x and the y alone.
     /// </summary>
     private void CopyView(int origin, LinkKinds moved, bool animate)
     {
@@ -396,7 +397,15 @@ public sealed partial class PlotEngine
             return;
         }
 
-        var view = Resolve(from.Plot, from.Panel, _states[from.Plot].Target[from.Panel]);
+        var target = _states[from.Plot].Target[from.Panel];
+        var view = Resolve(from.Plot, from.Panel, target);
+
+        // An axis reset here follows the data: a member whose own range with no view is the same follows too (row C4b).
+        var follows =
+            (PlotPlan.IsNone(target.X) ? LinkKinds.ViewX : LinkKinds.None)
+            | (PlotPlan.IsNone(target.Y) ? LinkKinds.ViewY : LinkKinds.None)
+            | (IsSpace(from) && PlotPlan.IsNone(target.Z) ? LinkKinds.ViewZ : LinkKinds.None)
+            | (IsSpace(from) && target.Camera is null ? LinkKinds.Camera : LinkKinds.None);
         Array.Clear(_moved);
         Moved(from, moved);
         for (var slot = 0; slot < _moved.Length; slot++)
@@ -449,7 +458,7 @@ public sealed partial class PlotEngine
             (_linkCommit, _reason) = (true, ViewChangeReason.Link);
             try
             {
-                Commit(to, next, moves, animate, HistoryMode.None);
+                Commit(to, next, moves, animate, HistoryMode.None, follows & kinds);
             }
             finally
             {

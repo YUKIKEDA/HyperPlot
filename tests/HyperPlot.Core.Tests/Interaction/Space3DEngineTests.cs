@@ -137,6 +137,78 @@ public sealed class Space3DEngineTests
         }
     }
 
+    /// <summary>
+    /// A plot in three dimensions over a growing table shows all its rows, whatever its x is told to follow and with y told to
+    /// fit (design §6.2 "追従").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An appendable table of 100 rows, x and y 0 to 99 and z 0 to 198; points in three dimensions; AutoRangeY; the full view,
+    ///   the latest 10 of x, and the latest 10 rows.
+    ///
+    /// Steps:
+    /// - Draw; append 100 rows more and draw; stop x and draw; append 100 rows more and draw; reset and draw.
+    ///
+    /// Expected:
+    /// - Every frame draws every row while x follows. The full ranges of x and y are 0 to 99, then 0 to 199, then 0 to 299.
+    ///   x follows until the stop, which leaves it from 0 to 199 with the last rows outside, and y and z following; it follows
+    ///   again after the reset.
+    /// </remarks>
+    [Theory]
+    [InlineData("full")]
+    [InlineData("width")]
+    [InlineData("rows")]
+    public void SetFollow_ThreeDimensions_ShowsAllTheRows(string kind)
+    {
+        using var table = AppendableTable.Create().Add<double>("x").Add<double>("z").Build();
+        var (x, z) = (table.Table.Col<double>("x"), table.Table.Col<double>("z"));
+        Append();
+        using var engine = new PlotEngine(new NullBackend(), 640, 480) { WaitsForIndexes = true };
+        engine.Constraints.Add(new AutoRangeY(engine));
+        engine.SetPlot(Plot.Create(table.Table).Point(x, x, z).Coord(Coord.Cartesian3D()).Build());
+        engine.Views.SetFollow(
+            kind switch
+            {
+                "full" => XFollow.Full,
+                "width" => XFollow.LatestWidth(10),
+                _ => XFollow.LatestRows(10),
+            }
+        );
+        AssertAll(100);
+        Append();
+        AssertAll(200);
+        engine.Views.StopFollowing(Panel, ViewAxes.X);
+        AssertAll(200);
+        Append();
+        AssertAll(300, drawn: 200);
+        Assert.False(engine.Views.IsFollowing(Panel, ViewAxes.X));
+        Assert.True(engine.Views.IsFollowing(Panel, ViewAxes.Y | ViewAxes.Z));
+        engine.Views.Reset(Panel, animate: false);
+        AssertAll(300);
+        Assert.True(engine.Views.IsFollowing(Panel));
+
+        void Append()
+        {
+            var first = (int)table.Length;
+            using var batch = table.BeginAppend(100);
+            batch.Write(x, Enumerable.Range(first, 100).Select(i => (double)i).ToArray());
+            batch.Write(z, Enumerable.Range(first, 100).Select(i => 2.0 * i).ToArray());
+            batch.Commit();
+        }
+
+        void AssertAll(int rows, int? drawn = null)
+        {
+            _ = engine.CheckRows();
+            engine.RenderFrame();
+            Assert.Equal(drawn ?? rows, engine.Plan!.List.Markers3D.Length);
+            foreach (var axis in (ViewAxes[])[ViewAxes.X, ViewAxes.Y])
+            {
+                var full = engine.FullRange(Panel, axis);
+                Assert.Equal((0.0, rows - 1.0), (full.LowValue, full.HighValue));
+            }
+        }
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly Column<double> _x = Column.Wrap(new double[] { 1, 2, 3 });

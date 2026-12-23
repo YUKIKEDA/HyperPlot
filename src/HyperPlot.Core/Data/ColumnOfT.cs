@@ -310,9 +310,7 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
         if (Appended is not null)
         {
             var found = Appended.TryGetRange(Length, out var low, out var high);
-            (min, max) = ScaleSpace.IsInteger<T>()
-                ? (ScaleEnd.Of(long.CreateTruncating(low)), ScaleEnd.Of(long.CreateTruncating(high)))
-                : (ScaleEnd.Of(double.CreateTruncating(low)), ScaleEnd.Of(double.CreateTruncating(high)));
+            (min, max) = (End(low), End(high));
             return found;
         }
 
@@ -330,6 +328,13 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
         if (start == 0 && end == Length)
         {
             return TryGetRange(out min, out max);
+        }
+
+        if (Appended is not null)
+        {
+            var found = Appended.TryGetRange(start, end, out var low, out var high);
+            (min, max) = (End(low), End(high));
+            return found;
         }
 
         var total = ChunkStats<T>.Empty;
@@ -643,6 +648,9 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
 
     /// <summary>Returns a chunk's generation, which <see cref="Invalidate(long, long)"/> raises (design §3.2).</summary>
     internal long GetGeneration(int chunkIndex) => Appended is null ? Volatile.Read(ref _generations[chunkIndex]) : 0;
+
+    private static ScaleEnd End(T value) =>
+        ScaleSpace.IsInteger<T>() ? ScaleEnd.Of(long.CreateTruncating(value)) : ScaleEnd.Of(double.CreateTruncating(value));
 
     private int ChunkLengthOf(int chunkIndex) => (int)Math.Min(ChunkLength, Length - ((long)chunkIndex << ChunkShift));
 

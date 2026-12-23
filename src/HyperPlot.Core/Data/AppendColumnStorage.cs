@@ -110,6 +110,31 @@ internal sealed unsafe class AppendColumnStorage<T> : ColumnStorage<T>, IAppendS
         return found;
     }
 
+    /// <summary>
+    /// Returns the least and the greatest of the values of the rows [start, end) that are not NaN, all below the reader's count;
+    /// false when there is none. Reads buckets, not the run's rows: a frame asks for the latest rows (design §6.2 "追従").
+    /// </summary>
+    public bool TryGetRange(long start, long end, out T min, out T max)
+    {
+        (min, max) = (default, default);
+        var found = false;
+        while (start < end)
+        {
+            var index = (int)(start >> Column.ChunkShift);
+            var first = (long)index << Column.ChunkShift;
+            var stop = Math.Min(end, first + Column.ChunkLength);
+            if (ChunkAt(index).Extremes((int)(start - first), (int)(stop - first), out var low, out var high) > 0)
+            {
+                (min, max) = found ? (T.Min(min, low), T.Max(max, high)) : (low, high);
+                found = true;
+            }
+
+            start = stop;
+        }
+
+        return found;
+    }
+
     /// <inheritdoc />
     public void Reserve(long rows)
     {
@@ -319,35 +344,44 @@ internal sealed unsafe class AppendColumnStorage<T> : ColumnStorage<T>, IAppendS
             }
         }
 
+        /// <summary>Returns the number of the first <paramref name="length"/> values that are not NaN, and their least and greatest.</summary>
+        public int ExtremesBelow(int length, out T min, out T max) => Extremes(0, length, out min, out max);
+
         /// <summary>
-        /// Returns the number of the first <paramref name="length"/> values that are not NaN, and their least and greatest:
-        /// from the buckets whole below the length, the coarsest first, and at most 63 values.
+        /// Returns the number of the values of the rows [from, to) that are not NaN, and their least and greatest: from the
+        /// buckets that lie whole in the run, the coarsest that fits at each place, and at most 63 values at each end.
         /// </summary>
-        public int ExtremesBelow(int length, out T min, out T max)
+        public int Extremes(int from, int to, out T min, out T max)
         {
             var block = new PyramidBlock<T>(Buckets, Layout);
-            var (position, numbers) = (0, 0);
+            var (position, numbers) = (from, 0);
             (min, max) = (default, default);
-            for (var level = PyramidLayout.LevelCount - 1; level >= 0; level--)
+            while (position < to)
             {
-                // The sizes go down by 8, so the position is a multiple of each.
-                var size = PyramidLayout.BucketSize(level);
-                for (; position + size <= length; position += size)
+                var level = PyramidLayout.LevelCount - 1;
+                while (level >= 0 && ((position & (PyramidLayout.BucketSize(level) - 1)) != 0 || position + PyramidLayout.BucketSize(level) > to))
+                {
+                    level--;
+                }
+
+                if (level >= 0)
                 {
                     var bucket = position >> PyramidLayout.Shift(level);
                     Merge(block.NumberOf(level, bucket), block.Mins(level)[bucket], block.Maxs(level)[bucket], ref min, ref max);
+                    position += PyramidLayout.BucketSize(level);
+                    continue;
                 }
-            }
 
-            if (position < length)
-            {
+                // The raw values up to the next finest bucket, or to the end.
+                var stop = Math.Min(to, ((position >> PyramidLayout.FirstShift) + 1) << PyramidLayout.FirstShift);
                 Merge(
-                    PyramidKernel.MinMax(new ReadOnlySpan<T>((void*)Values, length)[position..], out var low, out var high),
+                    PyramidKernel.MinMax(new ReadOnlySpan<T>((void*)Values, stop)[position..], out var low, out var high),
                     low,
                     high,
                     ref min,
                     ref max
                 );
+                position = stop;
             }
 
             return numbers;

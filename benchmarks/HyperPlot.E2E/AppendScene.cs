@@ -8,12 +8,13 @@ using HyperPlot.Rendering.D3D11;
 namespace HyperPlot.E2E;
 
 /// <summary>
-/// Requirement P-7's scene of the full view that follows (design §9 "追記（行 C4a）", Issue #835 decisions 17 to 22): 16 lines
+/// Requirement P-7's scenes of the full view and the latest view that follow (design §9 "追記（行 C4a）", Issue #835 decisions 17 to 22): 16 lines
 /// of a table that another thread appends 625,000 rows a second to, 1e7 values a second in total, drawn at 1,920 × 1,080
 /// with no view set, one tick every 16.7 ms as a host draws them. It prints the time from each commit to the return of the
 /// Present of the first frame that holds its rows, and to that frame's end on the GPU; each frame's CPU and GPU time and their
 /// sum; the ticks that were skipped; the frames' intervals; the time the appends took of the appending thread; and the bytes the frames allocated, apart for the frames with no new tick label.
-/// <c>append &lt;uniform|stored|points&gt; [seconds] [rows an append]</c>; <c>points</c> draws one point layer of 1,000,000 rows at
+/// <c>append &lt;uniform|stored|points&gt; [seconds] [rows an append] [full|width|rows]</c>; <c>width</c> and <c>rows</c> show the
+/// latest 10 s of x, or as many rows, with y fitted to them (row C4b); <c>points</c> draws one point layer of 1,000,000 rows at
 /// the start instead, whose index is made again as it grows, and notes its delay without a target (Issue #835 decision 4).
 /// </summary>
 internal static class AppendScene
@@ -22,6 +23,7 @@ internal static class AppendScene
     private const int FirstPoints = 1_000_000;
     private const int Warmup = 120;
     private const int RowsPerSecond = 625_000;
+    private const int LatestSeconds = 10;
     private const int Ring = 1 << 20;
     private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(1000.0 / 60);
 
@@ -37,6 +39,14 @@ internal static class AppendScene
         var lines = points ? 1 : LineCount;
         var seconds = args.Length > 1 ? int.Parse(args[1], CultureInfo.InvariantCulture) : 60;
         var batch = args.Length > 2 ? int.Parse(args[2], CultureInfo.InvariantCulture) : 1_000;
+        var view = args.Length > 3 ? args[3] : "full";
+        var follow = view switch
+        {
+            "full" => XFollow.Full,
+            "width" => XFollow.LatestWidth(LatestSeconds),
+            "rows" => XFollow.LatestRows(LatestSeconds * RowsPerSecond),
+            _ => throw new ArgumentException("append shows full, width, or rows."),
+        };
         var builder = AppendableTable.Create();
         _ = stored ? builder.Add<double>("x") : builder.AddUniform("x", 0, 1.0 / RowsPerSecond);
         for (var i = 0; i < lines; i++)
@@ -60,6 +70,13 @@ internal static class AppendScene
         using var engine = new PlotEngine(backend, 1920, 1080, 1, pool);
         using var surface = new D3D11SharedSurface(backend, engine.Width, engine.Height);
         engine.SetPlot(plot.Build());
+        engine.Views.SetFollow(follow);
+        var changes = 0;
+        engine.FullRangeChanged += () => changes++;
+        if (view != "full")
+        {
+            engine.Constraints.Add(new AutoRangeY(engine));
+        }
 
         var writer = new Writer(table, stored, lines, batch, seconds + 10);
         var total = Warmup + (seconds * 60);
@@ -78,6 +95,7 @@ internal static class AppendScene
         var (cpu, interval, still, labelled) = (new List<double>(total), new List<double>(total), new List<double>(total), new List<double>(total));
         var (labels, texts, skipped, missed, idle, unsteady, late) = (0, 0, 0, 0, 0, 0, 0);
         var tried = new List<double>(total);
+        var grew = new List<(int Tick, long Bytes)>(total);
         var load = MachineLoad.Now();
         var collections = GC.CollectionCount(0);
         long previous = 0;
@@ -132,6 +150,10 @@ internal static class AppendScene
                                 : backend.Text.CacheCount != texts ? tried
                                 : still
                             ).Add(allocated);
+                            if (now == labels && backend.Text.CacheCount == texts && allocated > 0)
+                            {
+                                grew.Add((f, allocated));
+                            }
                         }
 
                         (labels, texts) = (now, backend.Text.CacheCount);
@@ -215,9 +237,20 @@ internal static class AppendScene
         Console.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"append x={args[0]} lines={lines} seconds={seconds} rows_an_append={batch} rows={table.Length} values_per_s={writer.RowsAppended * lines / writer.Seconds:F0} other_cores={others:F2} own_cores={own:F2} gen0={collections}"
+                $"append x={args[0]} view={view} lines={lines} seconds={seconds} rows_an_append={batch} rows={table.Length} values_per_s={writer.RowsAppended * lines / writer.Seconds:F0} other_cores={others:F2} own_cores={own:F2} gen0={collections}"
             )
         );
+        if (engine.CurrentView(new PanelId(0, 0)) is PanelView2D shown)
+        {
+            var (x, y, all) = (shown.X, shown.Y, engine.FullRange(new PanelId(0, 0), ViewAxes.X));
+            Console.WriteLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"last_view: x {x.LowValue:G9} to {x.HighValue:G9} y {y.LowValue:G6} to {y.HighValue:G6} full_x {all.LowValue:G9} to {all.HighValue:G9} full_range_changes={changes}"
+                )
+            );
+        }
+
         Console.WriteLine($"commit_to_present_ms: {LeadScene.Stats(presentDelay)} (appends after the last frame: {missing})");
         Console.WriteLine($"picture_changed_ms: {LeadScene.Stats(changed)}");
         Console.WriteLine($"commit_to_gpu_done_ms: {LeadScene.Stats(gpuDelay)}");
@@ -227,6 +260,9 @@ internal static class AppendScene
         Console.WriteLine($"cpu_plus_gpu_of_a_frame_ms: {LeadScene.Stats(sum)}");
         Console.WriteLine($"skipped_ticks={skipped} missed_ticks={missed} late_ticks={late} ticks_without_rows={idle} provisional_frames={unsteady}");
         Console.WriteLine($"bytes_same_labels: {LeadScene.Stats(still)} frames_that_allocated={still.Count(b => b > 0)}");
+        Console.WriteLine(
+            $"ticks_of_same_labels_that_allocated (warm-up {Warmup}): {string.Join(' ', grew.Take(40).Select(g => $"{g.Tick}:{g.Bytes}"))}"
+        );
         Console.WriteLine($"bytes_same_labels_but_a_new_text_tried: {LeadScene.Stats(tried)}");
         Console.WriteLine($"bytes_new_labels: {LeadScene.Stats(labelled)}");
         Console.WriteLine(

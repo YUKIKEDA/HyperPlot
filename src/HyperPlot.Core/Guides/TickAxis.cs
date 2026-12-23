@@ -249,6 +249,15 @@ internal sealed partial class TickAxis
     /// <summary>Sets the domain after nice.</summary>
     internal void SetFinalDomain(in ScaleRange domain) => FinalDomain = domain;
 
+    /// <summary>Takes another axis's scale, length, and labels' settings, not its domain or its ticks (row C4b).</summary>
+    internal void TakeSettings(TickAxis other)
+    {
+        (Scale, Band, Categories, Transform) = (other.Scale, other.Band, other.Categories, other.Transform);
+        (Length, Before, After, Spacing) = (other.Length, other.Before, other.After, other.Spacing);
+        (Horizontal, Circular, LineHeight, Em) = (other.Horizontal, other.Circular, other.LineHeight, other.Em);
+        (Style, Text) = (other.Style, other.Text);
+    }
+
     /// <summary>
     /// Takes another axis's chosen ticks, their pixels, labels, and extents, and its final domain (row G6a): a copy of an axis
     /// on the opposite side. Allocates only to grow the buffers.
