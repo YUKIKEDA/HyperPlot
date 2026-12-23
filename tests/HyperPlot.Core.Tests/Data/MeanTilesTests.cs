@@ -15,7 +15,8 @@ public sealed class MeanTilesTests
     /// - "plain": the value is a wave over x with seeded noise. "missing": one value in 7 is NaN or infinite. "sizes": every
     ///   value is there and one size in 5 is NaN. "constant": every value is 1,234.5. "times": whole nanoseconds within one hour
     ///   of the year 2026, near 1.8e18, whose float32 steps are 1.4e11 (2 minutes). "huge": values from −1.7e308 to 1.7e308,
-    ///   whose range and sums are not doubles.
+    ///   whose range and sums are not doubles. "marker": values from 1 to 100 under a logarithmic color scale, which does not
+    ///   map the −1e10 of one row and the −3.4e38 of another, so that they are not drawn.
     ///
     /// Steps:
     /// - Make the encodings. For each density tile, ask for the tile of the means of its cell, and compute the bins by a loop
@@ -35,6 +36,7 @@ public sealed class MeanTilesTests
     [InlineData("constant")]
     [InlineData("times")]
     [InlineData("huge")]
+    [InlineData("marker")]
     public void Tiles_OfEachKindOfValues_HoldTheMeanOfTheDrawnPointsOfEachBin(string kind)
     {
         var (xs, ys) = SpatialData.Nested(20_000, seed: 31, depth: 2);
@@ -55,6 +57,8 @@ public sealed class MeanTilesTests
                 "constant" => 1_234.5,
                 "times" => Math.Floor(1_798_000_000_000_000_000 + (share * 3.6e12)),
                 "huge" => (share - 0.5) * 2 * 1.7e308,
+                "marker" when i is 100 or 9_000 => i == 100 ? -1e10 : -3.4e38,
+                "marker" => 1 + (99 * share),
                 _ => share,
             };
         }
@@ -63,12 +67,14 @@ public sealed class MeanTilesTests
         using var column = Column.Wrap(values);
         using var sizeColumn = Column.Wrap(sizes);
         using var rig = new EncodingRig(xs, ys);
-        var map = PointEncodingMap.Of(EncodingRig.ColorsOf(Scale.Sequential(), 0, 1), EncodingRig.SizesOf(Scale.Size(), 0, 1));
+        var color =
+            kind == "marker" ? EncodingRig.ColorsOf(Scale.Sequential(scale: Scale.Log()), 0, 2) : EncodingRig.ColorsOf(Scale.Sequential(), 0, 1);
+        var map = PointEncodingMap.Of(color, EncodingRig.SizesOf(Scale.Size(), 0, 1));
         var snapshot = rig.Build(new PointEncodingInput(column, sizeColumn, map)).Acquire();
         try
         {
-            var points = Points(rig.Points, row => double.IsFinite(values[row]) && double.IsFinite(sizes[row]) ? values[row] : double.NaN);
-            var finite = values.Where(double.IsFinite).ToArray();
+            var points = Points(rig.Points, row => Mapped(values[row]) && double.IsFinite(sizes[row]) ? values[row] : double.NaN);
+            var finite = values.Where(Mapped).ToArray();
             var tolerance = Math.ScaleB((finite.Max() / 2) - (finite.Min() / 2), -19) + (1e-12 * Math.Abs(finite.Max()));
             var means = snapshot.Means!;
             Assert.Equal(rig.Points.Tiles!.TileCount, means.TileCount);
@@ -104,7 +110,7 @@ public sealed class MeanTilesTests
                 bytes +=
                     16
                     + (MeanTiles.BinCount * 4)
-                    + (kind is "missing" or "sizes" ? MeanTiles.BinCount * (long)DensityTiles.BytesPerBinFor(largest) : 0);
+                    + (kind is "missing" or "sizes" or "marker" ? MeanTiles.BinCount * (long)DensityTiles.BytesPerBinFor(largest) : 0);
             }
 
             Assert.True(tiles >= 5 && levels.Count >= 2, $"{tiles} tiles on {levels.Count} levels.");
@@ -115,6 +121,8 @@ public sealed class MeanTilesTests
         {
             snapshot.Release();
         }
+
+        bool Mapped(double value) => double.IsFinite(value) && (kind != "marker" || value > 0);
     }
 
     /// <summary>A bin of a tile is the sum of the four bins of its child's tile: the levels agree as the counts do.</summary>

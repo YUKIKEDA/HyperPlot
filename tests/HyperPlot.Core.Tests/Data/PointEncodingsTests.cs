@@ -19,7 +19,8 @@ public sealed class PointEncodingsTests
     ///   table, plus values past both ends; one row in 50 is NaN and one in 97 an infinity. The sizes are seeded over −1 to 5
     ///   with one NaN in 41 rows, over the domain 0 to 4 and the diameters 2 to 16.
     /// - The scales: "linear", "reverse", "diverging" (the middle at 100), "log" (the domain 10^0 to 10^3, where 0 and the
-    ///   values below it do not map), and "symlog".
+    ///   values below it do not map), "symlog", and "log size" (the colors of "linear", and the sizes over 10^−1 to 10^0.5,
+    ///   where 0 and the values below it do not map).
     ///
     /// Steps:
     /// - Make the encodings and read the code of every point in runs of 1,000. Read the row of each point from the index.
@@ -36,6 +37,7 @@ public sealed class PointEncodingsTests
     [InlineData("diverging")]
     [InlineData("log")]
     [InlineData("symlog")]
+    [InlineData("log size")]
     public void Codes_OfEachScale_AreTheColorsAndDiametersOfTheCpu(string kind)
     {
         var random = new Random(852);
@@ -53,13 +55,13 @@ public sealed class PointEncodingsTests
         var map = EncodingRig.Places;
         var color = kind switch
         {
-            "linear" => EncodingRig.ColorsOf(Scale.Sequential(map), 0, 256),
+            "linear" or "log size" => EncodingRig.ColorsOf(Scale.Sequential(map), 0, 256),
             "reverse" => EncodingRig.ColorsOf(Scale.Sequential(map, Scale.Linear() with { Reverse = true }), 0, 256),
             "diverging" => EncodingRig.ColorsOf(Scale.Diverging(map, 100, Scale.Linear() with { Reverse = true }), 0, 256),
             "log" => EncodingRig.ColorsOf(Scale.Sequential(map, Scale.Log()), 0, 3),
             _ => EncodingRig.ColorsOf(Scale.Sequential(map, Scale.Symlog(2)), -1, 2),
         };
-        var size = EncodingRig.SizesOf(Scale.Size(), 0, 4);
+        var size = kind == "log size" ? EncodingRig.SizesOf(Scale.Size(Scale.Log()), -1, 0.5) : EncodingRig.SizesOf(Scale.Size(), 0, 4);
 
         var (xs, ys) = SpatialData.Nested(Length, seed: 1);
         using var rig = new EncodingRig(xs, ys, rows: new RowRange(1_000, long.MaxValue));

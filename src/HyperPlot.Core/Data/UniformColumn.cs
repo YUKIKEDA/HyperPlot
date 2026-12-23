@@ -47,6 +47,25 @@ public sealed class UniformColumn : Column
         Step = step;
     }
 
+    /// <summary>
+    /// Initializes a new instance of the <see cref="UniformColumn"/> class with the start and the step of another and its
+    /// length taken from a counter of rows (design §3.5). An integer column's values fit for as many rows as the table
+    /// commits, which checks <see cref="MaxRows"/>.
+    /// </summary>
+    private UniformColumn(UniformColumn original, RowCounter rows)
+        : base(rows)
+    {
+        (Start, Step, IsInteger) = (original.Start, original.Step, original.IsInteger);
+        (_integerStart, _integerStep) = (original._integerStart, original._integerStep);
+    }
+
+    /// <summary>Gets the most rows whose values an integer column can hold in a <see cref="long"/>; a column of doubles has no such bound.</summary>
+    internal long MaxRows =>
+        IsInteger ? (long)Int128.Min((((Int128)long.MaxValue - _integerStart) / _integerStep) + 1, long.MaxValue) : long.MaxValue;
+
+    /// <inheritdoc />
+    internal override Column Pin(RowCounter rows) => new UniformColumn(this, rows);
+
     /// <summary>Gets the first value. For an integer column above 2^53, it is rounded; read the exact one with <see cref="TryGetInteger"/>.</summary>
     public double Start { get; }
 
