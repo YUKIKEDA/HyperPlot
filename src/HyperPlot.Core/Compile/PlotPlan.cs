@@ -2614,7 +2614,12 @@ internal sealed partial class PlotPlan : IDisposable
 
         PlotPyramid Pyramid(Column y)
         {
-            columns.Add(y);
+            // The series of a grouped layer share one column, and name it one after the other (row R3g).
+            if (columns.Count == 0 || !ReferenceEquals(columns[^1], y))
+            {
+                columns.Add(y);
+            }
+
             if (_held.Add(y))
             {
                 _ = _store.Acquire(y, _pool, out var built);

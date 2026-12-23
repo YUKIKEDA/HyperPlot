@@ -526,13 +526,13 @@ internal static class SpatialScenes
                 ("tile_bytes", tiles.ByteCount),
                 ("tile_percent", 100.0 * tiles.ByteCount / sourceBytes),
                 ("table_and_tiles_percent", 100.0 * (tiles.ByteCount + tableBytes) / sourceBytes),
-                ("estimated_bytes", plan.EstimatedBytes),
-                ("estimated_percent", 100.0 * (plan.EstimatedBytes + tableBytes) / sourceBytes),
-                ("stopped_level", plan.StoppedLevel),
-                ("levels", plan.LevelCount),
+                ("estimated_bytes", plan.Levels.EstimatedBytes),
+                ("estimated_percent", 100.0 * (plan.Levels.EstimatedBytes + tableBytes) / sourceBytes),
+                ("stopped_level", plan.Levels.StoppedLevel),
+                ("levels", plan.Levels.LevelCount),
             },
         };
-        for (var level = 0; level < plan.LevelCount; level++)
+        for (var level = 0; level < plan.Levels.LevelCount; level++)
         {
             lines.Add([
                 ("part", "level"),

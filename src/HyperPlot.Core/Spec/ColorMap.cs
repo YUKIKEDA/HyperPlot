@@ -61,13 +61,21 @@ public sealed class ColorMap : IEquatable<ColorMap>
             return default;
         }
 
+        return _colors[IndexOf(t)];
+    }
+
+    /// <summary>Returns the place in the table of the color of a value, as <see cref="Map"/> picks it.</summary>
+    /// <param name="t">The value: not NaN.</param>
+    /// <returns>⌊t · 256⌋, 0 below 0, and 255 from 1.</returns>
+    internal static int IndexOf(double t)
+    {
         if (t < 0)
         {
-            return _colors[0];
+            return 0;
         }
 
         var position = t * Size;
-        return position >= Size ? _colors[Size - 1] : _colors[(int)position];
+        return position >= Size ? Size - 1 : (int)position;
     }
 
     /// <inheritdoc />

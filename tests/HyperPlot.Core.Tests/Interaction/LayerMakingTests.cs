@@ -14,7 +14,7 @@ public sealed class LayerMakingTests
 
     /// <summary>The kinds of layers made off the frame.</summary>
     public static TheoryData<string> Kinds =>
-        ["bin", "density", "smooth", "bin 2D", "count", "summary", "quantiles", "numeric stack", "split", "facet"];
+        ["bin", "density", "smooth", "bin 2D", "count", "summary", "quantiles", "numeric stack", "split", "group", "facet"];
 
     /// <summary>
     /// The first frame of a layer made off the frame returns without waiting and draws none of the plot's layers; once the
@@ -131,6 +131,7 @@ public sealed class LayerMakingTests
     /// </remarks>
     [Theory]
     [InlineData("split")]
+    [InlineData("group")]
     [InlineData("facet")]
     public void Regather_DrawsTheOlderRowsAndIsProvisional(string kind)
     {
@@ -602,6 +603,16 @@ public sealed class LayerMakingTests
                     X = x,
                     Y = y,
                     ColorBy = g,
+                }
+            ),
+            "group" => Spec(
+                t,
+                Scale.Linear(),
+                new LineLayerSpec
+                {
+                    X = x,
+                    Y = y,
+                    Group = t.Cat("many").ToColumnRef(),
                 }
             ),
             "facet" => Spec(t, Scale.Linear(), new LineLayerSpec { X = x, Y = y }) with { Facet = HyperPlot.Facet.Wrap(t.Cat("g")) },
