@@ -21,7 +21,10 @@ public enum HitMode
 /// <param name="Plot">The plot of the figure, 0 for a plot.</param>
 /// <param name="Panel">The panel of the plot.</param>
 /// <param name="Layer">The layer's position in the plot's spec.</param>
-/// <param name="Series">The series of the layer: 0, or the low (0) and the high (1) of a band; a split layer's part.</param>
+/// <param name="Series">
+/// The series of the layer: 0, or the low (0) and the high (1) of a band; a split layer's part; of a line or a step with a
+/// Group, the group's category, or with a ColorBy too the color's category times the number of groups, plus the group's.
+/// </param>
 /// <param name="Row">
 /// The row the hit found: in the plot's table, a split or a facet's gathered row taken back to it; in the derived table for a
 /// stat (<paramref name="Derived"/>); the element's position in the raster's column for an image.

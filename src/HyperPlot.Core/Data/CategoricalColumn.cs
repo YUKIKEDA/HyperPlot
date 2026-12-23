@@ -182,4 +182,7 @@ public sealed class CategoricalColumn : Column
 
     /// <inheritdoc />
     internal override GatherChannel MakeGather(ReadOnlySpan<long> counts) => new GatherChannel.CategoryGather(this, counts);
+
+    /// <inheritdoc />
+    internal override OrderGather MakeOrderGather(int count) => new OrderGather.Categories(this, count);
 }

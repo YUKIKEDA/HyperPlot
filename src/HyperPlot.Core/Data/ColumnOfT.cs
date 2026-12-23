@@ -638,6 +638,9 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     /// <inheritdoc />
     internal override GatherChannel MakeGather(ReadOnlySpan<long> counts) => new GatherChannel.StoredGather<T>(this, counts);
 
+    /// <inheritdoc />
+    internal override OrderGather MakeOrderGather(int count) => new OrderGather.Stored<T>(this, count);
+
     /// <summary>Returns a chunk's generation, which <see cref="Invalidate(long, long)"/> raises (design §3.2).</summary>
     internal long GetGeneration(int chunkIndex) => Appended is null ? Volatile.Read(ref _generations[chunkIndex]) : 0;
 

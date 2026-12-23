@@ -401,6 +401,9 @@ public abstract class Column
     /// <summary>Returns the gather of the rows of a split layer's categories that do not lie in one run (design §5.5.3, row G7c).</summary>
     internal abstract GatherChannel MakeGather(ReadOnlySpan<long> counts);
 
+    /// <summary>Returns the gather of a grouped layer's rows, <paramref name="count"/> of them, in the order of its series (design §5.5.3, row R3g).</summary>
+    internal abstract OrderGather MakeOrderGather(int count);
+
     /// <summary>Adds a series with this column as X to a batch (design §5.5.1).</summary>
     internal abstract int AddSeries<TY>(M4Batch batch, MinMaxPyramid<TY> y, M4Point[] destination, RowRange rows)
         where TY : unmanaged, INumber<TY>;
