@@ -2715,17 +2715,18 @@ public sealed partial class PlotEngine : IDisposable
     /// </summary>
     private void NewStates(int count)
     {
-        // What the plots before hold goes while they still stand: a drag of theirs, their selections (row I3a), and what their
-        // plans keep of both, since the plans draw the next plots.
-        CancelCaptured();
-        _ = ClearSelections();
-        for (var k = 0; k < PlotCount; k++)
+        // The plans of a figure draw the next figure's plots too: what they keep of the selections and the dragged annotations
+        // goes. A plot alone and a figure do not share plans, and the one not set any more has none left here.
+        for (var k = 0; _plot is null && k < PlotCount; k++)
         {
             PlanOf(k).SetSelection(null, []);
             PlanOf(k).SetAnnotationShifts([]);
         }
 
+        // From here no plot is drawn: a drag held over the plots before ends, and their selections go (row I3a).
         _drawn = false;
+        CancelCaptured();
+        _ = ClearSelections();
         _states = new PlotState[count];
         for (var k = 0; k < count; k++)
         {
