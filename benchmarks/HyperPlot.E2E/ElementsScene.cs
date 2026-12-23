@@ -223,8 +223,9 @@ internal static class ElementsScene
     }
 
     /// <summary>
-    /// Times the frames of a table that grows before each of them, in a view of two fifths of x whose elements stay under the most
-    /// drawn one by one, as the p50, the p95, and the largest: the frames that also record the layer that stands by (design §4.8 "伸びる表"), and the others.
+    /// Times the frames of a table that grows before each of them, in a view of two fifths of x, as the p50, the p95, and the
+    /// largest: apart, the frames that draw single elements and those that draw the density, and of each the frames that also
+    /// record the layer that stands by (design §4.8 "伸びる表").
     /// </summary>
     private static int Grow(string geom, int count, int frames, int batch)
     {
@@ -240,48 +241,46 @@ internal static class ElementsScene
         using var inner = D3D11Backend.Create();
         var backend = new PointsScene.CountingBackend(inner);
         using var engine = new PlotEngine(backend, 1920, 1080);
+        var gpu = new Dictionary<long, double>();
+        inner.Timer.TestTimed = time => gpu[time.Frame] = time.Duration.TotalMilliseconds;
         TickTimer.Begin();
         try
         {
             engine.SetPlot(Spec(geom, table.Table, count, ElementDraw.Auto, null));
             engine.RenderFrame();
             _ = Settle(engine, new(ViewRange.FromValues(0, 0.4), ViewRange.FromValues(0, 1)));
-            var (with, without) = (new List<double[]>(), new List<double[]>());
-            var (began, replaced, layer) = (Stopwatch.GetTimestamp(), 0, engine.Plan!.Layers[0]);
-            var singles = 0;
+            var rows = new List<(long Frame, bool Singles, double Cpu, double Aside)>();
+            var (began, mark, replaced, layer) = (Stopwatch.GetTimestamp(), MachineLoad.Now(), 0, engine.Plan!.Layers[0]);
             for (var f = 0; f < frames; f++)
             {
                 Append(batch);
                 _ = engine.CheckRows();
-                var stages = Timed(engine, backend, ref began).Stages;
-                var aside = engine.Plan!.RecordAsideTicks * 1000.0 / Stopwatch.Frequency;
-                (aside > 0 ? with : without).Add([stages[0], stages[2], aside]);
-                singles += ((IndexedElementPlan)engine.Plan.Layers[0]).Panel.ShowsElements ? 1 : 0;
-                if (!ReferenceEquals(layer, engine.Plan.Layers[0]))
-                {
-                    (layer, replaced) = (engine.Plan.Layers[0], replaced + 1);
-                }
+                var (frame, stages) = Timed(engine, backend, ref began);
+                var drawn = (IndexedElementPlan)engine.Plan!.Layers[0];
+                rows.Add((frame, drawn.Panel.ShowsElements, stages[0], engine.Plan.RecordAsideTicks * 1000.0 / Stopwatch.Frequency));
+                (layer, replaced) = (drawn, ReferenceEquals(layer, drawn) ? replaced : replaced + 1);
             }
 
-            var (elements, _) = Shaded(engine.Plan!.List);
-            Print(
-                $"grow geom={geom} rows={count}..{table.Length} batch={batch} frames={frames} replaced={replaced} drawn_as_elements={singles} elements_at_the_end={elements}"
-            );
-            if (with.Count > 0)
+            var (others, _) = MachineLoad.CoresSince(mark);
+            for (var f = 0; f < 4; f++)
             {
-                Print($"grow aside n={with.Count} frame={Of(with, 0)} record={Of(with, 1)} aside={Of(with, 2)}");
+                _ = Timed(engine, backend, ref began);
             }
 
-            if (without.Count > 0)
+            Print($"grow geom={geom} rows={count}..{table.Length} batch={batch} frames={frames} replaced={replaced} other={others:F1}");
+            foreach (var kind in rows.GroupBy(static row => (row.Singles, Aside: row.Aside > 0)).OrderBy(static kind => kind.Key))
             {
-                // A frame that keeps its list records nothing, so the last recording's time is not its own.
-                Print($"grow plain n={without.Count} frame={Of(without, 0)}");
+                var sums = kind.Select(row => row.Cpu + gpu.GetValueOrDefault(row.Frame, double.NaN)).Where(double.IsFinite).ToArray();
+                Print(
+                    $"grow {(kind.Key.Singles ? "elements" : "density")} {(kind.Key.Aside ? "aside" : "plain")} n={kind.Count()} cpu={Of(kind.Select(static row => row.Cpu))} aside={Of(kind.Select(static row => row.Aside))} cpu+gpu={Of(sums)} timed={sums.Length} over16={sums.Count(static sum => sum > 16)}"
+                );
             }
 
             return 0;
         }
         finally
         {
+            inner.Timer.TestTimed = null;
             _ = TickTimer.Report();
             TickTimer.End();
         }
@@ -298,13 +297,15 @@ internal static class ElementsScene
             write.Commit();
         }
 
-        static string Of(List<double[]> rows, int stage)
+        static string Of(IEnumerable<double> values)
         {
-            var sorted = rows.Select(r => r[stage]).Order().ToArray();
-            return string.Create(
-                CultureInfo.InvariantCulture,
-                $"{sorted[sorted.Length / 2]:F2}/{sorted[(int)(sorted.Length * 0.95)]:F2}/{sorted[^1]:F2}"
-            );
+            var sorted = values.Order().ToArray();
+            return sorted.Length == 0
+                ? "none"
+                : string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{PointsScene.Percentile(sorted, 0.5):F2}/{PointsScene.Percentile(sorted, 0.95):F2}/{sorted[^1]:F2}"
+                );
         }
     }
 
