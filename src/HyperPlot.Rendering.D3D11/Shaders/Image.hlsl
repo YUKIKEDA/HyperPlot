@@ -117,12 +117,18 @@ float Forward(float value, uint kind, float constant)
     return value;
 }
 
+// Whether a number is NaN, by its bits: the compiler takes value == value as always true.
+bool IsMissing(float value)
+{
+    return (asuint(value) & 0x7FFFFFFF) > 0x7F800000;
+}
+
 // A number painted as ColorScale.Of and ColorMap.Map do: NaN and a value that does not map are transparent; t below 0 takes
 // the first color, and the index is floor(t * 256), 255 at most. With bit 6, a value of exactly 0 is transparent too: an
 // empty bin of a density tile. Read bilinear, that is a value whose four texels are all 0.
 float4 Paint(Image image, float value)
 {
-    if (!(value == value) || ((image.Flags & 64) != 0 && value == 0))
+    if (IsMissing(value) || ((image.Flags & 64) != 0 && value == 0))
     {
         return 0;
     }
@@ -141,7 +147,7 @@ float4 Paint(Image image, float value)
         t = 1 - t;
     }
 
-    if (!(t == t))
+    if (IsMissing(t))
     {
         return 0;
     }
@@ -187,7 +193,7 @@ float4 ImagePS(ImageVertex input) : SV_Target
         {
             // The values are interpolated before they are painted (matplotlib's "data" stage); a NaN leaves its weight out.
             float4 values = float4(Values.Load(t00), Values.Load(t10), Values.Load(t01), Values.Load(t11));
-            float4 present = float4(values.x == values.x, values.y == values.y, values.z == values.z, values.w == values.w);
+            float4 present = float4(!IsMissing(values.x), !IsMissing(values.y), !IsMissing(values.z), !IsMissing(values.w));
             float total = dot(w, present);
             float4 kept = present > 0 ? values : 0;
             color = total > 0 ? Paint(image, dot(w, kept) / total) : 0;
