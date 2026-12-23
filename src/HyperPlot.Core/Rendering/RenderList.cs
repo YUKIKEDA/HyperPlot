@@ -351,6 +351,8 @@ public sealed class RenderList
         ArgumentOutOfRangeException.ThrowIfNegative(run.First, nameof(run));
         ArgumentOutOfRangeException.ThrowIfNegative(run.Count, nameof(run));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(run.First + run.Count, PointPages.PagePoints, nameof(run));
+        ArgumentOutOfRangeException.ThrowIfNegative(run.Codes.First, nameof(run));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(run.Codes.First + run.Count, PointPages.PagePoints, nameof(run));
         if (_residentRunCount == _residentRuns.Length)
         {
             Array.Resize(ref _residentRuns, _residentRuns.Length * 2);
@@ -377,6 +379,9 @@ public sealed class RenderList
         if ((image.Flags & ImageInstance.NoTile) != 0)
         {
             page = _commandCount > 0 && _commands[_commandCount - 1].Kind == RenderCommandKind.DensityAdd ? _imageCalls[_imageCount - 1].Page : 0;
+
+            // A page of means is read by a shader of its own (row R3d2), which draws no fill.
+            page = page >= ImagePlan.MeanPages ? 0 : page;
         }
 
         AddImage(RenderCommandKind.DensityAdd, image, page);
@@ -1751,6 +1756,9 @@ internal readonly record struct ResidentCellRecord(uint BaseX, uint BaseY, float
 /// The circle of a run of a polar panel (row R3e2), whose centers the cells place in the stretched space; the default, of
 /// <see cref="ResidentPolar.Length"/> 0, for a cartesian run.
 /// </param>
+/// <param name="Codes">
+/// The colors and the sizes of a run whose points have their own (row R3d2); the default for a run in one color and one size.
+/// </param>
 internal readonly record struct ResidentMarkerRun(
     int Slot,
     int First,
@@ -1764,7 +1772,31 @@ internal readonly record struct ResidentMarkerRun(
     Vector2 ClampHigh,
     ClipRect Clip,
     int Highlight = 0,
-    ResidentPolar Polar = default
+    ResidentPolar Polar = default,
+    ResidentCodes Codes = default
+);
+
+/// <summary>
+/// Where a run of resident markers finds each point's color and size (design §5.1, §5.5.2 "行 R3d2 のエンコードの列", row
+/// R3d2): the page of their codes (<see cref="PointCode"/>) and how a code is read.
+/// </summary>
+/// <param name="Drawn">Whether the run's points have codes.</param>
+/// <param name="Slot">The slot of the page of codes, or −1 when it is not on the GPU yet: the run draws nothing.</param>
+/// <param name="First">The code of the run's first point in the page.</param>
+/// <param name="Table">The row of the color table, or −1 for points in the run's color.</param>
+/// <param name="Reverse">Whether the color scale is reversed.</param>
+/// <param name="Least">The least diameter, in physical pixels.</param>
+/// <param name="Greatest">The greatest diameter, in physical pixels.</param>
+/// <param name="Opacity">The layer's opacity, which a color of the table takes: the run's own color has it already.</param>
+internal readonly record struct ResidentCodes(
+    bool Drawn,
+    int Slot,
+    int First,
+    int Table,
+    bool Reverse,
+    float Least,
+    float Greatest,
+    float Opacity
 );
 
 /// <summary>

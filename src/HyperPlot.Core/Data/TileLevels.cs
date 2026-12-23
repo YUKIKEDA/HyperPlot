@@ -36,7 +36,16 @@ internal sealed class TileLevels
     /// <param name="readsEveryPoint">
     /// Whether the points of a coincident leaf are read one by one: otherwise the leaf is one unit, whatever it holds.
     /// </param>
-    public TileLevels(SpatialSnapshot snapshot, Func<int, bool> hasTile, Func<int, long> bytesOf, long budget, int rowsPerUnit, bool readsEveryPoint)
+    /// <param name="keepsRoot">Whether the root's tile is made whatever the budget: also when the root is a leaf.</param>
+    public TileLevels(
+        SpatialSnapshot snapshot,
+        Func<int, bool> hasTile,
+        Func<int, long> bytesOf,
+        long budget,
+        int rowsPerUnit,
+        bool readsEveryPoint,
+        bool keepsRoot = false
+    )
     {
         _snapshot = snapshot;
         _rowsPerUnit = rowsPerUnit;
@@ -51,7 +60,7 @@ internal sealed class TileLevels
         var starts = new List<int> { 0 };
         long estimated = 0;
         var from = 0;
-        if (hasTile(0))
+        if (keepsRoot || hasTile(0))
         {
             tiles.Add(0);
         }
@@ -66,7 +75,7 @@ internal sealed class TileLevels
                 level += bytesOf(tiles[tile]);
             }
 
-            if (estimated + level > budget)
+            if (estimated + level > budget && !(keepsRoot && from == 0))
             {
                 StoppedLevel = rows[tiles[from]].Level;
                 tiles.RemoveRange(from, to - from);
@@ -78,7 +87,7 @@ internal sealed class TileLevels
             for (var tile = from; tile < to; tile++)
             {
                 var first = rows[tiles[tile]].FirstChild;
-                for (var child = first; child < first + 4; child++)
+                for (var child = first; first >= 0 && child < first + 4; child++)
                 {
                     if (hasTile(child))
                     {
@@ -172,16 +181,19 @@ internal sealed class TileLevels
     {
         ref readonly var cell = ref rows[_tileRows[tile]];
         var before = units.Count;
-        for (var quadrant = 0; quadrant < 4; quadrant++)
+
+        // The root may be a leaf: its points are read as those of one quadrant.
+        var (from, quadrants) = cell.FirstChild >= 0 ? (cell.FirstChild, 4) : (_tileRows[tile], 1);
+        for (var quadrant = 0; quadrant < quadrants; quadrant++)
         {
-            ref readonly var child = ref rows[cell.FirstChild + quadrant];
+            ref readonly var child = ref rows[from + quadrant];
             if (child.Count == 0)
             {
                 continue;
             }
 
             // A quadrant with a tile of its own is summed, and a coincident leaf may be one read: neither grows with its points.
-            var whole = _tileOfRow[cell.FirstChild + quadrant] >= 0 || (!_readsEveryPoint && child.Kind == (byte)SpatialCellKind.CoincidentLeaf);
+            var whole = (quadrants == 4 && _tileOfRow[from + quadrant] >= 0) || (!_readsEveryPoint && child.Kind == (byte)SpatialCellKind.CoincidentLeaf);
             var step = whole || child.Count <= _rowsPerUnit ? child.Count : _rowsPerUnit;
             for (var first = child.First; first < child.First + child.Count; first += step)
             {

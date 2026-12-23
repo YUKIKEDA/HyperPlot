@@ -250,10 +250,16 @@ internal sealed class ImagePlan : LayerPlan
         }
     }
 
+    /// <summary>The first page id of the faces of means (<see cref="ResidencyCache.RequestPainted"/>), which RGBA pages hold and a shader of its own reads.</summary>
+    internal const int MeanPages = 2048;
+
+    /// <summary>Returns the page id a slot's face of means is read from (row R3d2).</summary>
+    internal static int MeanPageOf(int slot) => MeanPages + (slot / ResidencyCache.PageSlots);
+
     /// <summary>Returns the page id a slot's tile is read from: the format and the page of the slot.</summary>
     internal static int PageOf(bool rgba, int slot) => ((rgba ? 1 : 0) * 1024) + (slot / ResidencyCache.PageSlots);
 
-    /// <summary>Returns the format and the slot of an image record from its call's page id (<see cref="PageOf"/>) and its slice.</summary>
+    /// <summary>Returns the format and the slot of an image record from its call's page id (<see cref="PageOf"/>, <see cref="MeanPageOf"/>) and its slice.</summary>
     internal static (ResidencyCache.Format Format, int Slot) SlotOf(int page, uint slice) =>
         (page >= 1024 ? ResidencyCache.Format.Rgba : ResidencyCache.Format.Float, ((page % 1024) * ResidencyCache.PageSlots) + (int)slice);
 

@@ -21,6 +21,13 @@ internal sealed unsafe class D3D11ImagePipeline
 
     private ID3D11VertexShader* _vertexShader;
     private ID3D11PixelShader* _pixelShader;
+
+    // The shader of the faces of means (row R3d2), and the shaders the steps now draw with: of the pages of numbers and
+    // colors, of the pages of means, and the one bound last.
+    private ID3D11PixelShader* _meanShader;
+    private ID3D11PixelShader* _stepShader;
+    private ID3D11PixelShader* _stepMeanShader;
+    private ID3D11PixelShader* _boundShader;
     private ID3D11BlendState* _overBlend;
     private ID3D11RasterizerState* _rasterizer;
     private ID3D11Buffer* _constants;
@@ -31,6 +38,9 @@ internal sealed unsafe class D3D11ImagePipeline
     private int _instanceCapacity;
 
     internal D3D11ImagePipeline(D3D11Backend backend) => _backend = backend;
+
+    /// <summary>Gets the view of the color tables, a row of 256 colors a table, which the resident markers read too (row R3d2).</summary>
+    internal ID3D11ShaderResourceView* Tables => _tableView;
 
     internal void Make()
     {
@@ -47,6 +57,13 @@ internal sealed unsafe class D3D11ImagePipeline
             ID3D11PixelShader* shader;
             _backend.Check(device->CreatePixelShader(code, (nuint)Shaders.ImagePS.Length, null, &shader), "CreatePixelShader");
             _pixelShader = shader;
+        }
+
+        fixed (byte* code = Shaders.MeanPS)
+        {
+            ID3D11PixelShader* shader;
+            _backend.Check(device->CreatePixelShader(code, (nuint)Shaders.MeanPS.Length, null, &shader), "CreatePixelShader");
+            _meanShader = shader;
         }
 
         // Premultiplied color over the target, as the rectangles (design §5.3).
@@ -131,6 +148,7 @@ internal sealed unsafe class D3D11ImagePipeline
         Release(ref _constants);
         Release(ref _rasterizer);
         Release(ref _overBlend);
+        Release(ref _meanShader);
         Release(ref _pixelShader);
         Release(ref _vertexShader);
         _instanceCapacity = 0;
@@ -229,10 +247,17 @@ internal sealed unsafe class D3D11ImagePipeline
         var masks = _backend.Highlights.Masks;
         context->PSSetShaderResources(5, 1, &masks);
         context->VSSetShader(_vertexShader, null, 0);
-        context->PSSetShader(_pixelShader, null, 0);
+        Use(_pixelShader, _meanShader);
         context->OMSetBlendState(_overBlend, null, 0xFFFFFFFF);
         var view = target.View;
         context->OMSetRenderTargets(1, &view, null);
+    }
+
+    /// <summary>Sets the pixel shaders of the steps that follow: of the pages of numbers and colors, and of the pages of means (row R3d2).</summary>
+    internal void Use(ID3D11PixelShader* shader, ID3D11PixelShader* means)
+    {
+        (_stepShader, _stepMeanShader, _boundShader) = (shader, means, shader);
+        _backend.Context->PSSetShader(shader, null, 0);
     }
 
     /// <summary>Draws one step: its tiles of one page under one clip, in one call.</summary>
@@ -249,9 +274,18 @@ internal sealed unsafe class D3D11ImagePipeline
         var context = _backend.Context;
         context->RSSetScissorRects(1, &scissor);
 
-        // The page: numbers on t1, colors on t2 (ImagePlan.PageOf). A step of fills alone reads none, and there may be none
+        // The page: numbers on t1, colors on t2 (ImagePlan.PageOf), and means, whose pages are the colors', on t2 with their
+        // own shader (ImagePlan.MeanPageOf). A step of fills alone reads none, and there may be none
         // yet (row R3d1).
         var (format, index) = (step.Page / 1024, step.Page % 1024);
+        var shader = step.Page >= ImagePlan.MeanPages ? _stepMeanShader : _stepShader;
+        if (shader != _boundShader)
+        {
+            context->PSSetShader(shader, null, 0);
+            _boundShader = shader;
+        }
+
+        format = Math.Min(format, (int)ResidencyCache.Format.Rgba);
         var page = index < _pages[format].Count ? _pages[format][index].View : null;
         context->PSSetShaderResources(format == 0 ? 1u : 2u, 1, &page);
         var values = new ImageConstants

@@ -130,6 +130,11 @@ internal sealed unsafe class DensityTiles : IDisposable
         return -1;
     }
 
+    /// <summary>Returns the cell of a tile by its place.</summary>
+    /// <param name="index">The place, from 0 below <see cref="TileCount"/>.</param>
+    /// <returns>The cell's number at its level, and the level.</returns>
+    internal (ulong Code, int Level) CellOf(int index) => (_entries[index].Code, _entries[index].Level);
+
     /// <summary>Returns a tile by its place.</summary>
     /// <param name="index">The place, which <see cref="IndexOf"/> returned.</param>
     /// <returns>The tile.</returns>

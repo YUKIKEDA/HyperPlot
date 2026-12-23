@@ -561,6 +561,56 @@ public sealed class ResidencyCache
     }
 
     /// <summary>
+    /// Returns the slot of a face of a density of a layer with encodings, or −1 when it is not on the GPU and cannot be sent
+    /// this frame (design §5.5.2 "数の色の層の密度", row R3d2): with the means of a color column, an RGBA slot whose texels hold
+    /// a bin's count and the place of its mean's color; else a slot of the counts of the drawn points, as a density tile's.
+    /// </summary>
+    /// <param name="codes">The snapshot of the encodings, which the caller borrows and lets go of with <see cref="ForgetDensity(PointEncodingSnapshot)"/>.</param>
+    /// <param name="level">The level of the tile's cell.</param>
+    /// <param name="code">The tile's cell's code at its level.</param>
+    /// <param name="tile">What is drawn of the cell, read when the face is staged.</param>
+    internal int RequestPainted(PointEncodingSnapshot codes, int level, ulong code, in PaintedTile tile)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(level);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(level, DensityTiles.DeepestTileLevel);
+        var format = codes.Means!.HasMeans ? Format.Rgba : Format.Float;
+        var key = new DensityKey(codes, level, code);
+        var pool = _pools[(int)format];
+        if (pool.DensitySlots.TryGetValue(key, out var slot))
+        {
+            pool.Use(slot, Frame);
+            return slot;
+        }
+
+        slot = Take(format, out var offset);
+        if (slot < 0)
+        {
+            return -1;
+        }
+
+        var face = _staging.AsSpan(offset, FaceTexels);
+        if (format == Format.Rgba)
+        {
+            FillMeans(tile, codes.ColorMap, face);
+        }
+        else
+        {
+            FillCounts(tile, MemoryMarshal.Cast<uint, float>(face));
+        }
+
+        Staged(format, slot, offset);
+        pool.Assign(slot, key, Frame);
+        return slot;
+    }
+
+    /// <summary>Lets go of the faces of a snapshot of encodings the caller gives back (row R3d2), as <see cref="ForgetDensity(SpatialSnapshot)"/> does.</summary>
+    internal void ForgetDensity(PointEncodingSnapshot codes)
+    {
+        _pools[(int)Format.Rgba].Forget(codes, Frame);
+        _pools[(int)Format.Float].Forget(codes, Frame);
+    }
+
+    /// <summary>
     /// Lets go of the density tiles and the coarse density of a snapshot the caller gives back (row R3b1): they are no longer
     /// read. A face of the snapshot staged this frame is still sent, into a slot that is free or that a later upload of the
     /// same frame writes over.
@@ -657,6 +707,58 @@ public sealed class ResidencyCache
     }
 
     /// <summary>Writes the counts of 256 × 256 bins, the row of the least y first, into a face, and 0 into its border.</summary>
+    // Writes a painted tile's counts of the drawn points as float texels, the border 0 as FillDensity's.
+    private static void FillCounts(in PaintedTile tile, Span<float> face)
+    {
+        face.Clear();
+        Span<double> counts = stackalloc double[DensityTiles.Side];
+        for (var y = 0; y < DensityTiles.Side; y++)
+        {
+            tile.ReadCounts(y, counts);
+            var line = face.Slice(((y + 1) * Side) + 1, DensityTiles.Side);
+            for (var x = 0; x < line.Length; x++)
+            {
+                line[x] = (float)counts[x];
+            }
+        }
+    }
+
+    // Writes a painted tile's counts and the places of its means' colors into the same texels (Image.hlsl, MeanTexel).
+    private static void FillMeans(in PaintedTile tile, PointEncodingMap map, Span<uint> face)
+    {
+        const uint CountBits = 0x7FFF_FF00;
+        const int EdgeShift = 31 - 8;
+        face.Clear();
+        Span<double> counts = stackalloc double[DensityTiles.Side];
+        Span<double> means = stackalloc double[MeanTiles.Side];
+        Span<uint> codes = stackalloc uint[MeanTiles.Side];
+        var step = tile.BinsPerMean;
+        (means, codes) = (means[..(DensityTiles.Side / step)], codes[..(DensityTiles.Side / step)]);
+        for (var y = 0; y < DensityTiles.Side; y++)
+        {
+            if (y % step == 0)
+            {
+                for (var bin = 0; bin < means.Length; bin++)
+                {
+                    means[bin] = tile.MeanAt(bin * step, y).Mean;
+                }
+
+                map.Encode(means, default, codes);
+            }
+
+            tile.ReadCounts(y, counts);
+            var line = face.Slice(((y + 1) * Side) + 1, DensityTiles.Side);
+            for (var x = 0; x < line.Length; x++)
+            {
+                // A bin whose mean has no color has no drawn point either, but while a value of the column changes.
+                var code = codes[x / step];
+                line[x] = !(counts[x] > 0) || !PointCode.IsDrawn(code)
+                    ? 0
+                    : (BitConverter.SingleToUInt32Bits((float)counts[x]) & CountBits) | (code & 0xFF) | ((code & 0x100) << EdgeShift);
+            }
+        }
+    }
+
     private static void FillDensity<T>(ReadOnlySpan<T> bins, Span<float> face)
         where T : unmanaged, INumberBase<T>
     {
