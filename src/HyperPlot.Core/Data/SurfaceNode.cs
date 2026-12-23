@@ -33,6 +33,28 @@ internal struct SurfaceNode
     /// <summary>Gets or sets what <see cref="Hole"/> is, for the triangles that stitch an edge.</summary>
     public Vector3 EdgeHole { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether an original cell under the tile is drawn: its four corners are finite.</summary>
+    public bool DrawsCells { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether an original cell under the tile is left out: a corner of it is not finite.</summary>
+    public bool LeavesOutCells { get; set; }
+
+    /// <summary>
+    /// Returns a difference as a <see cref="float"/> that is not below it. NaN, where differences of finite heights overflow,
+    /// becomes +∞: every comparison with it would be false, and the error would pass for none.
+    /// </summary>
+    /// <param name="value">The difference, 0 or more.</param>
+    public static float Up(double value)
+    {
+        var rounded = (float)value;
+        return rounded >= value ? rounded
+            : double.IsNaN(value) ? float.PositiveInfinity
+            : MathF.BitIncrement(rounded);
+    }
+
+    /// <summary>Returns a size in x, y, and z that is not below the one given.</summary>
+    public static Vector3 Up(double x, double y, double z) => new(Up(x), Up(y), Up(z));
+
     /// <summary>Takes in another part of the same tile.</summary>
     /// <param name="part">The part.</param>
     public void Add(in SurfaceNode part)
@@ -42,5 +64,6 @@ internal struct SurfaceNode
         EdgeDeviations = Vector4.Max(EdgeDeviations, part.EdgeDeviations);
         Hole = Vector3.Max(Hole, part.Hole);
         EdgeHole = Vector3.Max(EdgeHole, part.EdgeHole);
+        (DrawsCells, LeavesOutCells) = (DrawsCells || part.DrawsCells, LeavesOutCells || part.LeavesOutCells);
     }
 }

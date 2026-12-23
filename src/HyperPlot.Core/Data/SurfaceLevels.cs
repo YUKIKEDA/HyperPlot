@@ -178,7 +178,7 @@ internal abstract class SurfaceLevels : RowLevels
         }
 
         var nodes = new SurfaceNode[Layout.NodeCount];
-        await pool.RunChunks(Layout.LevelCount, level => Gather(level, nodes)).ConfigureAwait(false);
+        await pool.RunChunks(Layout.LevelCount, level => Gather(level, space, heights, nodes)).ConfigureAwait(false);
         (_partsSpace, _written, BlockRowsMeasured) = (space, new SurfaceNodes(space, nodes), last - first + 1);
     }
 
@@ -245,8 +245,8 @@ internal abstract class SurfaceLevels : RowLevels
         }
     }
 
-    /// <summary>Puts together the tiles of a level from their rows of blocks.</summary>
-    private void Gather(int level, SurfaceNode[] nodes)
+    /// <summary>Puts together the tiles of a level from their rows of blocks, and finds the holes that no block alone tells.</summary>
+    private void Gather(int level, SurfaceSpace space, SurfaceHeights heights, SurfaceNode[] nodes)
     {
         var tiles = nodes.AsSpan(Layout.Node(level, 0, 0), Layout.TileColumns(level) * Layout.TileRows(level));
         tiles.Fill(SurfaceNode.Empty);
@@ -258,6 +258,14 @@ internal abstract class SurfaceLevels : RowLevels
             {
                 row[column].Add(parts[column]);
             }
+        }
+
+        // The first parts are those of level 0, whose tiles are the blocks.
+        var holes = new SurfaceHoles(Layout, space, heights, _parts);
+        for (var node = 0; level >= SurfaceHoles.FirstLevel && node < tiles.Length && !Stopping; node++)
+        {
+            var (tileRow, tileColumn) = Math.DivRem(node, Layout.TileColumns(level));
+            holes.Measure(level, tileColumn, tileRow, ref tiles[node]);
         }
     }
 

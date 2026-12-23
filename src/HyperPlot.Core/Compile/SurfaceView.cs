@@ -106,7 +106,14 @@ internal readonly struct SurfaceView
         var (near, far) = (1 / (w - reachW), 1 / (w + reachW));
         var across = Panel(x - reachX, x + reachX, near, far);
         var up = Panel(y - reachY, y + reachY, near, far);
-        pixels = new Double3(all ? Move(0, across, up) * near : 0, all ? Move(1, across, up) * near : 0, Move(2, across, up) * near);
+
+        // No move is taken for exactly 0 pixels: a deviation that overflowed to infinity would give NaN, above no limit.
+        const double least = double.Epsilon;
+        pixels = new Double3(
+            all ? Math.Max(Move(0, across, up) * near, least) : 0,
+            all ? Math.Max(Move(1, across, up) * near, least) : 0,
+            Math.Max(Move(2, across, up) * near, least)
+        );
         return true;
     }
 

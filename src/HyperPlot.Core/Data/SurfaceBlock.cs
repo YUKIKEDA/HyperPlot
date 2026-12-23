@@ -38,6 +38,7 @@ internal sealed class SurfaceBlock
     private int _firstRow;
     private int _lastRow;
     private bool _whole;
+    private bool _draws;
     private double _lower;
     private double _upper;
 
@@ -82,6 +83,8 @@ internal sealed class SurfaceBlock
         {
             CountDrawnCells();
         }
+
+        _draws = _whole || _drawnBefore[((_lastRow - _firstRow) * Side) + _lastColumn - _firstColumn] > 0;
     }
 
     /// <summary>Takes the block into the tile of a level that it lies in.</summary>
@@ -90,6 +93,7 @@ internal sealed class SurfaceBlock
     public void Measure(int level, ref SurfaceNode node)
     {
         (node.ZLower, node.ZUpper) = (Math.Min(node.ZLower, _lower), Math.Max(node.ZUpper, _upper));
+        (node.DrawsCells, node.LeavesOutCells) = (node.DrawsCells || _draws, node.LeavesOutCells || !_whole);
         if (level > 0)
         {
             for (var row = _firstRow >> level; row <= (_lastRow - 1) >> level; row++)
@@ -106,15 +110,6 @@ internal sealed class SurfaceBlock
             MeasureEdges(level, ref node);
         }
     }
-
-    /// <summary>Returns a difference as a <see cref="float"/> that is not below it.</summary>
-    private static float Up(double value)
-    {
-        var rounded = (float)value;
-        return rounded < value ? MathF.BitIncrement(rounded) : rounded;
-    }
-
-    private static Vector3 Up(double x, double y, double z) => new(Up(x), Up(y), Up(z));
 
     /// <summary>
     /// Returns the greatest of <paramref name="most"/> and |z − (value + slope · (x − from))| over a run of vertices.
@@ -220,31 +215,40 @@ internal sealed class SurfaceBlock
         var (x0, x1, y0, y1) = (_x[i0], _x[i1], _y[j0], _y[j1]);
         if (!_whole)
         {
-            var (whole, drawn, lower, upper) = Look(i0, i1, j0, j1);
-            var cell = double.IsFinite(z00) && double.IsFinite(z10) && double.IsFinite(z01) && double.IsFinite(z11);
-            if (!cell || !whole)
+            // The holes of a cell as wide as the block or wider are found from all its blocks (SurfaceHoles).
+            if (level >= SurfaceHoles.FirstLevel)
             {
+                return;
+            }
+
+            var (whole, drawn, lower, upper) = Look(i0, i1, j0, j1);
+            if (!whole)
+            {
+                var cell = double.IsFinite(z00) && double.IsFinite(z10) && double.IsFinite(z01) && double.IsFinite(z11);
                 if (cell || drawn > 0)
                 {
-                    foreach (var z in (ReadOnlySpan<double>)[z00, z10, z01, z11])
-                    {
-                        (lower, upper) = double.IsFinite(z) ? (Math.Min(lower, z), Math.Max(upper, z)) : (lower, upper);
-                    }
-
-                    // A whole part under a cell that is not drawn has its bounds in the block's.
-                    (lower, upper) = whole ? (Math.Min(lower, _lower), Math.Max(upper, _upper)) : (lower, upper);
-                    node.Hole = Vector3.Max(node.Hole, Up(x1 - x0, y1 - y0, upper - lower));
+                    node.Hole = Vector3.Max(node.Hole, SurfaceNode.Up(x1 - x0, y1 - y0, upper - lower));
                 }
 
                 return;
             }
         }
 
-        // The last column and row belong to the next cell, except at the block's end, where the tile may end too.
-        var (left, right) = (Math.Max(i0, _firstColumn), i1 >= _lastColumn ? _lastColumn + 1 : i1);
-        var (first, end) = (Math.Max(j0, _firstRow), j1 >= _lastRow ? _lastRow + 1 : j1);
+        // The last column and row are the next cell's too, which measures them when it is in the block and has no hole.
+        var (left, right) = (Math.Max(i0, _firstColumn), i1 >= _lastColumn || !_whole ? Math.Min(i1, _lastColumn) + 1 : i1);
+        var (first, end) = (Math.Max(j0, _firstRow), j1 >= _lastRow || !_whole ? Math.Min(j1, _lastRow) + 1 : j1);
         var (acrossX, acrossY) = (1 / (x1 - x0), 1 / (y1 - y0));
         var (slope0, slope1) = ((z10 - z00) * acrossX, (z11 - z01) * acrossX);
+        var (rise0, rise1) = (z01 - z00, z11 - z10);
+        if (!double.IsFinite(slope0 + slope1 + rise0 + rise1))
+        {
+            // A corner outside the block is not finite, and the cell is not drawn (SurfaceHoles has its hole); or heights near
+            // the end of double overflow, and no plane can be compared with them.
+            var drawn = double.IsFinite(z00) && double.IsFinite(z10) && double.IsFinite(z01) && double.IsFinite(z11);
+            node.Deviation = drawn ? float.PositiveInfinity : node.Deviation;
+            return;
+        }
+
         var most = 0.0;
         var split = right;
         for (var j = first; j < end; j++)
@@ -259,8 +263,8 @@ internal sealed class SurfaceBlock
 
             var z = _z.AsSpan(((j - _firstRow) * Side) + left - _firstColumn, right - left);
             var x = _x.AsSpan(left, right - left);
-            most = Deviation(z[..(split - left)], x, z00 + (share * (z01 - z00)), slope0, x0, most);
-            most = Deviation(z[(split - left)..], x[(split - left)..], z10 + (share * (z11 - z10)), slope1, x1, most);
+            most = Deviation(z[..(split - left)], x, z00 + (share * rise0), slope0, x0, most);
+            most = Deviation(z[(split - left)..], x[(split - left)..], z10 + (share * rise1), slope1, x1, most);
         }
 
         if (!(_even && i1 - i0 == j1 - j0))
@@ -268,7 +272,7 @@ internal sealed class SurfaceBlock
             most = MeasureSlant(i1, j0, z10, i0, j1, z01, most);
         }
 
-        node.Deviation = Math.Max(node.Deviation, Up(most));
+        node.Deviation = Math.Max(node.Deviation, SurfaceNode.Up(most));
     }
 
     /// <summary>
@@ -337,22 +341,22 @@ internal sealed class SurfaceBlock
         var (left, top) = (tileColumn * Cells * step, tileRow * Cells * step);
         var (right, bottom) = (left + (Cells * step), top + (Cells * step));
         var deviations = node.EdgeDeviations;
-        if (tileRow > 0 && _firstRow < top + step)
+        if (SurfaceHoles.HasNeighbor(_layout, level, tileColumn, tileRow, 0) && _firstRow < top + step)
         {
             deviations[0] = MeasureEdge(level, top, 1, alongColumns: true, deviations[0], ref node);
         }
 
-        if (tileColumn < _layout.TileColumns(level) - 1 && _lastColumn > right - step)
+        if (SurfaceHoles.HasNeighbor(_layout, level, tileColumn, tileRow, 1) && _lastColumn > right - step)
         {
             deviations[1] = MeasureEdge(level, right, -1, alongColumns: false, deviations[1], ref node);
         }
 
-        if (tileRow < _layout.TileRows(level) - 1 && _lastRow > bottom - step)
+        if (SurfaceHoles.HasNeighbor(_layout, level, tileColumn, tileRow, 2) && _lastRow > bottom - step)
         {
             deviations[2] = MeasureEdge(level, bottom, -1, alongColumns: true, deviations[2], ref node);
         }
 
-        if (tileColumn > 0 && _firstColumn < left + step)
+        if (SurfaceHoles.HasNeighbor(_layout, level, tileColumn, tileRow, 3) && _firstColumn < left + step)
         {
             deviations[3] = MeasureEdge(level, left, 1, alongColumns: false, deviations[3], ref node);
         }
@@ -388,13 +392,13 @@ internal sealed class SurfaceBlock
             // The turned cut runs to the kept vertex that the vertex left out moved onto: the first one at the first row and
             // column, the second one at the last.
             var (kept, other) = inward > 0 ? (from, to) : (to, from);
-            most = MeasurePair(new Pair(kept, middle, other, edge, inner, alongColumns), most, ref node);
+            most = MeasurePair(level, new Pair(kept, middle, other, edge, inner, alongColumns), most, ref node);
         }
 
         return most;
     }
 
-    private float MeasurePair(in Pair pair, float edgeMost, ref SurfaceNode node)
+    private float MeasurePair(int level, in Pair pair, float edgeMost, ref SurfaceNode node)
     {
         var (kept, middle, other) = (pair.Kept, pair.Middle, pair.Other);
         double AtVertex(in Pair p, int along, int across) => p.AlongColumns ? At(along, across) : At(across, along);
@@ -403,33 +407,26 @@ internal sealed class SurfaceBlock
         var (alongs, acrosses) = pair.AlongColumns ? (_x, _y) : (_y, _x);
         var (low, high) = (Math.Min(kept, other), Math.Max(kept, other));
         var (near, far) = (Math.Min(pair.Edge, pair.Inner), Math.Max(pair.Edge, pair.Inner));
-        if (!_whole)
+        if (!_whole && level < SurfaceHoles.FirstLevel)
         {
             var (whole, _, lower, upper) = pair.AlongColumns ? Look(low, high, near, far) : Look(near, far, low, high);
-            var zFarInner = AtVertex(pair, other, pair.Inner);
-            var five = (ReadOnlySpan<double>)[zKept, zOther, zApex, zInner, zFarInner];
-            var finite = 0;
-            foreach (var z in five)
-            {
-                if (double.IsFinite(z))
-                {
-                    (lower, upper, finite) = (Math.Min(lower, z), Math.Max(upper, z), finite + 1);
-                }
-            }
-
-            if (!whole || finite < five.Length)
+            if (!whole)
             {
                 // Whichever triangles of a pair with a hole are drawn, a piece of it too much or too little is no larger.
                 if (lower <= upper)
                 {
-                    (lower, upper) = whole ? (Math.Min(lower, _lower), Math.Max(upper, _upper)) : (lower, upper);
                     var (along, across) = (alongs[high] - alongs[low], acrosses[far] - acrosses[near]);
-                    var hole = pair.AlongColumns ? Up(along, across, upper - lower) : Up(across, along, upper - lower);
-                    node.EdgeHole = Vector3.Max(node.EdgeHole, hole);
+                    var (x, y) = pair.AlongColumns ? (along, across) : (across, along);
+                    node.EdgeHole = Vector3.Max(node.EdgeHole, SurfaceNode.Up(x, y, upper - lower));
                 }
 
                 return edgeMost;
             }
+        }
+        else if (!_whole || !(double.IsFinite(zKept) && double.IsFinite(zOther) && double.IsFinite(zApex) && double.IsFinite(zInner)))
+        {
+            // A hole of a pair wider than the block, here or at a corner outside it, is found from all its blocks (SurfaceHoles).
+            return edgeMost;
         }
 
         // At a share of the way from the edge to the apex's row, the wide triangle lies between its two slanted sides and the
@@ -479,7 +476,7 @@ internal sealed class SurfaceBlock
             most = MeasureSide(pair, other, zOther, zApex, most);
         }
 
-        return Math.Max(edgeMost, Up(most));
+        return Math.Max(edgeMost, SurfaceNode.Up(most));
     }
 
     /// <summary>Walks a side of a pair's wide triangle, from its end on the edge to the apex, with its rows rising.</summary>
