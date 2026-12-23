@@ -71,8 +71,9 @@ internal sealed class ViewPictures
 
         if (_job is { } job)
         {
-            // The whole data's picture waits for the view's own.
-            if (job.IsWhole && !job.Is(view, state))
+            // The whole data's picture waits for the view's own. A view's own is always made to its end, one of the whole data
+            // too: a view that moves with every frame, as a growing table's does, would have none otherwise.
+            if (job.IsAside && !job.Is(view, state))
             {
                 job.Painter.Cancel();
             }
