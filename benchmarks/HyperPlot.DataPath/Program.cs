@@ -14,6 +14,8 @@ using HyperPlot.DataPath;
 //   HyperPlot.DataPath allocate --file - [--points N] [--temp /mnt/c/...]
 //   HyperPlot.DataPath touch --file - [--points N] [--temp D:\...]
 //   HyperPlot.DataPath elements --file - [--distribution rect|bar|segment|rule] [--points N] [--workers 8] [--rows-per-unit N] [--bucket-target N]
+//   HyperPlot.DataPath encodings --file - [--distribution uniform|clustered] [--points N] [--workers 8] [--temp D:\...]
+//   HyperPlot.DataPath mean-pictures --file - [--distribution uniform|clustered] [--points N] --temp D:\...\pictures
 //   HyperPlot.DataPath generate-places --file D:\...\places [--distribution uniform|clustered] [--points N] [--seed N]
 //   HyperPlot.DataPath octree --file -|D:\...\places [--distribution uniform|clustered] [--points N] [--seed N] [--workers 8] [--builds 3] [--bucket-target N] [--temp D:\...]
 //   HyperPlot.DataPath append --file - [--points 100000000] [--batch 1000] [--stored-x]
@@ -58,6 +60,12 @@ switch (options.Scene)
         break;
     case "elements":
         ElementScenes.Run(options);
+        break;
+    case "encodings":
+        EncodingScenes.Build(options);
+        break;
+    case "mean-pictures":
+        EncodingScenes.Pictures(options);
         break;
     case "generate-places":
         OctreeScenes.Write(options);

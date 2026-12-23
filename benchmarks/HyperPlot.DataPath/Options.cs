@@ -27,7 +27,7 @@ internal sealed record Options(
         if (args.Length == 0)
         {
             throw new ArgumentException(
-                "Name a scene: generate, hash, build, provisional, cold-frame, generate-points, generate-places, hash-points, spatial, elements, octree, allocate, or append."
+                "Name a scene: generate, hash, build, provisional, cold-frame, generate-points, generate-places, hash-points, spatial, elements, encodings, mean-pictures, octree, allocate, or append."
             );
         }
 

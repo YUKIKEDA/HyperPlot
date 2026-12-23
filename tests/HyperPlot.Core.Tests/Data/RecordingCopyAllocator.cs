@@ -37,26 +37,39 @@ internal sealed class RecordingCopyAllocator : SpatialCopyAllocator
     /// <inheritdoc />
     public override SpatialCopy Allocate(long capacity, ReadOnlySpan<int> valueWidths, bool mapped, string? tempFolder, Func<bool>? stopped = null)
     {
-        Func<bool>? looked =
-            stopped is null || BeforeLook is null
-                ? stopped
-                : () =>
-                {
-                    BeforeLook();
-                    return stopped();
-                };
-        var copy = Failure is null ? base.Allocate(capacity, valueWidths, mapped, tempFolder, looked) : null;
+        var copy = Failure is null ? base.Allocate(capacity, valueWidths, mapped, tempFolder, Looked(stopped)) : null;
+        return Record(new Request(capacity, [.. valueWidths], mapped, tempFolder, copy));
+    }
+
+    /// <inheritdoc />
+    public override SpatialCopy AllocateValues(long capacity, int width, bool mapped, string? tempFolder, Func<bool>? stopped = null)
+    {
+        var copy = Failure is null ? base.AllocateValues(capacity, width, mapped, tempFolder, Looked(stopped)) : null;
+        return Record(new Request(capacity, [width], mapped, tempFolder, copy));
+    }
+
+    private Func<bool>? Looked(Func<bool>? stopped) =>
+        stopped is null || BeforeLook is null
+            ? stopped
+            : () =>
+            {
+                BeforeLook();
+                return stopped();
+            };
+
+    private SpatialCopy Record(Request request)
+    {
         lock (_gate)
         {
-            _requests.Add(new Request(capacity, [.. valueWidths], mapped, tempFolder, copy));
+            _requests.Add(request);
         }
 
-        return copy ?? throw Failure!;
+        return request.Copy ?? throw Failure!;
     }
 
     /// <summary>One request for a copy.</summary>
     /// <param name="Capacity">The number of points.</param>
-    /// <param name="ValueWidths">The bytes of one x and of one y value.</param>
+    /// <param name="ValueWidths">The bytes of one x and of one y value, or of the one value of a copy without the positions.</param>
     /// <param name="Mapped">Whether a temporary file was asked for.</param>
     /// <param name="TempFolder">The folder that was passed.</param>
     /// <param name="Copy">The copy that was made, or <see langword="null"/> when the request threw.</param>

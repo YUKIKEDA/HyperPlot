@@ -344,6 +344,17 @@ public abstract class Column
     internal virtual void ReadChunk(int chunk, int offset, Span<double> destination, long origin) =>
         throw new InvalidOperationException($"A {KindName} has no values to stack.");
 
+    /// <summary>Reads the values of rows in any order, as <see cref="DifferenceAt"/> gives them from the origin 0.</summary>
+    /// <param name="rows">The rows, each in the column.</param>
+    /// <param name="destination">Where the values go: as long as <paramref name="rows"/>.</param>
+    internal virtual void ReadRows(ReadOnlySpan<long> rows, Span<double> destination)
+    {
+        for (var i = 0; i < rows.Length; i++)
+        {
+            destination[i] = DifferenceAt(rows[i], 0);
+        }
+    }
+
     /// <summary>
     /// Gets the bytes of the keys <see cref="ReadKeys"/> writes (row G5b): the element type's size, the passes of a quantile's
     /// radix select. Only a <see cref="Column{T}"/> has keys.

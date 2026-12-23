@@ -218,6 +218,80 @@ public sealed class PlotWorkerPool : IDisposable
     }
 
     /// <summary>
+    /// Starts making the colors and the sizes of the points of a scatter layer in the order of the copy of its index, and
+    /// returns them at once (design §5.5.2 "行 R3d2 のエンコードの列"). Until the first build ends,
+    /// <see cref="WorkerIndex{TSnapshot, TBuild, TJob}.Acquire"/> lends a snapshot that holds nothing.
+    /// </summary>
+    /// <param name="points">The snapshot of the index, which the caller borrows during the call: full, with its density tiles.</param>
+    /// <param name="input">The columns, as long as those of the index, and the scales. Dispose the encodings before the columns.</param>
+    /// <returns>The encodings, which borrow <paramref name="points"/> until they are disposed.</returns>
+    /// <exception cref="ArgumentException">
+    /// There is no column; a column is not as long as those of the index; or a scale is there without its column, or a column
+    /// without its scale.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The snapshot has no copy or no density tiles yet.</exception>
+    /// <exception cref="ObjectDisposedException">The pool was disposed before the call.</exception>
+    internal PointEncodings BuildPointEncodings(SpatialSnapshot points, in PointEncodingInput input) =>
+        BuildPointEncodings(points, input, PointEncodingTuning.Default, SpatialCopyAllocator.Default);
+
+    /// <summary>Starts making the encodings of points with the constants and the allocator that the caller passes: the tests and the benchmarks only.</summary>
+    /// <param name="points">The snapshot of the index.</param>
+    /// <param name="input">The columns and the scales.</param>
+    /// <param name="tuning">The constants of the build.</param>
+    /// <param name="allocator">What makes the memory of the codes.</param>
+    /// <returns>The encodings.</returns>
+    /// <exception cref="ArgumentException">As the other overload; or the rows of a unit are not a power of two, or are more than a chunk.</exception>
+    internal PointEncodings BuildPointEncodings(
+        SpatialSnapshot points,
+        in PointEncodingInput input,
+        PointEncodingTuning tuning,
+        SpatialCopyAllocator allocator
+    )
+    {
+        if (points.Tiles is null)
+        {
+            ThrowHelper.ThrowPointEncodingPointsIncomplete();
+        }
+
+        Column[] columns = (input.Color, input.Size) switch
+        {
+            ({ } color, { } size) when !ReferenceEquals(color, size) => [color, size],
+            ({ } color, _) => [color],
+            (_, { } size) => [size],
+            _ => [],
+        };
+        if (columns.Length == 0)
+        {
+            ThrowHelper.ThrowPointEncodingColumnsMissing();
+        }
+
+        foreach (var column in columns)
+        {
+            if (column.Length != points.Index.X.Length)
+            {
+                ThrowHelper.ThrowPointEncodingColumnsDiffer(points.Index.X.Length, column.Length);
+            }
+        }
+
+        PointEncodings.CheckMap(input.Color, input.Size, input.Map);
+        if (!int.IsPow2(tuning.RowsPerUnit) || tuning.RowsPerUnit > Column.ChunkLength)
+        {
+            ThrowHelper.ThrowSpatialUnitInvalid(tuning.RowsPerUnit);
+        }
+
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var made = new PointEncodings(this, points, input, columns, tuning, allocator);
+        if (!Register(made.Work))
+        {
+            // The pool was disposed while the encodings were made: no worker is left to build them.
+            made.Dispose();
+            throw new ObjectDisposedException(nameof(PlotWorkerPool));
+        }
+
+        return made;
+    }
+
+    /// <summary>
     /// Starts building an index over the elements of a layer and returns it at once (design §3.4 "要素の索引"). Until the first
     /// build ends, <see cref="WorkerIndex{TSnapshot, TBuild, TJob}.Acquire"/> lends a snapshot that holds nothing.
     /// </summary>
