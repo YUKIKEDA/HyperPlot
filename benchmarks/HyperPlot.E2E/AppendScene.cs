@@ -16,7 +16,7 @@ namespace HyperPlot.E2E;
 /// <c>append &lt;uniform|stored|points|numbers&gt; [seconds] [rows an append]</c>; <c>points</c> draws one point layer of 1,000,000 rows at
 /// the start instead, whose index is made again as it grows, and notes its delay without a target (Issue #835 decision 4).
 /// <c>numbers</c> draws it as raw points colored, with nice, and sized by the x that every append widens (Issue #876): it also prints
-/// the frames that lacked points of the layer, and the time to find the scales of the layer that stands by, a stage of the frame.
+/// the frames that lacked points of the layer, those that lacked more than the rows of the last replacement, and the time to find the scales of the layer that stands by, a stage of the frame.
 /// </summary>
 internal static class AppendScene
 {
@@ -86,7 +86,9 @@ internal static class AppendScene
         var (cpu, interval, still, labelled) = (new List<double>(total), new List<double>(total), new List<double>(total), new List<double>(total));
         var (labels, texts, skipped, missed, idle, unsteady, late) = (0, 0, 0, 0, 0, 0, 0);
         var tried = new List<double>(total);
-        var (ahead, lacking, lackingFrom, replaced, drawn) = (new List<double>(total), 0, 0L, 0, 0L);
+        var (ahead, lacking, lackingFrom, lackingOld, replaced) = (new List<double>(total), 0, 0L, 0, 0);
+        var (drawn, before, views) = (0L, 0L, new List<string>());
+        var seenTo = 0.0;
         var load = MachineLoad.Now();
         var collections = GC.CollectionCount(0);
         long previous = 0;
@@ -140,8 +142,21 @@ internal static class AppendScene
                                 ahead.Add(engine.Plan.AheadTicks * 1e6 / Stopwatch.Frequency);
                             }
 
-                            (replaced, drawn) = (replaced + (drawn != 0 && frames[^1].Rows != drawn ? 1 : 0), frames[^1].Rows);
-                            if (numbers && PointsThere(engine.Plan) < drawn)
+                            if (frames[^1].Rows != drawn)
+                            {
+                                (replaced, before, drawn) = (replaced + (drawn != 0 ? 1 : 0), drawn, frames[^1].Rows);
+                            }
+
+                            var there = numbers ? PointsThere(engine.Plan) : drawn;
+                            var view = engine.Plan.Guides.PanelAt(0).X.FinalDomain;
+                            if (there < drawn && views.Count < 8)
+                            {
+                                views.Add($"rows {before} -> {drawn}, there {there}, x to {seenTo:F3} -> {view.Origin + view.Upper:F3}");
+                            }
+
+                            seenTo = view.Origin + view.Upper;
+                            lackingOld += there < before ? 1 : 0;
+                            if (there < drawn)
                             {
                                 (lacking, lackingFrom) = (lacking + 1, lackingFrom == 0 ? drawn : lackingFrom);
                             }
@@ -246,7 +261,10 @@ internal static class AppendScene
         if (numbers)
         {
             Console.WriteLine($"scales_ahead_us: {LeadScene.Stats(ahead)} frames={ahead.Count}");
-            Console.WriteLine($"frames_lacking_points={lacking} of {cpu.Count} first_at_rows={lackingFrom} replacements={replaced}");
+            Console.WriteLine(
+                $"frames_lacking_points={lacking} of {cpu.Count} first_at_rows={lackingFrom} lacking_old_rows={lackingOld} replacements={replaced}"
+            );
+            views.ForEach(Console.WriteLine);
         }
 
         Console.WriteLine($"gpu_frame_ms: {LeadScene.Stats(gpu)} timed={timed.Length} of {frames.Count - Warmup}");
