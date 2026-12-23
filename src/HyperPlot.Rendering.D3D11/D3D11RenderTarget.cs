@@ -22,6 +22,9 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
     private ID3D11Texture2D* _sums;
     private ID3D11RenderTargetView* _sumsView;
     private ID3D11ShaderResourceView* _sumsResourceView;
+    private ID3D11Texture2D* _depth;
+    private ID3D11DepthStencilView* _depthView;
+    private ID3D11ShaderResourceView* _depthResourceView;
     private bool _disposed;
 
     internal D3D11RenderTarget(D3D11Backend backend, RenderTargetDescription description)
@@ -103,6 +106,32 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
     /// <summary>Gets a value indicating whether the sums have been made, for the tests that they are made only when needed.</summary>
     internal bool HasSums => _sums != null;
 
+    /// <summary>
+    /// Gets the depth texture as a depth view, made the first time a command that tests depth is drawn (design §5.3 "深度", row
+    /// K1b), so that a target of two-dimensional plots alone takes no memory for it.
+    /// </summary>
+    internal ID3D11DepthStencilView* DepthView
+    {
+        get
+        {
+            EnsureDepth();
+            return _depthView;
+        }
+    }
+
+    /// <summary>Gets the depth texture as a shader resource, for the lines whose samples are an unordered view.</summary>
+    internal ID3D11ShaderResourceView* DepthResourceView
+    {
+        get
+        {
+            EnsureDepth();
+            return _depthResourceView;
+        }
+    }
+
+    /// <summary>Gets a value indicating whether the depth texture has been made, for the tests that it is made only when needed.</summary>
+    internal bool HasDepth => _depth != null;
+
     /// <inheritdoc />
     public void Clear(Color color)
     {
@@ -119,6 +148,10 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
             a / 255f,
         };
         _backend.Context->ClearRenderTargetView(_view, rgba);
+        if (_depthView != null)
+        {
+            _backend.Context->ClearDepthStencilView(_depthView, (uint)D3D11_CLEAR_FLAG.D3D11_CLEAR_DEPTH, 1, 0);
+        }
     }
 
     /// <inheritdoc />
@@ -163,6 +196,44 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
         finally
         {
             context->Unmap((ID3D11Resource*)_staging, 0);
+        }
+    }
+
+    /// <summary>
+    /// Reads the depth of every pixel, top row first, for the tests and the measurements of the depth (row K1b): 1 where nothing
+    /// wrote. Makes a staging texture for the call and waits for the GPU.
+    /// </summary>
+    internal void ReadDepth(Span<float> destination)
+    {
+        ThrowIfDisposed();
+        var (width, height) = (Description.Width, Description.Height);
+        using var frame = _backend.BeginSending();
+        EnsureDepth();
+        D3D11_TEXTURE2D_DESC description;
+        _depth->GetDesc(&description);
+        description.Usage = D3D11_USAGE.D3D11_USAGE_STAGING;
+        description.BindFlags = 0;
+        description.CPUAccessFlags = (uint)D3D11_CPU_ACCESS_FLAG.D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* staging;
+        _backend.Check(_backend.Device->CreateTexture2D(&description, null, &staging), "CreateTexture2D");
+        try
+        {
+            var context = _backend.Context;
+            context->CopyResource((ID3D11Resource*)staging, (ID3D11Resource*)_depth);
+            D3D11_MAPPED_SUBRESOURCE mapped;
+            _backend.Check(context->Map((ID3D11Resource*)staging, 0, D3D11_MAP.D3D11_MAP_READ, 0, &mapped), "Map");
+
+            // The mapped rows are RowPitch bytes apart and hold width floats each; the spans bound every read.
+            for (var y = 0; y < height; y++)
+            {
+                new ReadOnlySpan<float>((byte*)mapped.pData + ((nint)y * (nint)mapped.RowPitch), width).CopyTo(destination.Slice(y * width, width));
+            }
+
+            context->Unmap((ID3D11Resource*)staging, 0);
+        }
+        finally
+        {
+            _ = staging->Release();
         }
     }
 
@@ -234,6 +305,9 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
     /// <summary>Releases the textures; the description stays, so that the backend can make them again.</summary>
     public void ReleaseResources()
     {
+        Release(ref _depthResourceView);
+        Release(ref _depthView);
+        Release(ref _depth);
         Release(ref _sumsResourceView);
         Release(ref _sumsView);
         Release(ref _sums);
@@ -331,6 +405,66 @@ internal sealed unsafe class D3D11RenderTarget : IRenderTarget, IDeviceResource
         _sumsResourceView = view;
         var zero = stackalloc float[4];
         _backend.Context->ClearRenderTargetView(_sumsView, zero);
+    }
+
+    /// <summary>
+    /// Makes the depth texture the first time it is needed on this target, and again after a loss: 4 bytes a pixel, cleared
+    /// to the farthest depth, 1. Its format is typeless, so that it is a <c>D32_FLOAT</c> depth view and an <c>R32_FLOAT</c>
+    /// shader resource.
+    /// </summary>
+    private void EnsureDepth()
+    {
+        if (_depth != null)
+        {
+            return;
+        }
+
+        var device = _backend.Device;
+        var description = new D3D11_TEXTURE2D_DESC
+        {
+            Width = (uint)Description.Width,
+            Height = (uint)Description.Height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = DXGI_FORMAT.DXGI_FORMAT_R32_TYPELESS,
+            SampleDesc = new DXGI_SAMPLE_DESC(1, 0),
+            Usage = D3D11_USAGE.D3D11_USAGE_DEFAULT,
+            BindFlags = (uint)(D3D11_BIND_FLAG.D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE),
+        };
+        var depthDescription = new D3D11_DEPTH_STENCIL_VIEW_DESC
+        {
+            Format = DXGI_FORMAT.DXGI_FORMAT_D32_FLOAT,
+            ViewDimension = D3D11_DSV_DIMENSION.D3D11_DSV_DIMENSION_TEXTURE2D,
+        };
+        var resourceDescription = new D3D11_SHADER_RESOURCE_VIEW_DESC
+        {
+            Format = DXGI_FORMAT.DXGI_FORMAT_R32_FLOAT,
+            ViewDimension = D3D_SRV_DIMENSION.D3D11_SRV_DIMENSION_TEXTURE2D,
+        };
+        resourceDescription.Texture2D.MipLevels = 1;
+
+        // Set together at the end: a failure leaves none, and the next draw makes them all.
+        ID3D11Texture2D* depth = null;
+        ID3D11DepthStencilView* view = null;
+        ID3D11ShaderResourceView* resourceView = null;
+        try
+        {
+            _backend.Check(device->CreateTexture2D(&description, null, &depth), "CreateTexture2D");
+            _backend.Check(device->CreateDepthStencilView((ID3D11Resource*)depth, &depthDescription, &view), "CreateDepthStencilView");
+            _backend.Check(device->CreateShaderResourceView((ID3D11Resource*)depth, &resourceDescription, &resourceView), "CreateShaderResourceView");
+        }
+        catch
+        {
+            Release(ref resourceView);
+            Release(ref view);
+            Release(ref depth);
+            throw;
+        }
+
+        _depth = depth;
+        _depthView = view;
+        _depthResourceView = resourceView;
+        _backend.Context->ClearDepthStencilView(_depthView, (uint)D3D11_CLEAR_FLAG.D3D11_CLEAR_DEPTH, 1, 0);
     }
 
     private static void Release<T>(ref T* pointer)

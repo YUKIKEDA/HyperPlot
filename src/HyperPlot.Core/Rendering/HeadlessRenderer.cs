@@ -38,7 +38,7 @@ public sealed class HeadlessRenderer : IDisposable
         Scale = scale;
         _backend = backend;
         _pool = pool;
-        _target = backend.CreateRenderTarget(new RenderTargetDescription(width, height));
+        _target = backend.CreateRenderTarget(new RenderTargetDescription(width, height, DepthFormat.Float32));
     }
 
     /// <summary>Gets the width in physical pixels.</summary>
@@ -620,7 +620,7 @@ public sealed class HeadlessRenderer : IDisposable
         if (width != Width || height != Height)
         {
             // The new target first: if it fails, the renderer keeps the old one and its size.
-            var target = _backend.CreateRenderTarget(new RenderTargetDescription(width, height));
+            var target = _backend.CreateRenderTarget(new RenderTargetDescription(width, height, DepthFormat.Float32));
             _target.Dispose();
             _target = target;
             _kept?.Dispose();

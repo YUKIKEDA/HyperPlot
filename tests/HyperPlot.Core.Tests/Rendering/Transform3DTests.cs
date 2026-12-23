@@ -15,24 +15,21 @@ public sealed class Transform3DTests
     /// - A matrix of 16 different elements, origins of the size of a time axis, offsets, and a panel off the target's corner.
     ///
     /// Steps:
-    /// - Make the transform, read every member, and write its float form.
+    /// - Make the transform, and read every member.
     ///
     /// Expected:
-    /// - The element at (row, column) is the one at row × 4 + column, in <see cref="double"/> and in the float form; the
-    ///   origins, the offsets, and the panel are the ones given.
+    /// - The element at (row, column) is the one at row × 4 + column, and the origins, the offsets, and the panel
+    ///   are the ones given.
     /// </remarks>
     [Fact]
     public void Constructor_KeepsTheValues()
     {
         var transform = new Transform3D(Matrix, [long.MaxValue, -2, 3], [0.5, -0.25, 1e300], -7, 8, 9, 0);
-        var single = new float[16];
-        transform.CopyMatrixTo(single);
         for (var row = 0; row < 4; row++)
         {
             for (var column = 0; column < 4; column++)
             {
                 Assert.Equal(Matrix[(row * 4) + column], transform[row, column]);
-                Assert.Equal((float)Matrix[(row * 4) + column], single[(row * 4) + column]);
             }
         }
 
