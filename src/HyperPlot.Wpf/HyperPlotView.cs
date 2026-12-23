@@ -353,7 +353,7 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
         }
 
         // A view shown again at the size it had asks for nothing new; a frame wanted while it was empty is drawn now.
-        if (_wanted || _polling)
+        if (NeedsTick)
         {
             Hook();
         }
@@ -731,7 +731,7 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
         SpecChangedForSummary();
 
         // A frame wanted before a null spec left the tick: the engine asks once until it draws, so a new spec asks nothing.
-        if (_wanted || _polling)
+        if (NeedsTick)
         {
             Hook();
         }
@@ -748,7 +748,7 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
         _source = PresentationSource.FromVisual(this) as HwndSource;
         _source?.AddHook(WndProc);
         UpdateSize();
-        if (_wanted || _polling)
+        if (NeedsTick)
         {
             Hook();
         }
@@ -760,7 +760,7 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
     /// </summary>
     private void OnVisibleChanged()
     {
-        if (IsVisible && (_wanted || _polling))
+        if (IsVisible && NeedsTick)
         {
             Hook();
         }
@@ -774,6 +774,9 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
         _source?.RemoveHook(WndProc);
         _source = null;
     }
+
+    // A table that grows is looked at in the tick (design §3.5): nothing else tells that rows came.
+    private bool NeedsTick => _wanted || _polling || Engine.DrawsAppendableTable;
 
     // Through the dispatcher's resources, whatever backend the view draws with: they count the Rendering events before every
     // hooked view's handler (design §8.4 "印のある使い手").
@@ -802,13 +805,20 @@ public sealed partial class HyperPlotView : FrameworkElement, IDisposable
 
     /// <summary>
     /// What WPF's rendering tick does: draws the frame wanted or shows the copy that waits; a tick that finds neither stops
-    /// waiting for the tick. While frames keep coming the view stays subscribed, since each subscription allocates WPF's
-    /// handler list; the cost is one tick with nothing to do after the last frame.
+    /// waiting for the tick, unless the view draws a table that grows. While frames keep coming the view stays subscribed,
+    /// since each subscription allocates WPF's handler list; the cost is one tick with nothing to do after the last frame.
     /// </summary>
     /// <param name="tick">The mark of WPF's display tick, as <see cref="Render"/> takes it; null for none.</param>
     internal void Tick(TimeSpan? tick = null)
     {
-        if (!_wanted && !_polling)
+        // The rows of a table that grows are looked for here, and drawn in the same tick (design §3.5, §7.2): the engine asks
+        // for the frame, which sets _wanted.
+        if (!_disposed && Engine.DrawsAppendableTable)
+        {
+            _ = Engine.CheckRows();
+        }
+
+        if (!NeedsTick)
         {
             Unhook();
             return;

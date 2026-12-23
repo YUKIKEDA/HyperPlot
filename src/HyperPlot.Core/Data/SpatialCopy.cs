@@ -35,11 +35,11 @@ internal sealed unsafe partial class SpatialCopy : IDisposable
     private bool _pointerAcquired;
     private int _disposed;
 
-    private SpatialCopy(long capacity, ReadOnlySpan<int> valueWidths)
+    private SpatialCopy(long capacity, int[] widths)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         Capacity = capacity;
-        _widths = [.. valueWidths, PositionWidthFor(capacity)];
+        _widths = widths;
         _regions = new nint[_widths.Length];
         try
         {
@@ -56,7 +56,7 @@ internal sealed unsafe partial class SpatialCopy : IDisposable
         }
     }
 
-    private SpatialCopy(long capacity, ReadOnlySpan<int> valueWidths, string folder, SpatialCopyAllocator.TempFileKind kind, Func<bool>? stopped)
+    private SpatialCopy(long capacity, int[] widths, string folder, SpatialCopyAllocator.TempFileKind kind, Func<bool>? stopped)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         if (kind == SpatialCopyAllocator.TempFileKind.None)
@@ -65,7 +65,7 @@ internal sealed unsafe partial class SpatialCopy : IDisposable
         }
 
         Capacity = capacity;
-        _widths = [.. valueWidths, PositionWidthFor(capacity)];
+        _widths = widths;
         _regions = new nint[_widths.Length];
         Span<long> offsets = stackalloc long[_widths.Length];
         long size = 0;
@@ -174,7 +174,13 @@ internal sealed unsafe partial class SpatialCopy : IDisposable
     /// <param name="capacity">The number of points: positive.</param>
     /// <param name="valueWidths">The bytes of one value of each axis.</param>
     /// <returns>The copy. Its contents are not set.</returns>
-    public static SpatialCopy Allocate(long capacity, ReadOnlySpan<int> valueWidths) => new(capacity, valueWidths);
+    public static SpatialCopy Allocate(long capacity, ReadOnlySpan<int> valueWidths) => new(capacity, [.. valueWidths, PositionWidthFor(capacity)]);
+
+    /// <summary>Allocates a copy in native memory of one region of values, without the original positions.</summary>
+    /// <param name="capacity">The number of points: positive.</param>
+    /// <param name="width">The bytes of one value.</param>
+    /// <returns>The copy. Its contents are not set.</returns>
+    public static SpatialCopy AllocateValues(long capacity, int width) => new(capacity, [width]);
 
     /// <summary>Creates a temporary file of the copy's size in a folder and maps it with one view.</summary>
     /// <param name="capacity">The number of points: positive.</param>
@@ -195,7 +201,22 @@ internal sealed unsafe partial class SpatialCopy : IDisposable
         string folder,
         SpatialCopyAllocator.TempFileKind kind,
         Func<bool>? stopped = null
-    ) => new(capacity, valueWidths, folder, kind, stopped);
+    ) => new(capacity, [.. valueWidths, PositionWidthFor(capacity)], folder, kind, stopped);
+
+    /// <summary>As <see cref="Map"/>, for one region of values without the original positions.</summary>
+    /// <param name="capacity">The number of points: positive.</param>
+    /// <param name="width">The bytes of one value.</param>
+    /// <param name="folder">The folder of the file.</param>
+    /// <param name="kind">How this operating system keeps the file from outliving the process.</param>
+    /// <param name="stopped">As in <see cref="Map"/>.</param>
+    /// <returns>The copy. Its contents are not set.</returns>
+    public static SpatialCopy MapValues(
+        long capacity,
+        int width,
+        string folder,
+        SpatialCopyAllocator.TempFileKind kind,
+        Func<bool>? stopped = null
+    ) => new(capacity, [width], folder, kind, stopped);
 
     /// <summary>Returns the bytes of one element of a region.</summary>
     /// <param name="region">The region.</param>

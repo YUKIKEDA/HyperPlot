@@ -57,6 +57,9 @@ internal abstract class SpatialIndex : WorkerIndex<SpatialSnapshot, SpatialBuild
     /// </summary>
     internal int LeafCapacity => _tuning.LeafCapacity;
 
+    /// <summary>Gets the bytes of the values of one row in the two columns, which requirement P-8 measures the index against.</summary>
+    internal int RowBytes => _shape.XBytes + _shape.YBytes;
+
     /// <summary>
     /// Gets the first exception a worker's read of a page of the index's snapshots threw (design §5.5.2 "読みの例外", row
     /// R3b2), or <see langword="null"/>: the layer that draws the index fails, as for a build's <see cref="WorkerIndex{TSnapshot, TBuild, TJob}.Fault"/>.
@@ -138,7 +141,7 @@ internal abstract class SpatialIndex : WorkerIndex<SpatialSnapshot, SpatialBuild
                 build.BeginUnits(next, SpatialJob.PublishFull);
                 break;
             case SpatialJob.Density:
-                build.LayDensity(build.Density!);
+                build.LayLevel(build.Density!.Levels);
                 build.BeginUnits(next, SpatialJob.EndDensityLevel);
                 break;
             default:
@@ -203,9 +206,9 @@ internal abstract class SpatialIndex : WorkerIndex<SpatialSnapshot, SpatialBuild
             case SpatialJob.PlanDensity:
                 var bytes = (build.End - build.Start) * (_shape.XBytes + _shape.YBytes);
                 build.Density = new DensityBuilder(build.Full!, _tuning.DensitySplit, _tuning.RowsPerUnit, bytes, _tuning.TotalShare);
-                return build.Density.NextLevel() ? SpatialJob.Density : SpatialJob.PublishDensity;
+                return build.Density.Levels.NextLevel() ? SpatialJob.Density : SpatialJob.PublishDensity;
             case SpatialJob.EndDensityLevel:
-                return build.Density!.NextLevel() ? SpatialJob.Density : SpatialJob.PublishDensity;
+                return build.Density!.Levels.NextLevel() ? SpatialJob.Density : SpatialJob.PublishDensity;
             default:
                 PublishDensity(build);
                 return null;

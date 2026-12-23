@@ -119,6 +119,74 @@ public sealed class M4Tests
     }
 
     /// <summary>
+    /// The position of a boundary in a part of a stored X (design §5.5.1) is the first row a loop over the part finds, however
+    /// uneven the values are: the search starts from an even spacing and widens.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Columns of 3,000 non-decreasing doubles: even steps, equal runs, a jump of 1e12 near an end, squares, and infinite
+    ///   ends. Parts of the rows from the whole down to 0 and 1 row.
+    ///
+    /// Steps:
+    /// - Search boundaries at values of the column, just above and below them, and outside it.
+    ///
+    /// Expected:
+    /// - Each time the least row of the part with x ≥ the boundary, or the part's end.
+    /// </remarks>
+    [Theory]
+    [InlineData("even")]
+    [InlineData("runs")]
+    [InlineData("jump at the start")]
+    [InlineData("jump at the end")]
+    [InlineData("squares")]
+    [InlineData("infinite ends")]
+    public void LowerBound_InAPart_IsTheFirstRowALoopFinds(string pattern)
+    {
+        var values = new double[3_000];
+        for (var i = 0; i < values.Length; i++)
+        {
+            values[i] = pattern switch
+            {
+                "runs" => i / 700,
+                "jump at the start" => i < 3 ? i : 1e12 + i,
+                "jump at the end" => i < 2_990 ? i : 1e12 + i,
+                "squares" => (double)i * i,
+                "infinite ends" => i switch
+                {
+                    < 5 => double.NegativeInfinity,
+                    > 2_900 => double.PositiveInfinity,
+                    _ => i,
+                },
+                _ => i * 0.25,
+            };
+        }
+
+        using var column = Column.Wrap(values);
+        var x = new M4.ColumnX<double>(column, 0);
+        foreach (var (low, high) in ((int, int)[])[(1, 3_000), (0, 2_999), (4, 2_950), (1_000, 1_001), (1_000, 1_000), (7, 40), (2_980, 3_000)])
+        {
+            for (var i = 0; i < values.Length; i += 13)
+            {
+                if (!double.IsFinite(values[i]))
+                {
+                    continue;
+                }
+
+                foreach (var boundary in (double[])[values[i], Math.BitIncrement(values[i]), Math.BitDecrement(values[i]), values[i] + 0.4, -1, 1e13])
+                {
+                    var expected = low;
+                    while (expected < high && values[expected] < boundary)
+                    {
+                        expected++;
+                    }
+
+                    Assert.Equal(expected, x.LowerBound(boundary, low, high));
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Bad arguments throw the exceptions design §5.5.1 names.
     /// </summary>
     /// <remarks>

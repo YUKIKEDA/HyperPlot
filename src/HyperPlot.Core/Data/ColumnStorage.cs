@@ -1,4 +1,5 @@
 using System.IO.MemoryMappedFiles;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace HyperPlot;
@@ -31,6 +32,12 @@ internal abstract class ColumnStorage<T> : IDisposable
     /// <summary>Returns the chunk's elements. The column has checked the index and computed the length.</summary>
     public abstract ReadOnlySpan<T> GetChunk(int chunkIndex, int length);
 
+    /// <summary>
+    /// Returns the first element when all the elements of the column follow each other in memory, or a null reference. A read of
+    /// rows in any order needs no chunk for each of them then.
+    /// </summary>
+    public virtual ref readonly T Contiguous() => ref Unsafe.NullRef<T>();
+
     public abstract void Dispose();
 }
 
@@ -40,6 +47,8 @@ internal sealed class ManagedColumnStorage<T>(ReadOnlyMemory<T> values) : Column
     public override ColumnStorageKind Kind => ColumnStorageKind.Managed;
 
     public override ReadOnlySpan<T> GetChunk(int chunkIndex, int length) => values.Span.Slice(chunkIndex << Column.ChunkShift, length);
+
+    public override ref readonly T Contiguous() => ref MemoryMarshal.GetReference(values.Span);
 
     /// <summary>Leaves the wrapped memory as it is; the caller owns it.</summary>
     public override void Dispose() { }
@@ -122,6 +131,8 @@ internal sealed unsafe class PointerColumnStorage<T>(T* first) : ColumnStorage<T
         return new ReadOnlySpan<T>(first + ((long)chunkIndex << Column.ChunkShift), length);
     }
 
+    public override ref readonly T Contiguous() => ref *first;
+
     /// <summary>Leaves the wrapped memory as it is; the caller owns it.</summary>
     public override void Dispose() { }
 }
@@ -176,6 +187,17 @@ internal sealed unsafe class MappedColumnStorage<T> : ColumnStorage<T>
         // The column checked chunkIndex and computed length from Length, and the view covers Length values. The pointer
         // lives until Dispose, which the contract of Column<T> keeps from running beside a read.
         return new ReadOnlySpan<T>(first + (((long)chunkIndex << Column.ChunkShift) * sizeof(T)), length);
+    }
+
+    public override ref readonly T Contiguous()
+    {
+        var first = _first;
+        if (first == null)
+        {
+            ThrowHelper.ThrowColumnDisposed();
+        }
+
+        return ref *(T*)first;
     }
 
     public override void Dispose()

@@ -161,6 +161,7 @@ internal abstract class LayerPlan
         : Stacks(PositionOf(spec))
             ? spec is BarLayerSpec { X.Column: CategoricalColumn } bar ? new StackedCategoryBarPlan(bar, rows)
                 : new StackedSeriesPlan(spec, build, rows)
+        : GroupPlan.GroupOf(spec) is not null ? new GroupPlan(spec, build, rows)
         : SplitPlan.Splits(spec) ? new SplitPlan(spec, build, rows)
         : CreateGeom(spec, build, rows);
 
@@ -394,17 +395,6 @@ internal abstract class LayerPlan
                 }
 
                 break;
-            case RectLayerSpec r:
-                // 2D bins draw a rect a cell with values, bounded when the bins are chosen (row G5c).
-                if (r.Stat is not Bin2DStatSpec)
-                {
-                    CheckCount(r.XMin.Column.Length, index);
-                }
-
-                break;
-            case SegmentLayerSpec s:
-                CheckCount(s.X.Column.Length, index);
-                break;
             case TextLayerSpec t:
                 ValidateText(data, t, index);
                 break;
@@ -421,6 +411,7 @@ internal abstract class LayerPlan
         }
 
         ValidateColor(data, layer, index, buffer);
+        ValidateGroup(data, layer, index);
         ValidatePosition(layer, index);
         ValidateStat(layer, index);
     }
@@ -802,14 +793,14 @@ internal abstract class LayerPlan
                 if (categories.CategoryCount > MaxCategories)
                 {
                     throw new ArgumentException(
-                        $"The {name} column \"{data.GetName(reference.Index)}\" of layer {index} has {categories.CategoryCount} categories; a layer is split into at most {MaxCategories} (design §4.1). Data of more categories is drawn as a density (row R3g)."
+                        $"The {name} column \"{data.GetName(reference.Index)}\" of layer {index} has {categories.CategoryCount} categories; a color channel splits a layer into at most {MaxCategories} (design §4.1).{(layer is LineLayerSpec or StepLayerSpec ? " A line or a step of more series takes them in its Group, in one look." : string.Empty)}"
                     );
                 }
 
                 if (CategoricalX(layer) is { } x && (long)categories.CategoryCount * x.CategoryCount > MaxCategoryCells)
                 {
                     throw new ArgumentException(
-                        $"Layer {index} splits {x.CategoryCount} categories of x by {categories.CategoryCount} of {name}; the cells of bars, error bars, rules, lines, and steps over categories split by color hold at most {MaxCategoryCells} (2^24) of them (design §5.5.3). Data of more is drawn as a density (row R3g)."
+                        $"Layer {index} splits {x.CategoryCount} categories of x by {categories.CategoryCount} of {name}; the cells of bars, error bars, rules, lines, and steps over categories split by color hold at most {MaxCategoryCells} (2^24) of them (design §5.5.3)."
                     );
                 }
             }
@@ -863,6 +854,41 @@ internal abstract class LayerPlan
     }
 
     /// <summary>
+    /// Throws unless a line's or a step's group is one row R3g draws (design §4.1): a categorical column of the table, whose
+    /// columns have one length, of any number of categories, on a layer without a stat.
+    /// </summary>
+    private static void ValidateGroup(DataTable data, LayerSpec layer, int index)
+    {
+        if (GroupPlan.GroupOf(layer) is not { } reference)
+        {
+            return;
+        }
+
+        CheckReference(data, reference, index, "Group");
+        if (reference.Column is not CategoricalColumn groups)
+        {
+            throw new ArgumentException(
+                $"The Group column \"{data.GetName(reference.Index)}\" of layer {index} is a {reference.Column.KindName}; a layer is split into series by a CategoricalColumn (design §4.1)."
+            );
+        }
+
+        if (layer.Stat is not null)
+        {
+            throw new ArgumentException(
+                $"Layer {index} has a Group and a {layer.Stat.GetType().Name}; a stat's groups are the categories of its ColorBy (design §4.1)."
+            );
+        }
+
+        // A hit numbers a pair of a color and a group in an int (design §6.3).
+        if (layer.ColorBy is { Column: CategoricalColumn colors } && (long)colors.CategoryCount * groups.CategoryCount > int.MaxValue)
+        {
+            throw new ArgumentException(
+                $"Layer {index} splits {colors.CategoryCount} categories of ColorBy by {groups.CategoryCount} of Group; their pairs are numbered up to {int.MaxValue} (design §6.3)."
+            );
+        }
+    }
+
+    /// <summary>
     /// Returns whether a layer's node, over the same kind, names other columns or another geom (design §4.8): the
     /// "data" stage.
     /// </summary>
@@ -893,6 +919,12 @@ internal abstract class LayerPlan
         // A color column splits the layer or colors its elements (design §4.8, row G7c): another one, or a split layer's
         // outline coming or going, makes its parts again.
         if (before.ColorBy != after.ColorBy || before.FillBy != after.FillBy)
+        {
+            return true;
+        }
+
+        // A group column splits the layer (row R3g).
+        if (GroupPlan.GroupOf(before) != GroupPlan.GroupOf(after))
         {
             return true;
         }
@@ -1024,58 +1056,63 @@ internal abstract class LayerPlan
     internal virtual int HitWidth => 1;
 
     // The line the layer drew last, on the screen, for a selection's highlight (row I3a): a line, a step, an area's outline.
-    private Vector2[] _drawn = [];
-    private int _drawnCount;
-    private LineStyle _drawnStyle;
+    private KeptLines? _kept;
+
+    /// <summary>
+    /// Gets or sets where the layer keeps its line when it is a series of a grouped layer (row R3g): the series share one, so
+    /// that thousands of them hold no buffer each. Null for a layer that keeps its own.
+    /// </summary>
+    internal KeptLines? SharedLines { get; set; }
 
     /// <summary>
     /// Records the layer's line again over the plot, twice as wide, for a selection's highlight (design §6.4, row I3a, Issue
     /// #364 Decision 5): the caller clips it to the selected x range. A layer that keeps no line draws nothing.
     /// </summary>
-    internal virtual void Highlight(RenderList list)
-    {
-        if (_drawnCount > 1)
-        {
-            list.DrawPolyline(_drawn.AsSpan(0, _drawnCount), _drawnStyle with { Width = _drawnStyle.Width * 2 });
-        }
-    }
+    internal virtual void Highlight(RenderList list) => _kept?.Draw(list);
 
     /// <summary>Keeps the line the layer drew, given along and across, as the screen has it (row I3a).</summary>
     protected void KeepLine(ReadOnlySpan<Vector2> line, in LineStyle style, bool flipped)
     {
-        Ensure(ref _drawn, line.Length);
+        var lines = Lines();
+        var kept = lines.Space(line.Length);
         for (var i = 0; i < line.Length; i++)
         {
-            _drawn[i] = flipped ? new Vector2(line[i].Y, line[i].X) : line[i];
+            kept[i] = flipped ? new Vector2(line[i].Y, line[i].X) : line[i];
         }
 
-        (_drawnCount, _drawnStyle) = (line.Length, style);
+        lines.Add(line.Length, style);
     }
 
     /// <summary>Keeps a series' line from its M4 points mapped to pixels, a break where the points break (row I3a).</summary>
     protected void KeepLine(ReadOnlySpan<M4Point> points, ReadOnlySpan<double> xs, ReadOnlySpan<double> ys, in LineStyle style, bool flipped)
     {
-        Ensure(ref _drawn, (2 * points.Length) + 1);
+        var lines = Lines();
+        var kept = lines.Space((2 * points.Length) + 1);
         var count = 0;
         for (var i = 0; i < points.Length; i++)
         {
             if (points[i].BreakBefore)
             {
-                _drawn[count++] = new Vector2(float.NaN);
+                kept[count++] = new Vector2(float.NaN);
             }
 
-            _drawn[count++] = flipped ? new Vector2((float)ys[i], (float)xs[i]) : new Vector2((float)xs[i], (float)ys[i]);
+            kept[count++] = flipped ? new Vector2((float)ys[i], (float)xs[i]) : new Vector2((float)xs[i], (float)ys[i]);
         }
 
-        (_drawnCount, _drawnStyle) = (count, style);
+        lines.Add(count, style);
     }
 
-    private static void Ensure(ref Vector2[] buffer, int length)
+    /// <summary>Returns where the line goes: after the other series', or in place of the layer's last one.</summary>
+    private KeptLines Lines()
     {
-        if (buffer.Length < length)
+        if (SharedLines is { } shared)
         {
-            Array.Resize(ref buffer, Math.Max(length, buffer.Length * 2));
+            return shared;
         }
+
+        _kept ??= new KeptLines();
+        _kept.Clear();
+        return _kept;
     }
 
     /// <summary>
@@ -1381,7 +1418,8 @@ internal abstract class LayerPlan
             throw new ArgumentException($"A {channel} of layer {layer} is the default reference, which names no column.");
         }
 
-        if (!ReferenceEquals(reference.TableOrNull, data))
+        // A layer over a table that grows may have a pin of its own (design §4.8 "伸びる表").
+        if (!ReferenceEquals(reference.TableOrNull?.Origin, data.Origin))
         {
             throw new ArgumentException($"A {channel} column of layer {layer} belongs to another table than the spec's Data.");
         }
@@ -1525,33 +1563,7 @@ internal abstract class LayerPlan
             );
         }
 
-        // The rows before a split: a layer split into many small parts would map every row each frame (design §5.5.2). A
-        // layer of any number of rows past 131,072 is drawn from its indexes (row R3b1).
-        var rows = point.X.Column.Length;
-        ValidateMarkerChannels(data, point, index, rows);
-        if (rows <= MaxElements)
-        {
-            return;
-        }
-
-        if (point.ColorBy is { Column: not CategoricalColumn })
-        {
-            throw new InvalidOperationException(
-                $"Layer {index} has {rows} points colored one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d colors the points of a larger layer."
-            );
-        }
-
-        // The index is built over the stored values of both columns, or over the numbers of a categorical x (row R3e1).
-        if (point.X.Column is CategoricalColumn categories)
-        {
-            CheckIndexedCategories(categories.CategoryCount, rows, index);
-        }
-        else
-        {
-            CheckStored(data, point.X, index, "the x of a point layer of more than 131,072 rows");
-        }
-
-        CheckStored(data, point.Y, index, "the y of a point layer of more than 131,072 rows");
+        ValidateMarkerChannels(data, point, index, point.X.Column.Length);
     }
 
     /// <summary>
@@ -1609,13 +1621,75 @@ internal abstract class LayerPlan
                 $"The ShapeBy column \"{data.GetName(shaped.Index)}\" of layer {index} is a {shaped.Column.KindName}; points are shaped by categories (design §4.8)."
             );
         }
+    }
 
-        if (point.SizeBy is not null && rows > MaxElements)
+    /// <summary>
+    /// Throws when a layer has more rows than its geom draws (design §5.5.2, §5.5.3): what a table that grows can pass after
+    /// its spec was checked. Reads one column's length; the text layers' limit is the plot's.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">More rows than the geom draws.</exception>
+    /// <exception cref="ArgumentException">More points than 131,072 over a column that no index is built over.</exception>
+    public static void CheckRows(DataTable data, LayerSpec layer, int index, CoordSpec? coord)
+    {
+        switch (layer)
+        {
+            // 2D bins draw a rect a cell with values, bounded when the bins are chosen (row G5c).
+            case RectLayerSpec { Stat: not Bin2DStatSpec } rect:
+                CheckCount(rect.XMin.Column.Length, index);
+                break;
+            case SegmentLayerSpec segment:
+                CheckCount(segment.X.Column.Length, index);
+                break;
+            case PointLayerSpec point:
+                CheckPointRows(data, point, index, coord);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private static void CheckPointRows(DataTable data, PointLayerSpec point, int index, CoordSpec? coord)
+    {
+        // The rows before a split: a layer split into many small parts would map every row each frame (design §5.5.2). A
+        // layer of any number of rows past 131,072 is drawn from its indexes (row R3b1).
+        var rows = point.X.Column.Length;
+        if (coord is PolarCoordSpec && rows > PlotPlan.MaxPolarPoints)
+        {
+            throw new InvalidOperationException(
+                $"Layer {index} has {rows} points in polar coordinates; a polar point layer has at most {PlotPlan.MaxPolarPoints} (requirement G-7, design §5.5.2)."
+            );
+        }
+
+        if (rows <= MaxElements)
+        {
+            return;
+        }
+
+        if (point.SizeBy is not null)
         {
             throw new InvalidOperationException(
                 $"Layer {index} has {rows} points sized one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d sizes the points of a larger layer."
             );
         }
+
+        if (point.ColorBy is { Column: not CategoricalColumn })
+        {
+            throw new InvalidOperationException(
+                $"Layer {index} has {rows} points colored one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d colors the points of a larger layer."
+            );
+        }
+
+        // The index is built over the stored values of both columns, or over the numbers of a categorical x (row R3e1).
+        if (point.X.Column is CategoricalColumn categories)
+        {
+            CheckIndexedCategories(categories.CategoryCount, rows, index);
+        }
+        else
+        {
+            CheckStored(data, point.X, index, "the x of a point layer of more than 131,072 rows");
+        }
+
+        CheckStored(data, point.Y, index, "the y of a point layer of more than 131,072 rows");
     }
 
     private static void CheckCount(long count, int layer)
@@ -1627,6 +1701,59 @@ internal abstract class LayerPlan
             );
         }
     }
+}
+
+/// <summary>
+/// The lines a layer drew last, on the screen, for a selection's highlight (design §6.4, rows I3a and R3g): one after the
+/// other in one buffer, which grows to the most points a frame drew and is then kept.
+/// </summary>
+internal sealed class KeptLines
+{
+    private Vector2[] _points = [];
+    private Line[] _lines = [];
+    private int _used;
+    private int _count;
+
+    /// <summary>Forgets the lines, before a recording keeps its own.</summary>
+    public void Clear() => (_used, _count) = (0, 0);
+
+    /// <summary>Returns room for the points of the next line, which <see cref="Add"/> then keeps.</summary>
+    public Span<Vector2> Space(int length)
+    {
+        var needed = checked(_used + length);
+        if (_points.Length < needed)
+        {
+            Array.Resize(ref _points, (int)Math.Min(Math.Max(needed, 2L * _points.Length), Array.MaxLength));
+        }
+
+        return _points.AsSpan(_used, length);
+    }
+
+    /// <summary>Keeps the first <paramref name="count"/> points of the room last given as a line.</summary>
+    public void Add(int count, in LineStyle style)
+    {
+        if (_count == _lines.Length)
+        {
+            Array.Resize(ref _lines, Math.Max(1, 2 * _lines.Length));
+        }
+
+        _lines[_count++] = new Line(_used, count, style);
+        _used += count;
+    }
+
+    /// <summary>Records the lines again, twice as wide.</summary>
+    public void Draw(RenderList list)
+    {
+        foreach (ref readonly var line in _lines.AsSpan(0, _count))
+        {
+            if (line.Count > 1)
+            {
+                list.DrawPolyline(_points.AsSpan(line.Start, line.Count), line.Style with { Width = line.Style.Width * 2 });
+            }
+        }
+    }
+
+    private readonly record struct Line(int Start, int Count, LineStyle Style);
 }
 
 /// <summary>A column's range over a layer's run of rows, and the version it was read at (row G6b).</summary>
@@ -1686,7 +1813,9 @@ internal sealed class PlanBuild(
     /// <summary>Adds a series of a run of rows (row G7c): the series of a category whose rows lie in one run.</summary>
     public (int Series, M4Point[] Output) AddSeries(Column x, Column y, RowRange rows)
     {
-        var output = new M4Point[capacity];
+        // A run of few rows writes at most a point a row (design §5.5.1): a layer of thousands of short series keeps no 4W + 2
+        // points for each (row R3g).
+        var output = new M4Point[rows == RowRange.All ? capacity : (int)Math.Min(capacity, rows.EndIn(y.Length) - rows.Start)];
         var series = pyramid(y).AddTo(batch, x, output, rows);
 
         // A series that fails fails the layer it belongs to (row W1b1).

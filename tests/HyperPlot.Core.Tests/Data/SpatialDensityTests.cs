@@ -299,7 +299,7 @@ public sealed class SpatialDensityTests
         const long Source = Points * 2L * sizeof(double);
         using var plan = new DensityBuilder(snapshot, Split, 256, Source, 0.10);
 
-        var stopped = plan.StoppedLevel;
+        var stopped = plan.Levels.StoppedLevel;
         Assert.True(stopped >= 1, $"The level left out is {stopped}.");
         var deeper = 0;
         foreach (var row in snapshot.Rows)
@@ -310,7 +310,7 @@ public sealed class SpatialDensityTests
         }
 
         Assert.True(deeper > 0, "No cell at or below the level left out holds more points than the split.");
-        Assert.Equal(plan.TileCount, tiles.TileCount);
+        Assert.Equal(plan.Levels.TileCount, tiles.TileCount);
 
         long estimate = 0;
         var rows = snapshot.Rows.ToArray();
@@ -335,8 +335,11 @@ public sealed class SpatialDensityTests
             estimate += 32 + (65_536L * DensityTiles.BytesPerBinFor((ulong)most)) + (256 * 8);
         }
 
-        Assert.Equal(estimate, plan.EstimatedBytes);
-        Assert.True(tiles.ByteCount <= plan.EstimatedBytes, $"The tiles take {tiles.ByteCount} B; the estimate is {plan.EstimatedBytes} B.");
+        Assert.Equal(estimate, plan.Levels.EstimatedBytes);
+        Assert.True(
+            tiles.ByteCount <= plan.Levels.EstimatedBytes,
+            $"The tiles take {tiles.ByteCount} B; the estimate is {plan.Levels.EstimatedBytes} B."
+        );
         var total = tiles.ByteCount + (snapshot.Rows.Length * 32L);
         Assert.True(total <= Source / 10, $"The table and the tiles take {total} B of {Source} B.");
     }

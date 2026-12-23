@@ -184,7 +184,7 @@ public static class M4
         where TX : unmanaged, INumber<TX>
         where TY : unmanaged, INumber<TY>
     {
-        Validate(x, y, boundaries, destination);
+        ValidateRun(x, y, boundaries, destination, rows);
         var statsReady = runNonDecreasing.HasValue;
         if (runNonDecreasing == false)
         {
@@ -208,7 +208,7 @@ public static class M4
     )
         where TY : unmanaged, INumber<TY>
     {
-        Validate(x, y, boundaries, destination);
+        ValidateRun(x, y, boundaries, destination, rows);
         var source = new UniformX(x, origin.X);
         return Run(ref source, y, origin.Y, boundaries, destination, options.Gaps, rows);
     }
@@ -265,14 +265,31 @@ public static class M4
     private static void Validate<TY>(Column x, MinMaxPyramid<TY> y, ReadOnlySpan<double> boundaries, Span<M4Point> destination)
         where TY : unmanaged, INumber<TY>
     {
-        y.ThrowIfDisposed();
         ValidateBoundaries(boundaries);
-        if (destination.Length < MaxPointCount(boundaries.Length - 1))
+        ValidateRun(x, y, boundaries, destination, RowRange.All);
+    }
+
+    /// <summary>
+    /// Throws unless a series of a run of rows can be extracted (row R3g). A point is a row, so a run of few rows needs room for
+    /// them alone. The boundaries are the pool's, which checked them once for every series.
+    /// </summary>
+    private static void ValidateRun<TY>(Column x, MinMaxPyramid<TY> y, ReadOnlySpan<double> boundaries, Span<M4Point> destination, RowRange rows)
+        where TY : unmanaged, INumber<TY>
+    {
+        y.ThrowIfDisposed();
+        var needed = MaxPointCount(boundaries.Length - 1);
+        if (rows != RowRange.All)
         {
-            throw new ArgumentException($"The destination needs {MaxPointCount(boundaries.Length - 1)} points.", nameof(destination));
+            needed = (int)Math.Min(needed, rows.EndIn(y.Column.Length) - rows.Start);
         }
 
-        if (x.Length != y.Column.Length)
+        if (destination.Length < needed)
+        {
+            throw new ArgumentException($"The destination needs {needed} points.", nameof(destination));
+        }
+
+        // The columns of a table that grows have one length, which may move between two reads of it.
+        if (!Column.GrowTogether(x, y.Column) && x.Length != y.Column.Length)
         {
             throw new ArgumentException("The X and Y columns must have the same length.", nameof(x));
         }
@@ -307,10 +324,32 @@ public static class M4
             }
         }
 
+        // A run of no more rows than the frame draws points: each boundary is found by reading on from the one before it, which
+        // costs a comparison where no row lies between, not a search (row R3g). The rows read are the ones drawn.
+        var walks = rows != RowRange.All && x.LowerBound(boundaries[^1], start, length) - start <= 4L * (boundaries.Length - 1);
+        var next = walks && start < length ? x.ValueAt(start) : double.PositiveInfinity;
         Span<Candidate> candidates = stackalloc Candidate[4];
         for (var k = 1; k < boundaries.Length; k++)
         {
-            var end = x.LowerBound(boundaries[k], start, length);
+            long end;
+            if (walks)
+            {
+                if (start == length)
+                {
+                    break;
+                }
+
+                for (end = start; next < boundaries[k]; )
+                {
+                    end++;
+                    next = end < length ? x.ValueAt(end) : double.PositiveInfinity;
+                }
+            }
+            else
+            {
+                end = x.LowerBound(boundaries[k], start, length);
+            }
+
             var count = end - start;
             if (count > 0 && count <= 4)
             {
@@ -466,27 +505,77 @@ public static class M4
 
         public long LowerBound(double boundary, long low, long high)
         {
-            // The whole column's search reads its chunks' statistics; a run's searches its elements, O(log n) reads.
+            // The whole column's search reads its chunks' statistics; a part's searches its elements, O(log n) reads.
             if (low <= 0 && high >= column.Length)
             {
                 return Math.Clamp(LowerBound(boundary), low, high);
             }
 
-            var (first, last) = (low, high);
-            while (first < last)
+            if (low >= high)
+            {
+                return low;
+            }
+
+            var (bottom, top) = (ValueAt(low), ValueAt(high - 1));
+            if (bottom >= boundary)
+            {
+                return low;
+            }
+
+            if (!(top >= boundary))
+            {
+                return high;
+            }
+
+            // From here d(x(first)) < boundary ≤ d(x(last)). Times are nearly evenly spaced, so the search starts where an even
+            // spacing would put the boundary and widens from there: a few reads side by side, where halving the rows reads
+            // about 25 places far apart. An uneven column costs at most about twice the halving.
+            var (first, last) = (low, high - 1);
+            var share = (boundary - bottom) / (top - bottom);
+            var guess = double.IsFinite(share) ? Math.Clamp(low + (long)(share * (last - first)), first, last) : first + ((last - first) >>> 1);
+            if (ValueAt(guess) >= boundary)
+            {
+                last = guess;
+                for (long step = 8; last - step > first; step *= 2)
+                {
+                    if (!(ValueAt(last - step) >= boundary))
+                    {
+                        first = last - step;
+                        break;
+                    }
+
+                    last -= step;
+                }
+            }
+            else
+            {
+                first = guess;
+                for (long step = 8; first + step < last; step *= 2)
+                {
+                    if (ValueAt(first + step) >= boundary)
+                    {
+                        last = first + step;
+                        break;
+                    }
+
+                    first += step;
+                }
+            }
+
+            while (last - first > 1)
             {
                 var middle = first + ((last - first) >>> 1);
-                if (ScaleSpace.Difference(column.GetValue(middle), origin) >= boundary)
+                if (ValueAt(middle) >= boundary)
                 {
                     last = middle;
                 }
                 else
                 {
-                    first = middle + 1;
+                    first = middle;
                 }
             }
 
-            return first;
+            return last;
         }
 
         public long LowerBound(double boundary)
@@ -497,12 +586,12 @@ public static class M4
             while (low < high)
             {
                 var middle = (low + high) >>> 1;
-                if (!column.TryGetStoredStats(middle, out var stats))
+                if (!column.TryGetStoredLast(middle, out var value))
                 {
                     return SearchElements(boundary);
                 }
 
-                if (ScaleSpace.Difference(stats.Last, origin) >= boundary)
+                if (ScaleSpace.Difference(value, origin) >= boundary)
                 {
                     high = middle;
                 }
