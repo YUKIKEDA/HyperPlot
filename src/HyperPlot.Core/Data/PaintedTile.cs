@@ -112,26 +112,37 @@ internal readonly ref struct PaintedTile
         counts = counts[..Side];
         if (CountsAll)
         {
-            for (var x = 0; x < counts.Length; x++)
-            {
-                counts[x] = _density[x, y];
-            }
-
+            _density.Read(0, y, counts);
             return;
         }
 
         // The bins of one mean follow one another, so its share is found once for them.
-        var row = MeanRow(y);
         var step = BinsPerMean;
-        for (var from = 0; from < counts.Length; from += step)
+        Span<double> shares = stackalloc double[MeanTiles.Side];
+        shares = shares[..(Side / step)];
+        ReadShares(y, shares);
+        if (_density.Bins.IsEmpty)
         {
-            var share = ShareOf(MeanColumn(from), row);
-            for (var x = from; x < from + step; x++)
+            counts.Fill(1);
+        }
+        else
+        {
+            _density.Read(0, y, counts);
+        }
+
+        for (var bin = 0; bin < shares.Length; bin++)
+        {
+            foreach (ref var count in counts.Slice(bin * step, step))
             {
-                counts[x] = _density.Bins.IsEmpty ? share : _density[x, y] * share;
+                count *= shares[bin];
             }
         }
     }
+
+    /// <summary>Reads the means of the color values around a row of the bins, one for each <see cref="BinsPerMean"/> bins.</summary>
+    /// <param name="y">The row of the density tile's bins, from 0 to 255.</param>
+    /// <param name="means">Where they go: 256 / <see cref="BinsPerMean"/> of them, NaN for no drawn point.</param>
+    public void ReadMeans(int y, Span<double> means) => _means.ReadMeans(MeanColumn(0), MeanRow(y), means[..(Side / BinsPerMean)]);
 
     // The column and the row of the bin of the means that holds a bin of the density tile.
     private int MeanColumn(int x) => (int)((_left + x) >> _shift);
@@ -139,6 +150,28 @@ internal readonly ref struct PaintedTile
     private int MeanRow(int y) => (int)((_bottom + y) >> _shift);
 
     private double Share(int x, int y, int column, int row) => (_density.Bins.IsEmpty ? 1 : _density[x, y]) * ShareOf(column, row);
+
+    // ShareOf for each bin of the means along a row of the bins.
+    private void ReadShares(int y, Span<double> shares)
+    {
+        var (column, row) = (MeanColumn(0), MeanRow(y));
+        _means.ReadCounts(column, row, shares);
+        Span<double> points = stackalloc double[MeanTiles.Side];
+        points = points[..shares.Length];
+        if (_density.Bins.IsEmpty)
+        {
+            points.Fill(4);
+        }
+        else
+        {
+            _means.ReadPoints(column, row, points);
+        }
+
+        for (var bin = 0; bin < shares.Length; bin++)
+        {
+            shares[bin] = points[bin] == 0 ? 0 : shares[bin] / points[bin];
+        }
+    }
 
     // What a count of the density tile is multiplied by to be of the drawn points; without a density tile, the drawn points of
     // one of the four bins that the mean's bin is.

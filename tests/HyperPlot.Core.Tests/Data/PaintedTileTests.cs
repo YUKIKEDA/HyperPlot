@@ -23,7 +23,7 @@ public sealed class PaintedTileTests
     ///
     /// Expected:
     /// - Each count, read alone or with its row, is the points of the bin × the drawn ÷ the points of its bin of the means; the
-    ///   mean and its count are the loop's.
+    ///   mean and its count are the loop's, and the mean read with its row is the same.
     /// - The largest count of the whole cell is that of the loop, at most 1/256 of a point more.
     /// - With the small share a cell of level 2 or more reads the root's means.
     /// </remarks>
@@ -56,6 +56,7 @@ public sealed class PaintedTileTests
             .ToArray();
         var (tiles, deepest) = (0, 0);
         var line = new double[DensityTiles.Side];
+        var rowOfMeans = new double[MeanTiles.Side];
         foreach (var cell in rig.Points.Rows)
         {
             if (!rig.Points.Tiles!.TryGetTile(cell.Code, cell.Level, out var density))
@@ -89,6 +90,11 @@ public sealed class PaintedTileTests
             for (var y = 0; y < DensityTiles.Side; y++)
             {
                 tile.ReadCounts(y, line);
+                if (kind != "sizes")
+                {
+                    tile.ReadMeans(y, rowOfMeans);
+                }
+
                 for (var x = 0; x < DensityTiles.Side; x++)
                 {
                     var code = (cell.Code << 16) | SpatialCode.Interleave((uint)x, (uint)y);
@@ -100,6 +106,7 @@ public sealed class PaintedTileTests
                         Math.Abs(line[x] - count) > 1e-9 * (1 + count)
                         || line[x] != tile.CountAt(x, y)
                         || drawn != (ulong)bin.Drawn
+                        || (kind != "sizes" && !rowOfMeans[x / tile.BinsPerMean].Equals(mean))
                         || !(kind == "sizes" || bin.Drawn == 0 ? double.IsNaN(mean) : Math.Abs(mean - bin.Mean) < 1e-6)
                     )
                     {
@@ -146,11 +153,14 @@ public sealed class PaintedTileTests
         Assert.True(snapshot.Means.TryGetPainted(0, 0, out var tile));
         var sum = 0.0;
         var most = 0.0;
+        var line = new double[DensityTiles.Side];
         for (var y = 0; y < DensityTiles.Side; y++)
         {
+            tile.ReadCounts(y, line);
             for (var x = 0; x < DensityTiles.Side; x++)
             {
                 Assert.Equal(tile.MeanAt(x, y).Count / 4.0, tile.CountAt(x, y));
+                Assert.Equal(tile.CountAt(x, y), line[x]);
                 sum += tile.CountAt(x, y);
                 most = Math.Max(most, tile.CountAt(x, y));
             }

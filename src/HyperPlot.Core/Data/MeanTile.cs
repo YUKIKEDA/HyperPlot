@@ -60,4 +60,54 @@ internal readonly ref struct MeanTile
         var count = CountAt(x, y);
         return count == 0 ? double.NaN : _center + (_half * (Sums[(y * MeanTiles.Side) + x] / (double)count));
     }
+
+    /// <summary>Reads the numbers of the drawn points of bins that follow one another in a row.</summary>
+    /// <param name="x">The first bin's column.</param>
+    /// <param name="y">The row, from 0 to 127.</param>
+    /// <param name="counts">Where they go: up to the end of the row at most.</param>
+    public void ReadCounts(int x, int y, Span<double> counts)
+    {
+        if (HasCounts)
+        {
+            DensityTiles.ReadCounts(_counts, _countBytes, (y * MeanTiles.Side) + x, counts);
+            return;
+        }
+
+        ReadPoints(x, y, counts);
+    }
+
+    /// <summary>Reads the numbers of the points of bins that follow one another in a row, drawn or not.</summary>
+    /// <param name="x">The first bin's column.</param>
+    /// <param name="y">The row, from 0 to 127.</param>
+    /// <param name="points">Where they go: up to the end of the row at most.</param>
+    public void ReadPoints(int x, int y, Span<double> points)
+    {
+        Span<double> fine = stackalloc double[DensityTiles.Side];
+        fine = fine[..(2 * points.Length)];
+        points.Clear();
+        for (var row = 2 * y; row < (2 * y) + 2; row++)
+        {
+            _density.Read(2 * x, row, fine);
+            for (var bin = 0; bin < points.Length; bin++)
+            {
+                points[bin] += fine[2 * bin] + fine[(2 * bin) + 1];
+            }
+        }
+    }
+
+    /// <summary>Reads the means of the color values of the drawn points of bins that follow one another in a row.</summary>
+    /// <param name="x">The first bin's column.</param>
+    /// <param name="y">The row, from 0 to 127.</param>
+    /// <param name="means">Where they go, as <see cref="MeanAt"/> returns them: up to the end of the row at most.</param>
+    public void ReadMeans(int x, int y, Span<double> means)
+    {
+        Span<double> counts = stackalloc double[MeanTiles.Side];
+        counts = counts[..means.Length];
+        ReadCounts(x, y, counts);
+        var sums = Sums.Slice((y * MeanTiles.Side) + x, means.Length);
+        for (var bin = 0; bin < means.Length; bin++)
+        {
+            means[bin] = counts[bin] == 0 ? double.NaN : _center + (_half * (sums[bin] / counts[bin]));
+        }
+    }
 }

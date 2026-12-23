@@ -707,7 +707,6 @@ public sealed class ResidencyCache
         return row;
     }
 
-    /// <summary>Writes the counts of 256 × 256 bins, the row of the least y first, into a face, and 0 into its border.</summary>
     // Writes a painted tile's counts of the drawn points as float texels, the border 0 as FillDensity's.
     private static void FillCounts(in PaintedTile tile, Span<float> face)
     {
@@ -729,6 +728,9 @@ public sealed class ResidencyCache
     {
         const uint CountBits = 0x7FFF_FF00;
         const int EdgeShift = 31 - 8;
+
+        // Marks a bin of the means that has a color; the texel has a bit of the count there.
+        const uint Colored = 1U << 8;
         face.Clear();
         Span<double> counts = stackalloc double[DensityTiles.Side];
         Span<double> means = stackalloc double[MeanTiles.Side];
@@ -741,28 +743,38 @@ public sealed class ResidencyCache
         {
             if (y % step == 0)
             {
-                for (var bin = 0; bin < means.Length; bin++)
-                {
-                    means[bin] = tile.MeanAt(bin * step, y).Mean;
-                }
-
+                tile.ReadMeans(y, means);
                 _ = map.Encode(means, mapped, default, codes);
+
+                // A bin whose mean has no color has no drawn point either, but while a value of the column changes.
+                foreach (ref var code in codes)
+                {
+                    code = PointCode.IsDrawn(code) ? Colored | (code & 0xFF) | ((code & 0x100) << EdgeShift) : 0;
+                }
             }
 
             tile.ReadCounts(y, counts);
             var line = face.Slice(((y + 1) * Side) + 1, DensityTiles.Side);
-            for (var x = 0; x < line.Length; x++)
+            for (var bin = 0; bin < codes.Length; bin++)
             {
-                // A bin whose mean has no color has no drawn point either, but while a value of the column changes.
-                var code = codes[x / step];
-                line[x] =
-                    !(counts[x] > 0) || !PointCode.IsDrawn(code)
-                        ? 0
-                        : (BitConverter.SingleToUInt32Bits((float)counts[x]) & CountBits) | (code & 0xFF) | ((code & 0x100) << EdgeShift);
+                if (codes[bin] == 0)
+                {
+                    continue;
+                }
+
+                // The face is cleared before, so a bin without a drawn point stays 0.
+                var color = codes[bin] & ~Colored;
+                var texels = line.Slice(bin * step, step);
+                var drawn = counts.Slice(bin * step, step);
+                for (var x = 0; x < texels.Length; x++)
+                {
+                    texels[x] = drawn[x] > 0 ? (BitConverter.SingleToUInt32Bits((float)drawn[x]) & CountBits) | color : 0;
+                }
             }
         }
     }
 
+    /// <summary>Writes the counts of 256 × 256 bins, the row of the least y first, into a face, and 0 into its border.</summary>
     private static void FillDensity<T>(ReadOnlySpan<T> bins, Span<float> face)
         where T : unmanaged, INumberBase<T>
     {

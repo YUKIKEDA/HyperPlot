@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace HyperPlot;
@@ -202,6 +203,39 @@ internal sealed unsafe class DensityTiles : IDisposable
             _ => MemoryMarshal.Cast<byte, ulong>(packed)[index],
         };
 
+    /// <summary>Reads counts that <see cref="WriteCounts"/> wrote and that follow one another: the width is chosen once for them.</summary>
+    /// <param name="packed">The counts.</param>
+    /// <param name="width">The bytes of one count.</param>
+    /// <param name="first">The first count's place.</param>
+    /// <param name="counts">Where they go.</param>
+    internal static void ReadCounts(ReadOnlySpan<byte> packed, int width, int first, Span<double> counts)
+    {
+        switch (width)
+        {
+            case sizeof(byte):
+                Widen(packed.Slice(first, counts.Length), counts);
+                break;
+            case sizeof(ushort):
+                Widen(MemoryMarshal.Cast<byte, ushort>(packed).Slice(first, counts.Length), counts);
+                break;
+            case sizeof(uint):
+                Widen(MemoryMarshal.Cast<byte, uint>(packed).Slice(first, counts.Length), counts);
+                break;
+            default:
+                Widen(MemoryMarshal.Cast<byte, ulong>(packed).Slice(first, counts.Length), counts);
+                break;
+        }
+
+        static void Widen<T>(ReadOnlySpan<T> from, Span<double> to)
+            where T : unmanaged, INumberBase<T>
+        {
+            for (var i = 0; i < from.Length; i++)
+            {
+                to[i] = double.CreateTruncating(from[i]);
+            }
+        }
+    }
+
     /// <summary>Frees the tiles. Only the first call does it. Nothing reads a tile any more.</summary>
     public void Dispose()
     {
@@ -348,4 +382,10 @@ internal readonly ref struct DensityTile
     /// <param name="y">The bin's row, from 0 to 255.</param>
     /// <returns>The number of points.</returns>
     public ulong this[int x, int y] => DensityTiles.ReadCount(Bins, BytesPerBin, (y * DensityTiles.Side) + x);
+
+    /// <summary>Reads the numbers of points of bins that follow one another in a row.</summary>
+    /// <param name="x">The first bin's column.</param>
+    /// <param name="y">The row, from 0 to 255.</param>
+    /// <param name="counts">Where they go: up to the end of the row at most.</param>
+    public void Read(int x, int y, Span<double> counts) => DensityTiles.ReadCounts(Bins, BytesPerBin, (y * DensityTiles.Side) + x, counts);
 }
