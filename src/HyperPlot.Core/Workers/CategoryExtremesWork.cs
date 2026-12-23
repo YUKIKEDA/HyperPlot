@@ -119,6 +119,7 @@ internal sealed class CategoryExtremesWork<T> : PoolWork
     private int _next;
     private int _chunk;
     private int _remaining;
+    private WorkFault _fault;
 
     /// <summary>Initializes a new instance of the <see cref="CategoryExtremesWork{T}"/> class.</summary>
     /// <param name="pool">The pool.</param>
@@ -160,11 +161,14 @@ internal sealed class CategoryExtremesWork<T> : PoolWork
     {
         try
         {
-            Fill(chunk);
+            if (!_fault.Any)
+            {
+                Fill(chunk);
+            }
         }
         catch (Exception exception)
         {
-            _result.Source.TrySetException(exception);
+            _fault.Keep(exception);
         }
 
         if (Interlocked.Decrement(ref _remaining) == 0)
@@ -222,7 +226,7 @@ internal sealed class CategoryExtremesWork<T> : PoolWork
         var joining = TimeProvider.System.GetTimestamp();
         try
         {
-            if (!_result.Completion.IsFaulted)
+            if (!_fault.Any)
             {
                 foreach (var part in _parts)
                 {
@@ -235,7 +239,7 @@ internal sealed class CategoryExtremesWork<T> : PoolWork
         }
         catch (Exception exception)
         {
-            _result.Source.TrySetException(exception);
+            _fault.Keep(exception);
         }
         finally
         {
@@ -243,7 +247,7 @@ internal sealed class CategoryExtremesWork<T> : PoolWork
         }
 
         _result.JoinTicks = TimeProvider.System.GetTimestamp() - joining;
-        _result.Source.TrySetResult();
+        _fault.End(_result.Source);
     }
 
     private void FreeParts()
