@@ -396,6 +396,386 @@ public sealed class FollowTests
     }
 
     /// <summary>
+    /// With an AutoRangeY, a y with no view fits the rows of the x drawn, not of the latest x, once x has a view, however it came
+    /// by one, and the rows that come into that view (Issue #835 decisions 7, 11, and 12).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A line and a line of 100 times its y on secondary scales, following the latest 100 of x or the full range; 3,000 rows; AutoRangeY.
+    ///
+    /// Steps:
+    /// - Give x a view: by StopFollowing; by a wheel over the panel, or a pan of x or of both axes, to a view past the last row;
+    ///   by a step back in the history to a stopped x; or by a pan of a linked panel's x. Draw, append 100 rows whose y is about
+    ///   20, draw, append 2,000 rows whose y is about 1,000, draw. Stop y and draw.
+    ///   Reset and draw.
+    ///
+    /// Expected:
+    /// - x stops and y does not. In each frame y is the least and greatest of the rows with x in the view, by a loop, and y2 is
+    ///   100 times it. The ViewChanged of the operation tells that y, and y stops at it. After the reset, y fits the latest rows again.
+    /// </remarks>
+    [Theory]
+    [InlineData("stop", true)]
+    [InlineData("stop", false)]
+    [InlineData("wheel", true)]
+    [InlineData("wheel", false)]
+    [InlineData("pan", true)]
+    [InlineData("pan both", true)]
+    [InlineData("history", true)]
+    [InlineData("link", true)]
+    public void AutoRangeY_WhileXHasAView_FitsTheRowsItShows(string how, bool latest)
+    {
+        using var f = new Fixture(s => Secondary(s), rows: 3_000, follow: latest ? XFollow.LatestWidth(100) : XFollow.Full, fits: true);
+        var views = f.Engine.Views;
+        if (how == "link")
+        {
+            f.Engine.SetFigure(Figure.VConcat(Secondary(f.Table), Secondary(f.Table)));
+            views.SetFollow(XFollow.LatestWidth(100));
+            views.SetFollow(XFollow.LatestWidth(100), plot: 1);
+            var link = new LinkGroup(LinkKinds.View);
+            _ = link.Add(Panel);
+            _ = link.Add(new PanelId(1, 0));
+            f.Engine.Links.Add(link);
+            f.Frame();
+        }
+
+        f.Source.Y.AsSpan(3_000, 100).Fill(20);
+        f.Source.Y.AsSpan(3_100, 2_000).Fill(1_000);
+        foreach (var i in Enumerable.Range(3_000, 2_100))
+        {
+            f.Source.Y[i] += i % 7;
+            f.Source.Z[i] = 100 * f.Source.Y[i];
+        }
+
+        var told = default(ViewRange);
+        f.Engine.ViewChanged += (in ViewChange change) => told = change.TryGet2D(out _, out var y) ? y : default;
+        var g = f.Engine.Plan is { } plan ? plan.Guides : null;
+        switch (how)
+        {
+            case "wheel":
+                var at = new Vector2(g!.Left + (g.Width / 2f), g.Top + (g.Height / 2f));
+                Assert.True(f.Engine.OnWheel(new WheelEvent(at, 0, -1, ModifierKeys.None, f.Time.GetTimestamp())));
+                break;
+            case "pan":
+                views.Pan(Panel, new Vector2(-300, 0), ViewAxes.X | ViewAxes.X2);
+                break;
+            case "pan both":
+                views.Pan(Panel, new Vector2(-300, 40));
+                break;
+            case "history":
+                views.StopFollowing(Panel, ViewAxes.X);
+                views.Reset(Panel);
+                f.Frame();
+                Assert.True(views.Back());
+                break;
+            case "link":
+                views.Pan(new PanelId(1, 0), new Vector2(-300, 0), ViewAxes.X | ViewAxes.X2);
+                break;
+            default:
+                views.StopFollowing(Panel, ViewAxes.X);
+                break;
+        }
+
+        Assert.Equal(Visible(), (told.LowValue, told.HighValue));
+        f.Frame();
+        Assert.Equal((false, true), (views.IsFollowing(Panel, ViewAxes.X), views.IsFollowing(Panel, ViewAxes.Y | ViewAxes.Y2)));
+        AssertFits();
+        var x = f.View().X;
+        foreach (var count in (int[])[100, 2_000])
+        {
+            f.Append(count);
+            f.Frame();
+            Assert.Equal(x, f.View().X);
+            AssertFits();
+        }
+
+        Assert.Equal(how is not "stop" and not "history", f.View().Y.HighValue >= 20);
+        views.StopFollowing(Panel, ViewAxes.Y);
+        f.Frame();
+        Assert.False(views.IsFollowing(Panel, ViewAxes.Y));
+        AssertFits();
+        views.Reset(Panel);
+        Assert.Equal(latest ? 1_000.0 : -4.0, f.View().Y.LowValue, 4.0);
+        f.Frame();
+        Assert.Equal(latest ? f.Latest(100).LowValue : f.Source.T[0], f.View().X.LowValue, 1e-9);
+        AssertFits();
+
+        (double Low, double High) Visible()
+        {
+            var x = f.View().X;
+            var rows = Enumerable.Range(0, f.Rows).Where(i => f.Source.T[i] >= x.LowValue && f.Source.T[i] <= x.HighValue);
+            return (rows.Min(i => (double)f.Source.Y[i]), rows.Max(i => (double)f.Source.Y[i]));
+        }
+
+        void AssertFits()
+        {
+            var (low, high) = Visible();
+            Assert.Equal((low, high), (f.View().Y.LowValue, f.View().Y.HighValue));
+            var guides = how == "link" ? f.Engine.Figure!.Plans[0].Guides : f.Engine.Plan!.Guides;
+            Assert.Equal((low, high), Ends(guides.Y.FinalDomain));
+            var (low2, high2) = Ends(guides.Y2.FinalDomain);
+            Assert.Equal(100 * low, low2, 1e-2);
+            Assert.Equal(100 * high, high2, 1e-2);
+        }
+    }
+
+    /// <summary>While x animates to a view, and back to the latest rows, y fits the rows of the x drawn in each frame.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A line of 3,000 rows, following the latest 100 of x, AutoRangeY, the zoom animation on.
+    ///
+    /// Steps:
+    /// - Set x to 200 to 700 and draw 12 frames of 16 ms, 50 rows appended before each; reset, and draw 12 frames so.
+    ///
+    /// Expected:
+    /// - In each frame y is the least and greatest of the rows with x in the view drawn, by a loop. The runs end at
+    ///   200 to 700 and at the latest 100.
+    /// </remarks>
+    [Fact]
+    public void AutoRangeY_WhileXAnimates_FitsTheRowsOfEachFrame()
+    {
+        using var f = new Fixture(s => Line(s), rows: 3_000, follow: XFollow.LatestWidth(100), fits: true, animates: true);
+        f.Engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(200, 700), f.View().Y), animate: true);
+        Run();
+        Assert.Equal(ViewRange.FromValues(200, 700), f.View().X);
+        f.Engine.Views.Reset(Panel);
+        Run();
+        Assert.Equal(f.Latest(100), f.View().X);
+
+        void Run()
+        {
+            for (var i = 0; i < 12; i++)
+            {
+                f.Append(50);
+                f.Frame();
+                var (x, y) = f.View();
+                var rows = Enumerable.Range(0, f.Rows).Where(i => f.Source.T[i] >= x.LowValue && f.Source.T[i] <= x.HighValue).ToArray();
+                Assert.Equal((rows.Min(i => (double)f.Source.Y[i]), rows.Max(i => (double)f.Source.Y[i])), (y.LowValue, y.HighValue));
+            }
+        }
+    }
+
+    /// <summary>
+    /// A move of y alone while x follows the latest stops y and not x; with an AutoRangeY, which fits y to x whatever y is asked
+    /// for, both go on following (Issue #835 decision 12).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A line on a y scale with nice, following the latest 100 of x, with an AutoRangeY or without; 1,000 rows.
+    ///
+    /// Steps:
+    /// - Append a row, not drawn yet; pan y alone, or turn the wheel over the y axis; append 1,000 rows and draw.
+    ///
+    /// Expected:
+    /// - x shows the latest 100. Without the constraint y has a view, which the rows do not move. With it y has none, no
+    ///   ViewChanged comes, and y is the range of a plot of the window's rows alone.
+    /// </remarks>
+    [Theory]
+    [InlineData("pan", false)]
+    [InlineData("pan", true)]
+    [InlineData("wheel", false)]
+    [InlineData("wheel", true)]
+    public void YMovedAlone_DoesNotStopX(string how, bool fits)
+    {
+        static PlotSpec Make(DataTable table) => Line(table) with { ScaleY = Scale.Linear() with { Nice = true } };
+        using var f = new Fixture(Make, follow: XFollow.LatestWidth(100), fits: fits);
+        f.Append(1);
+        if (how == "pan")
+        {
+            f.Engine.Views.Pan(Panel, new Vector2(0, 30), ViewAxes.Y);
+        }
+        else
+        {
+            var g = f.Engine.Plan!.Guides;
+            Assert.True(f.Engine.OnWheel(new WheelEvent(new Vector2(g.Left - 4, g.Top + 50), 0, 1, ModifierKeys.None, f.Time.GetTimestamp())));
+        }
+
+        var y = f.View().Y;
+        f.Append(1_000);
+        f.Frame();
+        Assert.Equal(f.Latest(100), f.View().X);
+        Assert.Equal((true, fits), (f.Engine.Views.IsFollowing(Panel, ViewAxes.X), f.Engine.Views.IsFollowing(Panel, ViewAxes.Y)));
+        Assert.Equal(fits ? 0 : 1, f.ViewChanges);
+        if (!fits)
+        {
+            Assert.Equal(y, f.View().Y);
+            return;
+        }
+
+        using var shown = TestPlans.Create(f.Pool, 640, 360);
+        shown.Waits = true;
+        _ = shown.Render(Make(f.Source.Whole(Array.FindIndex(f.Source.T, t => t >= f.Source.T[f.Rows - 1] - 100), f.Rows)));
+        Assert.Equal(Ends(shown.YDomain), (f.View().Y.LowValue, f.View().Y.HighValue));
+    }
+
+    /// <summary>A window whose rows hold one value shows the y a plot of these rows alone does: a width around the value (design §4.2, §6.2).</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A line whose first 1,000 rows vary, following the latest 100 of x, AutoRangeY; y scales linear, linear with zero, linear with
+    ///   nice, reversed, log, and symlog.
+    ///
+    /// Steps:
+    /// - Append 900 rows of 1,000, wider than the window, and draw; then of 0, and of −3 (on log, 1,000 alone).
+    ///
+    /// Expected:
+    /// - y is the domain of a new plot over the window's rows.
+    /// </remarks>
+    [Theory]
+    [InlineData("linear")]
+    [InlineData("zero")]
+    [InlineData("nice")]
+    [InlineData("reversed")]
+    [InlineData("log")]
+    [InlineData("symlog")]
+    public void AutoRangeY_WindowOfOneValue_HasAWidth(string kind)
+    {
+        ContinuousScaleSpec scale = kind switch
+        {
+            "zero" => Scale.Linear() with { Zero = true },
+            "nice" => Scale.Linear() with { Nice = true },
+            "reversed" => Scale.Linear() with { Reverse = true },
+            "log" => Scale.Log(),
+            "symlog" => Scale.Symlog(),
+            _ => Scale.Linear(),
+        };
+        PlotSpec Make(DataTable table) => Plot.Create(table).Line(table.Col<double>("t"), table.Col<double>("u")).Build() with { ScaleY = scale };
+        using var f = new Fixture(Make, follow: XFollow.LatestWidth(100), fits: true);
+        foreach (var value in kind == "log" ? [1_000] : (double[])[1_000, 0, -3])
+        {
+            f.Source.U.AsSpan(f.Rows, 900).Fill(value);
+            f.Append(900);
+            f.Frame();
+            using var shown = TestPlans.Create(f.Pool, 640, 360);
+            shown.Waits = true;
+            _ = shown.Render(Make(f.Source.Whole(f.Rows - 50, f.Rows)));
+            var (low, high) = Ends(shown.YDomain);
+            Assert.True(low < high);
+            Assert.Equal((low, high), (f.View().Y.LowValue, f.View().Y.HighValue));
+        }
+    }
+
+    /// <summary>A facet's panels and a plot in polar coordinates keep the y of all the rows with an AutoRangeY (design §6.2 "追従").</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A table of 1,000 rows, x 0 to 999, y growing with x, two categories; a line wrapped by the categories, or in polar
+    ///   coordinates with x or y as the angle; the latest 50 of x; AutoRangeY.
+    ///
+    /// Steps:
+    /// - Draw; stop x and draw.
+    ///
+    /// Expected:
+    /// - Every panel's y is the full one both times; the x drawn is the latest 50 but where x is the angle.
+    /// </remarks>
+    [Theory]
+    [InlineData("facet")]
+    [InlineData("polar x")]
+    [InlineData("polar y")]
+    public void AutoRangeY_FacetAndPolar_KeepTheYOfAllTheRows(string kind)
+    {
+        var table = Categories();
+        var line = Plot.Create(table).Line(table.Col<double>("x"), table.Col<double>("y"));
+        var spec = kind switch
+        {
+            "facet" => line.FacetWrap(table.Cat("k")).Build(),
+            "polar x" => line.Build() with { Coord = Coord.Polar(PolarTheta.X) },
+            _ => line.Build() with { Coord = Coord.Polar(PolarTheta.Y) },
+        };
+        using var pool = new PlotWorkerPool(1);
+        using var engine = new PlotEngine(new NullBackend(), 640, 360, 1, pool) { WaitsForIndexes = true };
+        engine.Constraints.Add(new AutoRangeY(engine));
+        engine.SetPlot(spec);
+        engine.Views.SetFollow(XFollow.LatestWidth(50));
+        engine.RenderFrame();
+        AssertAll();
+        engine.Views.StopFollowing(Panel, ViewAxes.X);
+        engine.RenderFrame();
+        AssertAll();
+
+        void AssertAll()
+        {
+            for (var p = 0; p < (kind == "facet" ? 2 : 1); p++)
+            {
+                var view = (PanelView2D)engine.CurrentView(new PanelId(0, p));
+                Assert.Equal((0.0, 999.0), (view.Y.LowValue, view.Y.HighValue));
+                Assert.Equal((kind == "polar x" ? 0.0 : 949.0, 999.0), (view.X.LowValue, view.X.HighValue));
+            }
+        }
+    }
+
+    /// <summary>
+    /// The latest rows are the table's, so that a free panel of a facet whose rows end before them shows all its own x (Issue
+    /// #835 decision 26).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 1,000 rows of x 0 to 999, the category a up to 599 and b from 600, wrapped with a free x; the latest 100, 450, or 2,000 rows.
+    ///
+    /// Steps:
+    /// - Draw.
+    ///
+    /// Expected:
+    /// - 100: a shows 0 to 599, all of it, and b 900 to 999. 450: a from the table's row 550
+    ///   to its own end, and b from there too, 50 before its first row. 2,000: each all of its own.
+    /// </remarks>
+    [Theory]
+    [InlineData(100, 0, 900)]
+    [InlineData(450, 550, 550)]
+    [InlineData(2_000, 0, 600)]
+    public void LatestRows_FreePanel_CountsTheTablesRows(int rows, double first, double second)
+    {
+        var table = Categories();
+        var plot = Plot.Create(table)
+            .Line(table.Col<double>("x"), table.Col<double>("y"))
+            .FacetWrap(table.Cat("k"), scales: FacetScales.FreeX)
+            .Build();
+        using var pool = new PlotWorkerPool(1);
+        using var engine = new PlotEngine(new NullBackend(), 640, 360, 1, pool) { WaitsForIndexes = true };
+        engine.SetPlot(plot);
+        engine.Views.SetFollow(XFollow.LatestRows(rows));
+        engine.RenderFrame();
+        var x = Enumerable.Range(0, 2).Select(p => ((PanelView2D)engine.CurrentView(new PanelId(0, p))).X).ToArray();
+        Assert.Equal((first, 599.0, second, 999.0), (x[0].LowValue, x[0].HighValue, x[1].LowValue, x[1].HighValue));
+    }
+
+    /// <summary>StopFollowing stops the secondary scale of an axis with it, as a drag over the panel does, and a secondary one alone.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A line, and a line on secondary x and y scales; 1,000 rows, following the latest 100 of x.
+    ///
+    /// Steps:
+    /// - Stop the axis; append 2,000 rows wider in x and y; draw.
+    ///
+    /// Expected:
+    /// - The axes named do not follow and are drawn over the same range; the other axes follow and are not.
+    /// </remarks>
+    [Theory]
+    [InlineData(ViewAxes.X, ViewAxes.X | ViewAxes.X2)]
+    [InlineData(ViewAxes.Y, ViewAxes.Y | ViewAxes.Y2)]
+    [InlineData(ViewAxes.X2, ViewAxes.X2)]
+    [InlineData(ViewAxes.Y2, ViewAxes.Y2)]
+    public void StopFollowing_TakesTheSecondaryScaleWithIt(ViewAxes axes, ViewAxes stopped)
+    {
+        using var f = new Fixture(s => Secondary(s), follow: XFollow.LatestWidth(100));
+        var before = Domains();
+        f.Engine.Views.StopFollowing(Panel, axes);
+        f.Frame();
+        f.Append(2_000);
+        f.Frame();
+        var after = Domains();
+        foreach (var (axis, i) in ((ViewAxes[])[ViewAxes.X, ViewAxes.Y, ViewAxes.X2, ViewAxes.Y2]).Select((a, i) => (a, i)))
+        {
+            var stops = (stopped & axis) != 0;
+            Assert.Equal((axis, !stops), (axis, f.Engine.Views.IsFollowing(Panel, axis)));
+            Assert.Equal((axis, stops), (axis, before[i] == after[i]));
+        }
+
+        (double Low, double High)[] Domains()
+        {
+            var g = f.Engine.Plan!.Guides;
+            return [Ends(g.X.FinalDomain), Ends(g.Y.FinalDomain), Ends(g.X2.FinalDomain), Ends(g.Y2.FinalDomain)];
+        }
+    }
+
+    /// <summary>
     /// A secondary x with no view shows the same shares of its full range as x of its own, and a line on a secondary scale does
     /// not count for the y that fits the primary's.
     /// </summary>
@@ -775,6 +1155,15 @@ public sealed class FollowTests
         Assert.Equal(latest && axis == ViewAxes.X ? f.Latest(100) : f.Engine.FullRange(Panel, axis), axis == ViewAxes.X ? f.View().X : f.View().Y);
 
     private static (double Low, double High) Ends(ScaleRange range) => (range.Origin + range.Lower, range.Origin + range.Upper);
+
+    /// <summary>Returns a table of x and y 0 to 999, in the category a up to 599 and b from 600.</summary>
+    private static DataTable Categories() =>
+        DataTable
+            .Create()
+            .Add("x", Column.Uniform(0, 1, 1_000))
+            .Add("y", Column.Wrap([.. Enumerable.Range(0, 1_000).Select(i => (double)i)]))
+            .Add("k", Column.Categorical([.. Enumerable.Range(0, 1_000).Select(i => i < 600 ? "a" : "b")], ["a", "b"]))
+            .Build();
 
     private static PlotSpec Line(DataTable table) => Plot.Create(table).Line(table.Col<double>("t"), table.Col<float>("y")).Build();
 

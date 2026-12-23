@@ -1291,14 +1291,17 @@ public sealed partial class PlotEngine : IDisposable
         return new ScaleRange(second.Origin, second.Moved(second.Lower, low), second.Moved(second.Lower, high)).Anchor();
     }
 
-    private static ScaleRange Lerp(in ScaleRange from, in ScaleRange to, in ScaleRange home, double t)
+    /// <summary>
+    /// Returns a range between two targets of an axis, whose ranges are <paramref name="a"/> and <paramref name="b"/>: none while
+    /// the axis has no view in either.
+    /// </summary>
+    private static ScaleRange Lerp(in ScaleRange from, in ScaleRange to, in ScaleRange a, in ScaleRange b, double t)
     {
         if (PlotPlan.IsNone(from) && PlotPlan.IsNone(to))
         {
             return ScaleRange.None;
         }
 
-        var (a, b) = (PlotPlan.IsNone(from) ? home : from, PlotPlan.IsNone(to) ? home : to);
         if (PlotPlan.IsNone(a) || PlotPlan.IsNone(b))
         {
             return to;
@@ -2453,15 +2456,25 @@ public sealed partial class PlotEngine : IDisposable
             return;
         }
 
-        // An axis the proposal leaves where it was keeps its target: one with no view goes on following the data.
+        // An axis the proposal leaves where it was keeps its target: one with no view goes on following the data. So does a y
+        // that an AutoRangeY fitted to x: new rows change its fit. A table whose rows do not grow has none, and y takes a view.
         var current = state.Target[p];
-        var home = Home(plot, p);
-        var (followX, followY) = ((follows & ViewAxes.X) != 0 && SameRange(x, home.X), (follows & ViewAxes.Y) != 0 && SameRange(y, home.Y));
+        var fitted =
+            PlotPlan.IsNone(current.Y)
+            && spec.Data.Rows is not null
+            && PlanOf(plot).YFits
+            && TryVisibleY(panel, ViewRange.FromScale(x), out var fit)
+            && y == fit.ToScale().Anchor();
+        var followX = (follows & ViewAxes.X) != 0 && SameRange(x, Home(plot, p).X);
+        var viewX = Kept(followX, x, now.X, current.X);
+        var home = Resolve(plot, p, PanelDomains.None with { X = viewX });
+        var followY = fitted || ((follows & ViewAxes.Y) != 0 && SameRange(y, home.Y));
+        var followY2 = fitted ? PlotPlan.IsNone(current.Y2) && (moves & (ViewAxes.Y | ViewAxes.Y2)) != ViewAxes.Y2 : followY;
         var view = new PanelDomains(
-            Kept(followX, x, now.X, current.X),
+            viewX,
             Kept(followY, y, now.Y, current.Y),
             Kept(followX, x2, now.X2, current.X2),
-            Kept(followY, y2, now.Y2, current.Y2)
+            Kept(followY2, y2, now.Y2, current.Y2)
         );
         state.Target.CopyTo(state.Work, 0);
         state.Work[p] = view;
@@ -2652,12 +2665,13 @@ public sealed partial class PlotEngine : IDisposable
         var eased = 1 - Math.Pow(1 - Math.Max(t, 0), 3);
         for (var p = 0; p < state.Panels; p++)
         {
-            var (from, to, home) = (state.From[p], state.Target[p], Home(plot, p));
+            var (from, to) = (state.From[p], state.Target[p]);
+            var (start, end) = (Resolve(plot, p, from), Resolve(plot, p, to));
             state.Shown[p] = new PanelDomains(
-                Lerp(from.X, to.X, home.X, eased),
-                Lerp(from.Y, to.Y, home.Y, eased),
-                Lerp(from.X2, to.X2, home.X2, eased),
-                Lerp(from.Y2, to.Y2, home.Y2, eased)
+                Lerp(from.X, to.X, start.X, end.X, eased),
+                Lerp(from.Y, to.Y, start.Y, end.Y, eased),
+                Lerp(from.X2, to.X2, start.X2, end.X2, eased),
+                Lerp(from.Y2, to.Y2, start.Y2, end.Y2, eased)
             );
         }
     }
@@ -2698,10 +2712,18 @@ public sealed partial class PlotEngine : IDisposable
         return panel < home.Length ? home[panel] : PanelDomains.None;
     }
 
-    /// <summary>Returns a view with each axis that has none at its home range.</summary>
+    /// <summary>
+    /// Returns a view with each axis that has none at its home range: beside a view of x, a y that an <see cref="AutoRangeY"/>
+    /// fits is of that x's rows (row C4b).
+    /// </summary>
     private PanelDomains Resolve(int plot, int panel, in PanelDomains view)
     {
         var home = Home(plot, panel);
+        if (!PlotPlan.IsNone(view.X) && (PlotPlan.IsNone(view.Y) || PlotPlan.IsNone(view.Y2)))
+        {
+            home = PlanOf(plot).HomeBeside(panel, view.X, home);
+        }
+
         return new PanelDomains(
             PlotPlan.IsNone(view.X) ? home.X : view.X,
             PlotPlan.IsNone(view.Y) ? home.Y : view.Y,

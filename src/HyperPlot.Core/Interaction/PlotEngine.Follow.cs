@@ -78,9 +78,13 @@ public sealed partial class PlotEngine
         CheckPanel(panel);
         CheckAxes(axes);
         _active = panel;
+
+        // A secondary scale stops with its primary, as a drag over the panel moves the two (row I1b).
+        axes |= ((axes & ViewAxes.X) != 0 ? ViewAxes.X2 : ViewAxes.None) | ((axes & ViewAxes.Y) != 0 ? ViewAxes.Y2 : ViewAxes.None);
         axes = Movable(panel.Plot, axes);
         var state = _states[panel.Plot];
-        var (target, home) = (state.Target[panel.Panel], Home(panel.Plot, panel.Panel));
+        var target = state.Target[panel.Panel];
+        var home = Resolve(panel.Plot, panel.Panel, target);
         state.Target.CopyTo(state.Work, 0);
         state.Work[panel.Panel] = new PanelDomains(
             (axes & ViewAxes.X) != 0 && PlotPlan.IsNone(target.X) ? home.X : target.X,

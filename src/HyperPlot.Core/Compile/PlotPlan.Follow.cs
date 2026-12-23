@@ -4,7 +4,7 @@ namespace HyperPlot;
 
 /// <summary>What the axes with no view show (design §6.2 "追従", row C4b): the x axis's following, and whether y fits the rows it shows.</summary>
 /// <param name="X">The x axis's following.</param>
-/// <param name="FitY">Whether the y range fits the rows of a latest range (<see cref="AutoRangeY"/>).</param>
+/// <param name="FitY">Whether a y with no view fits the rows of the x shown, a latest range or a view (<see cref="AutoRangeY"/>).</param>
 internal readonly record struct FollowRule(XFollow X, bool FitY);
 
 /// <content>
@@ -21,7 +21,7 @@ internal sealed partial class PlotPlan
     // Each panel's domains with no view, before the layout: learned, or of the latest rows (flagged as a view's, with no nice).
     private PanelDomains[] _unviewed = new PanelDomains[1];
 
-    // The last y that fitted the latest rows, kept while they have none to fit.
+    // The last y drawn that fitted the rows of x, kept while x shows none to fit.
     private ScaleRange _fittedY = ScaleRange.None;
     private bool _rangesDue;
 
@@ -49,6 +49,7 @@ internal sealed partial class PlotPlan
     /// <summary>Returns a panel's domains with no view, from what it learned: the latest range of x, and the y that fits it, or all.</summary>
     private PanelDomains Unviewed(PlotSpec spec, PlotPanel panel)
     {
+        var found = false;
         var all = new PanelDomains(panel.LearnedX, panel.LearnedY, panel.LearnedX2, panel.LearnedY2);
         if (!TryLatest(spec, panel.LearnedX, out var x))
         {
@@ -56,30 +57,81 @@ internal sealed partial class PlotPlan
         }
 
         // A secondary scale takes the same shares of its range as its primary, so that the lines over both keep their overlap.
-        var (x2, y, y2) = (all.X2, all.Y, all.Y2);
-        if (spec.ScaleX2 is { } secondX)
-        {
-            x2 = PlotEngine.Follow(panel.LearnedX, x, x2, Reversed(spec.ScaleX) == Reversed(secondX));
-        }
-
-        if (_follows.FitY && _facet is null && spec.Coord is not PolarCoordSpec && spec.ScaleY is ContinuousScaleSpec scale && Learns(scale))
-        {
-            if (VisibleY(x, out var visible))
-            {
-                _fittedY = WithZero(scale, visible);
-            }
-
-            if (!IsNone(_fittedY))
-            {
-                y = _fittedY;
-                y2 = spec.ScaleY2 is { } secondY ? PlotEngine.Follow(panel.LearnedY, y, y2, Reversed(scale) == Reversed(secondY)) : y2;
-            }
-        }
-
+        var x2 = spec.ScaleX2 is { } secondX ? PlotEngine.Follow(panel.LearnedX, x, all.X2, Reversed(spec.ScaleX) == Reversed(secondX)) : all.X2;
+        var (y, y2) = FitsY(spec) ? FittedY(spec, panel, x, out found) : (all.Y, all.Y2);
+        _fittedY = found && IsNone(ViewOf(0).X) ? y : _fittedY;
         return new PanelDomains(x, y, x2, y2, Viewed: 1 | 4);
-
-        static bool Reversed(ScaleSpec scale) => scale is ContinuousScaleSpec { Reverse: true };
     }
+
+    /// <summary>
+    /// Returns a panel's domains with no view once x has one (design §6.2 "追従"): y fits the rows that view shows, not those of
+    /// the latest x, which a reset goes to. The y fitted last is kept for a view with none to fit.
+    /// </summary>
+    private PanelDomains Beside(PlotSpec spec, PlotPanel panel, in PanelDomains view, in PanelDomains home)
+    {
+        if (IsNone(view.X) || !IsNone(view.Y) || !FitsY(spec))
+        {
+            return home;
+        }
+
+        var (y, y2) = FittedY(spec, panel, view.X, out var found);
+        _fittedY = found ? y : _fittedY;
+        return home with { Y = y, Y2 = y2 };
+    }
+
+    /// <summary>
+    /// Returns whether a y with no view fits the rows of the x shown: a facet's panels, a plot in polar coordinates, and a domain
+    /// given keep theirs (design §6.2 "追従").
+    /// </summary>
+    private bool FitsY(PlotSpec spec) =>
+        _follows.FitY && _facet is null && spec.Coord is not PolarCoordSpec && spec.ScaleY is ContinuousScaleSpec scale && Learns(scale);
+
+    /// <summary>Returns the y and the y2 that fit the rows an x shows, before nice: the ones fitted last while it shows none to fit.</summary>
+    private (ScaleRange Y, ScaleRange Y2) FittedY(PlotSpec spec, PlotPanel panel, in ScaleRange x, out bool found)
+    {
+        found = VisibleY(x, spec.ScaleY is ContinuousScaleSpec { ZeroOption: true }, out var y);
+        if (!found)
+        {
+            y = IsNone(_fittedY) ? panel.LearnedY : _fittedY;
+        }
+
+        var y2 = spec.ScaleY2 is { } second
+            ? PlotEngine.Follow(panel.LearnedY, y, panel.LearnedY2, Reversed(spec.ScaleY) == Reversed(second))
+            : panel.LearnedY2;
+        return (y, y2);
+    }
+
+    /// <summary>
+    /// Returns what the y axes with no view show beside a view of x (row C4b), nice applied: of the frame drawn when it was drawn
+    /// over that x, and of the rows the frame read otherwise. The home range where y fits no x.
+    /// </summary>
+    internal PanelDomains HomeBeside(int panel, in ScaleRange x, in PanelDomains home)
+    {
+        if (_spec is not { } spec || panel != 0 || _guides.Empty || !FitsY(spec))
+        {
+            return home;
+        }
+
+        var (guide, drawn) = (_guides.PanelAt(0), ViewOf(0));
+        if (drawn.X == x && IsNone(drawn.Y) && IsNone(drawn.Y2))
+        {
+            return home with { Y = guide.Y.FinalDomain, Y2 = spec.ScaleY2 is null ? home.Y2 : guide.Y2.FinalDomain };
+        }
+
+        var (y, y2) = FittedY(spec, _panels[0], x, out _);
+        return home with
+        {
+            Y = _guides.WithNice(guide.Y, y, spec.Theme),
+            Y2 = spec.ScaleY2 is null ? home.Y2 : _guides.WithNice(guide.Y2, y2, spec.Theme),
+        };
+    }
+
+    /// <summary>Gets a value indicating whether a y with no view fits the rows of the x drawn (row C4b).</summary>
+    internal bool YFits => _spec is { } spec && FitsY(spec);
+
+    private PanelDomains ViewOf(int panel) => panel < _views.Length ? _views[panel] : PanelDomains.None;
+
+    private static bool Reversed(ScaleSpec? scale) => scale is ContinuousScaleSpec { Reverse: true };
 
     /// <summary>
     /// Returns the latest range of x the plot follows, in the scale space: false while it follows the full range, or where the
@@ -181,20 +233,6 @@ internal sealed partial class PlotPlan
         return shift + range.Lower;
     }
 
-    /// <summary>Returns a fitted y with 0 in it when the scale asks for zero (design §4.2).</summary>
-    private ScaleRange WithZero(ContinuousScaleSpec scale, in ScaleRange y)
-    {
-        if (!scale.ZeroOption)
-        {
-            return y;
-        }
-
-        Span<double> zero = [0];
-        _yTransform?.Forward(zero, zero);
-        var (low, high) = (Math.Min(y.Origin + y.Lower, zero[0]), Math.Max(y.Origin + y.Upper, zero[0]));
-        return double.IsFinite(zero[0]) && ScaleRange.IsFiniteWidth(low, high) ? ScaleRange.FromDouble(low, high) : y;
-    }
-
     /// <summary>
     /// Takes the full and the home ranges after a layout (row C4b): an axis just drawn over one of them has it, nice applied; the
     /// others are computed apart when the plot learned, its looks or its place changed, or the following did. A shared axis is
@@ -252,7 +290,7 @@ internal sealed partial class PlotPlan
                 var other =
                     (home.Viewed & bit) != 0 ? unviewed
                     : unviewed == all ? one
-                    : nice ? axis.FinalDomain
+                    : nice && shown == unviewed ? axis.FinalDomain
                     : renew ? _guides.WithNice(axis, unviewed, spec.Theme)
                     : homeRange;
                 return (one, other);

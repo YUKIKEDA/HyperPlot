@@ -134,7 +134,8 @@ public sealed class ViewOperations
     /// <summary>
     /// Sets what a plot's x axis shows while it has no view (design §6.2 "追従", requirement P-7, row C4b): the full range, or
     /// the latest width or rows, moved by each frame that finds new rows. The y axes keep the range of all the rows; with an
-    /// <see cref="AutoRangeY"/> in <see cref="PlotEngine.Constraints"/>, they fit the rows shown.
+    /// <see cref="AutoRangeY"/> in <see cref="PlotEngine.Constraints"/>, they fit the rows shown, but in a facet or in polar
+    /// coordinates, where they keep the range of all the rows.
     /// </summary>
     /// <remarks>
     /// An x axis that has a view keeps it: <see cref="Reset"/> goes to the range set here. The setting outlives the views and
@@ -170,7 +171,7 @@ public sealed class ViewOperations
 
     /// <summary>
     /// Stops axes of a panel where they are (design §6.2 "追従", row C4b): the range each goes to now becomes its view, which new
-    /// rows do not move. An axis with a view keeps it. One entry of the history, as <see cref="SetView"/>; told, and copied to
+    /// rows do not move. A secondary scale stops with its primary; its own flag stops it alone. An axis with a view keeps it. One entry of the history, as <see cref="SetView"/>; told, and copied to
     /// the linked panels, as every operation's view. A polar plot's angle does not take a view.
     /// </summary>
     /// <param name="panel">The panel.</param>

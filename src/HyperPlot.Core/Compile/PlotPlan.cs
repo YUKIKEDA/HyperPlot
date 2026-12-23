@@ -463,16 +463,20 @@ internal sealed partial class PlotPlan : IDisposable
     /// Returns the y range of the rows a view of x shows (row I1a, design §6.2: the y of the visible x): the union, over the
     /// lines, steps, and areas of the first panel with an x of no transform, of each layer's least and greatest y between the
     /// view's ends, read from the layer's pyramid in O(log n), an area's baseline included, mapped into the y scale's space.
-    /// False when no such layer has a row there. A layer on a secondary scale is passed over: its x or y is another scale's.
+    /// Rows of one value show a width around it. False when no such layer has a row there. A layer on a secondary scale is passed
+    /// over: its x or y is another scale's.
     /// </summary>
     internal bool TryVisibleY(in ScaleRange x, out ScaleRange y)
     {
         y = ScaleRange.None;
-        return _spec is not null && VisibleY(x, out y);
+        return _spec is not null && VisibleY(x, zero: false, out y);
     }
 
-    /// <summary>The work of <see cref="TryVisibleY"/>, for the layers of the frame being prepared too (row C4b).</summary>
-    private bool VisibleY(in ScaleRange x, out ScaleRange y)
+    /// <summary>
+    /// The work of <see cref="TryVisibleY"/>, for the layers of the frame being prepared too (row C4b), with 0 in the range when
+    /// asked and the scale has a place for it. Rows of one value take the width a learned domain of one value has (design §4.2).
+    /// </summary>
+    private bool VisibleY(in ScaleRange x, bool zero, out ScaleRange y)
     {
         y = ScaleRange.None;
         if (_xTransform is not null || IsNone(x))
@@ -508,30 +512,27 @@ internal sealed partial class PlotPlan : IDisposable
             }
         }
 
-        if (!found || !(min < max))
+        if (!found)
         {
             return false;
         }
 
-        if (_yTransform is { } transform)
+        Span<double> ends = [min, max, 0];
+        _yTransform?.Forward(ends, ends);
+        (min, max) = (Math.Min(ends[0], ends[1]), Math.Max(ends[0], ends[1]));
+        if (zero && double.IsFinite(ends[2]))
         {
-            Span<double> values = [min, max];
-            transform.Forward(values, values);
-            (min, max) = (Math.Min(values[0], values[1]), Math.Max(values[0], values[1]));
-            if (!double.IsFinite(min) || !double.IsFinite(max) || !(min < max))
-            {
-                return false;
-            }
+            (min, max) = (Math.Min(min, ends[2]), Math.Max(max, ends[2]));
         }
 
         // A y range past double keeps the previous y (design §6.2 "Y の自動範囲", §4.8 "範囲の幅").
-        if (!ScaleRange.IsFiniteWidth(min, max))
+        if (!double.IsFinite(min) || !double.IsFinite(max) || !ScaleRange.IsFiniteWidth(min, max))
         {
             return false;
         }
 
-        y = ScaleRange.FromDouble(min, max);
-        return true;
+        y = min < max ? ScaleRange.FromDouble(min, max) : OneValue(min);
+        return y.Lower < y.Upper;
     }
 
     /// <summary>Returns the flags of the axes a view gives a range (<see cref="PanelDomains.Viewed"/>).</summary>
@@ -966,8 +967,11 @@ internal sealed partial class PlotPlan : IDisposable
             for (var p = 0; p < _panels.Length; p++)
             {
                 var panel = _panels[p];
-                var view = p < _views.Length ? _views[p] : PanelDomains.None;
-                var home = _unviewed[p] = Unviewed(spec, panel);
+                var view = ViewOf(p);
+                var home = Unviewed(spec, panel);
+                _rangesDue |= home != _unviewed[p];
+                _unviewed[p] = home;
+                home = Beside(spec, panel, view, home);
                 _learned[p] = new PanelDomains(
                     IsNone(view.X) ? home.X : view.X,
                     IsNone(view.Y) ? home.Y : view.Y,
@@ -2279,7 +2283,7 @@ internal sealed partial class PlotPlan : IDisposable
 
         if (!integer)
         {
-            return min == max ? ScaleRange.FromDouble(min - 0.5, max + 0.5) : ScaleRange.FromDouble(min, max);
+            return min == max ? OneValue(min) : ScaleRange.FromDouble(min, max);
         }
 
         // One value v gives [v - 0.5, v + 0.5], taken as differences from v so that a v past 2^53 stays exact.
@@ -2332,8 +2336,17 @@ internal sealed partial class PlotPlan : IDisposable
         Span<double> mapped = stackalloc double[1];
         transform.Forward(end, mapped);
         CheckMapped(value, mapped[0], name);
-        return ScaleRange.FromDouble(mapped[0] - 0.5, mapped[0] + 0.5);
+        return OneValue(mapped[0]);
     }
+
+    /// <summary>
+    /// Returns [v − 0.5, v + 0.5] for the rows of one value v of the scale space, learned or shown (design §4.2, §6.2): from an
+    /// origin at v when it is an integer, so that a v past 2^53 has the width too.
+    /// </summary>
+    private static ScaleRange OneValue(double value) =>
+        Math.Abs(value) < 9223372036854775808.0 && value == Math.Floor(value)
+            ? new ScaleRange((long)value, -0.5, 0.5).Anchor()
+            : ScaleRange.FromDouble(value - 0.5, value + 0.5);
 
     private static void CheckMapped(double value, double mapped, string name)
     {
