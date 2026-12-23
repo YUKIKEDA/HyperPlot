@@ -176,6 +176,21 @@ internal static class SelectionScene
         // The frames with no input after a sequence, whose closes read the times of its last frames.
         private const int Flush = 4;
 
+        /// <summary>Gets a value indicating whether each frame passes a display tick's mark, as a host does.</summary>
+        public bool Marks { get; init; }
+
+        private void Render()
+        {
+            if (Marks)
+            {
+                engine.RenderFrame(Stopwatch.GetElapsedTime(0));
+            }
+            else
+            {
+                engine.RenderFrame();
+            }
+        }
+
         /// <summary>
         /// Runs a sequence: the input of each frame and the frame, a period apart; prints the times of the frames after the
         /// warm-up ones, the frames whose GPU time came, the allocations, what the last frame recorded, and the cores the other
@@ -210,7 +225,7 @@ internal static class SelectionScene
                 var bytes = GC.GetAllocatedBytesForCurrentThread();
                 var start = Stopwatch.GetTimestamp();
                 input(f);
-                engine.RenderFrame();
+                Render();
                 cpu[f] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 allocated[f] = GC.GetAllocatedBytesForCurrentThread() - bytes;
                 Pace(start);
@@ -225,7 +240,7 @@ internal static class SelectionScene
             for (var k = 0; k < Flush; k++)
             {
                 var start = Stopwatch.GetTimestamp();
-                engine.RenderFrame();
+                Render();
                 Pace(start);
             }
 

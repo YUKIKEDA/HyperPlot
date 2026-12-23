@@ -32,7 +32,8 @@ internal static class RectFillScene
     /// seeded), or errorbar (vertical, x and the low end seeded); number or one (a color by the row's number, or one color);
     /// opaque or half (alpha 128); the elements; the size of each in percent of the panel: of its area, of its width for a
     /// bar, and of its height for a row and an error bar (above 100, a rect wider than the panel on every side, clipped by
-    /// it); the seconds measured (5 by default), or "step" for the frames after a small layer.
+    /// it); the seconds measured (5 by default) and "pan" to move the view at every frame, or "step" for the frames after a
+    /// small layer.
     /// </param>
     public static int Run(ReadOnlySpan<string> args)
     {
@@ -43,7 +44,9 @@ internal static class RectFillScene
             || args[2] is not ("opaque" or "half")
         )
         {
-            Console.Error.WriteLine("rect-fill <rect|bar|row|errorbar> <number|one> <opaque|half> <count> <percent of the panel each> [seconds|step]");
+            Console.Error.WriteLine(
+                "rect-fill <rect|bar|row|errorbar> <number|one> <opaque|half> <count> <percent of the panel each> [seconds|step] [pan]"
+            );
             return 2;
         }
 
@@ -57,6 +60,7 @@ internal static class RectFillScene
             return Step(geom, numbered, alpha, count, share);
         }
 
+        var pans = args.Length > 6 && args[6] == "pan";
         var seconds = args.Length > 5 ? double.Parse(args[5], CultureInfo.InvariantCulture) : 5;
         var each = Math.Min(share, 1) * Width * Height;
         if (geom != "errorbar" && count * each > MaxPixels)
@@ -87,6 +91,11 @@ internal static class RectFillScene
         var period = TimeSpan.FromMilliseconds(16.7);
         var clocks = new List<(int Mhz, string State)>();
         var measuring = false;
+        PanelView2D[] views =
+        [
+            new(ViewRange.FromValues(0.0, 100.0), ViewRange.FromValues(0.0, 100.0)),
+            new(ViewRange.FromValues(0.05, 100.05), ViewRange.FromValues(0.0, 100.0)),
+        ];
         using var smi = new Process
         {
             StartInfo = new ProcessStartInfo("nvidia-smi", "--query-gpu=clocks.gr,pstate --format=csv,noheader,nounits -lms 200")
@@ -128,6 +137,12 @@ internal static class RectFillScene
             {
                 Volatile.Write(ref measuring, true);
                 lastTimed = backend.LastFrameTime?.Frame ?? -1;
+            }
+
+            if (pans)
+            {
+                // A pixel to and fro: every frame records the layer again.
+                engine.Views.SetView(new PanelId(0, 0), views[frames & 1]);
             }
 
             var bytes = GC.GetAllocatedBytesForCurrentThread();

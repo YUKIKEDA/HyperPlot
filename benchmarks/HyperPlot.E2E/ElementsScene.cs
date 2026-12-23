@@ -23,6 +23,9 @@ internal static class ElementsScene
     private static readonly TimeSpan Deadline = TimeSpan.FromMinutes(5);
     private static readonly PanelId Panel = new(0, 0);
 
+    // The host's mark of a frame, a new one for each, without which the engine follows no clock of the GPU (design §5.5.2).
+    private static TimeSpan Mark => Stopwatch.GetElapsedTime(0);
+
     /// <summary>Runs the scene and prints its figures; returns the exit code.</summary>
     /// <param name="args">The geom, the count, the frames of a sequence (300 by default), the way of drawing ("auto" by default), and the rounds after the warm-up one (3 by default); or "steps" for the way, and the width of the error bars' lines.</param>
     public static int Run(ReadOnlySpan<string> args)
@@ -52,7 +55,7 @@ internal static class ElementsScene
             var shown = Stopwatch.StartNew();
             engine.SetPlot(plot);
             var first = -1.0;
-            engine.RenderFrame();
+            engine.RenderFrame(Mark);
             while (first < 0 || engine.IsProvisional)
             {
                 if (shown.Elapsed > Deadline)
@@ -62,7 +65,7 @@ internal static class ElementsScene
                 }
 
                 Thread.Sleep(1);
-                engine.RenderFrame();
+                engine.RenderFrame(Mark);
                 if (first < 0 && engine.Plan is { List.Images.Length: > 0 })
                 {
                     first = shown.Elapsed.TotalMilliseconds;
@@ -75,7 +78,7 @@ internal static class ElementsScene
             );
             Pictures(engine);
 
-            var run = new SelectionScene.Runner(engine, backend);
+            var run = new SelectionScene.Runner(engine, backend) { Marks = true };
             for (var round = 0; round <= rounds; round++)
             {
                 Settle(engine, View(0, 0));
@@ -116,7 +119,7 @@ internal static class ElementsScene
         try
         {
             engine.SetPlot(plot);
-            engine.RenderFrame();
+            engine.RenderFrame(Mark);
             _ = Settle(engine, View(0, 0));
             Print($"steps geom={geom} count={count} frames={frames} stroke={stroke?.ToString(CultureInfo.InvariantCulture) ?? "default"}");
             for (var zoom = 3.0; zoom <= 9; zoom += 0.5)
@@ -227,7 +230,7 @@ internal static class ElementsScene
 
         var (number, pause) = (backend.Inner.FramesBegun, GC.GetTotalPauseDuration());
         began = Stopwatch.GetTimestamp();
-        engine.RenderFrame();
+        engine.RenderFrame(Mark);
         var all = Stopwatch.GetElapsedTime(began).TotalMilliseconds;
         static double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
         var (scan, record, draw, end) = (Ms(engine.Plan!.ScanTicks), Ms(engine.Plan.RecordTicks), Ms(backend.DrawTicks), Ms(backend.EndTicks));
@@ -316,11 +319,11 @@ internal static class ElementsScene
     {
         var clock = Stopwatch.StartNew();
         engine.Views.SetView(Panel, view);
-        engine.RenderFrame();
+        engine.RenderFrame(Mark);
         while (engine.IsProvisional && clock.Elapsed < Deadline)
         {
             Thread.Sleep(1);
-            engine.RenderFrame();
+            engine.RenderFrame(Mark);
         }
 
         return clock.Elapsed.TotalMilliseconds;
