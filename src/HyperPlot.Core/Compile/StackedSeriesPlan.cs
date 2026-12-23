@@ -153,6 +153,9 @@ internal sealed class StackedSeriesPlan : LayerPlan
         return SeriesColor;
     }
 
+    /// <summary>Returns the category of a series' group, whichever its side (Issue #840 Decision 18).</summary>
+    internal override (string? Color, string? Group) HitNames(int series) => (_groups?.Categories[series / GroupWidth], null);
+
     internal override void Highlight(RenderList list)
     {
         foreach (var part in _parts)
