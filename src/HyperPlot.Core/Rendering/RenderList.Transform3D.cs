@@ -177,8 +177,10 @@ public sealed partial class RenderList
     /// <summary>
     /// Records markers at centers in three dimensions, each with its own color, size, and shape (design §13.2 "行 K1"). An empty
     /// span takes the style's value for every marker. A center that is not finite or that lies outside the near or the
-    /// far face of the transform, or a size that is not finite and above 0, draws nothing. Of opaque markers of one call
-    /// at different depths, the nearest shows, whatever their order. When the call throws, it has recorded nothing.
+    /// far face of the transform, or a size that is not finite and above 0, draws nothing. With
+    /// <see cref="DepthMode.TestWrite"/>, the nearest of opaque markers of one call shows, whatever their order, unless their
+    /// depths differ by a few steps of a <see cref="float"/> only; with the other modes, which write no depth, they lie
+    /// over one another in the order of the centers. When the call throws, it has recorded nothing.
     /// </summary>
     /// <param name="centers">The centers, as differences from the transform's start point.</param>
     /// <param name="colors">The color of each marker, or empty for the style's color.</param>
@@ -293,6 +295,9 @@ public sealed partial class RenderList
         var run = default(RunState);
         var last = default(Vector3);
         var open = false;
+
+        // The least depth of the run's points at the pixel it has reached: what a join or a cap there shows.
+        var nearest = 0f;
         MakeRoom(ref _segments3D, _segment3DCount, points.Length);
         for (var i = 0; i < points.Length; i++)
         {
@@ -305,7 +310,15 @@ public sealed partial class RenderList
                 var (from, to) = (new Vector2(start.X, start.Y), new Vector2(end.X, end.Y));
                 _segments3D[_segment3DCount++] = new Segment3DRecord(start, along, end);
 
-                along += pieces ? AddPieces3D(ref run, start, end, along, stroke) : Vector2.Distance(from, to);
+                if (pieces)
+                {
+                    nearest = open ? nearest : start.Z;
+                    along += AddPieces3D(ref run, ref nearest, start, end, along, stroke);
+                }
+                else
+                {
+                    along += Vector2.Distance(from, to);
+                }
 
                 // The ends are finite, so the forms that do not look for a NaN do.
                 min = Vector2.MinNative(min, Vector2.MinNative(from, to));
@@ -316,7 +329,7 @@ public sealed partial class RenderList
 
             if (open && (!drawn || cut))
             {
-                EndRun3D(ref run, last, along, stroke, pieces);
+                EndRun3D(ref run, last, nearest, along, stroke, pieces);
                 open = false;
             }
 
@@ -331,21 +344,27 @@ public sealed partial class RenderList
 
         if (open)
         {
-            EndRun3D(ref run, last, along, stroke, pieces);
+            EndRun3D(ref run, last, nearest, along, stroke, pieces);
         }
 
         return (min, max);
     }
 
-    private float AddPieces3D(ref RunState run, Vector3 start, Vector3 end, float along, in Stroke stroke)
+    /// <summary>
+    /// Adds the pieces a segment brings, at the depth <paramref name="nearest"/> of the run's nearest point at its start. A
+    /// segment of no length on the target is seen from its end and brings none: its points share the next piece's place, so
+    /// the nearest of them goes on to that piece (design §5.3 "端から見た線分").
+    /// </summary>
+    private float AddPieces3D(ref RunState run, ref float nearest, Vector3 start, Vector3 end, float along, in Stroke stroke)
     {
         var first = _pieceCount;
         var length = AddSegmentPieces(ref run, new Vector2(start.X, start.Y), new Vector2(end.X, end.Y), along, stroke);
-        TakePieces(first, start.Z);
+        TakePieces(first, nearest);
+        nearest = length == 0 ? MathF.Min(nearest, end.Z) : end.Z;
         return length;
     }
 
-    private void EndRun3D(ref RunState run, Vector3 end, float along, in Stroke stroke, bool pieces)
+    private void EndRun3D(ref RunState run, Vector3 end, float nearest, float along, in Stroke stroke, bool pieces)
     {
         if (!pieces)
         {
@@ -354,12 +373,12 @@ public sealed partial class RenderList
 
         var first = _pieceCount;
         EndRun(ref run, new Vector2(end.X, end.Y), along, stroke);
-        TakePieces(first, end.Z);
+        TakePieces(first, nearest);
     }
 
     /// <summary>
     /// Moves the pieces recorded from <paramref name="first"/>, all at one point, out of the two-dimensional lines' array into
-    /// this row's, with the point's depth: the two kinds of line choose their joins and caps by the same code.
+    /// this row's, with <paramref name="depth"/>: the two kinds of line choose their joins and caps by the same code.
     /// </summary>
     private void TakePieces(int first, float depth)
     {

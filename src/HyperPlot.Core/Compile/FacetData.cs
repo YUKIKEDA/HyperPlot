@@ -321,8 +321,8 @@ internal sealed class FacetData : IDisposable, ISourceRows
         var colored = spec is ImageLayerSpec or CustomLayerSpec ? spec : spec with { ColorBy = N(spec.ColorBy), FillBy = N(spec.FillBy) };
         return colored switch
         {
-            LineLayerSpec l => l with { X = M(l.X), Y = M(l.Y), Z = N(l.Z) },
-            StepLayerSpec s => s with { X = M(s.X), Y = M(s.Y) },
+            LineLayerSpec l => l with { X = M(l.X), Y = M(l.Y), Z = N(l.Z), Group = N(l.Group) },
+            StepLayerSpec s => s with { X = M(s.X), Y = M(s.Y), Group = N(s.Group) },
             AreaLayerSpec a => a with { X = M(a.X), Y = M(a.Y) },
             BandLayerSpec b => b with { X = M(b.X), YMin = M(b.YMin), YMax = M(b.YMax) },
             BarLayerSpec b => b with { X = M(b.X), Y = M(b.Y) },

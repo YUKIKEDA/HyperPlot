@@ -180,6 +180,9 @@ internal abstract unsafe class SpatialSnapshot : IndexSnapshot
     /// <summary>Gets the number of times this thread called <see cref="ReadBlock"/>. Tests only: the frame's thread reads no copy (row R3b2).</summary>
     internal static int ReadsOnThisThread => _readsOnThread;
 
+    /// <summary>Gets a value indicating whether the copy is a view of a temporary file.</summary>
+    internal bool IsCopyMapped => _copy is { IsMapped: true };
+
     /// <summary>Gets the index that made the snapshot: its pool reads the snapshot's pages (design §5.5.2 "プール").</summary>
     internal SpatialIndex Index => _owner;
 

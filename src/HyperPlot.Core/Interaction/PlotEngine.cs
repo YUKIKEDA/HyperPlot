@@ -270,6 +270,7 @@ public sealed partial class PlotEngine : IDisposable
         }
 
         (_plot, _figure) = (plot, null);
+        DrawsAppendableTable = plot.Data.Rows is not null;
         _kept = false;
         _zoomPinned = false;
         RequestFrame();
@@ -296,6 +297,7 @@ public sealed partial class PlotEngine : IDisposable
         }
 
         (_plot, _figure) = (null, figure);
+        DrawsAppendableTable = Enumerable.Range(0, count).Any(k => FigurePlan.PlotAt(figure, k).Data?.Rows is not null);
         _kept = false;
         _zoomPinned = false;
         RequestFrame();
@@ -413,6 +415,45 @@ public sealed partial class PlotEngine : IDisposable
         }
 
         _renderer.DrawOver(_overlay);
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether a plot set draws the table of an <see cref="AppendableTable"/> (design §3.5, §7.1): the
+    /// host then calls <see cref="CheckRows"/> at each refresh of the screen, and need not otherwise.
+    /// </summary>
+    public bool DrawsAppendableTable { get; private set; }
+
+    /// <summary>
+    /// Asks for a frame when rows were committed to an <see cref="AppendableTable"/> since the last frame read it (design §3.5,
+    /// §7.1): what a host calls at each refresh of the screen, before it decides whether to draw. Reads one number a plot
+    /// and allocates nothing; the thread that appends does not call the engine.
+    /// </summary>
+    /// <returns>Whether a frame is asked for, for the rows or anything before.</returns>
+    /// <exception cref="InvalidOperationException">The call comes from another thread than the engine's.</exception>
+    /// <exception cref="ObjectDisposedException">The engine was disposed.</exception>
+    public bool CheckRows()
+    {
+        CheckThread();
+        if (!_frameRequested && DrawsAppendableTable && HasNewRows())
+        {
+            RequestFrame();
+        }
+
+        return _frameRequested;
+    }
+
+    /// <summary>Returns whether a plot drawn has rows its last frame did not read. A spec set since asks for a frame itself.</summary>
+    private bool HasNewRows()
+    {
+        for (var k = 0; _drawn && k < PlotCount; k++)
+        {
+            if (PlanOf(k).HasNewRows)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Reads the last frame as RGBA, top row first, alpha not premultiplied (design §7.5).</summary>
@@ -1641,7 +1682,7 @@ public sealed partial class PlotEngine : IDisposable
             versions += PlanOf(k).ColumnVersions();
         }
 
-        return versions == _keptVersions && SelectionVersions() == _keptSelections;
+        return versions == _keptVersions && !(DrawsAppendableTable && HasNewRows()) && SelectionVersions() == _keptSelections;
     }
 
     /// <summary>

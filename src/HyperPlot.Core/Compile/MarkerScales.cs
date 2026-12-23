@@ -22,6 +22,9 @@ internal sealed class SizeScale
     /// <summary>Gets or sets the domain in the scale's space, learned from the size columns or given.</summary>
     public ScaleRange Domain { get; set; }
 
+    /// <summary>Gets the map from the scale's space to the squares of the diameters.</summary>
+    public SizeAxis Axis => new(Domain.Origin + Domain.Lower, Domain.Origin + Domain.Upper, Spec.RangeMin, Spec.RangeMax);
+
     /// <summary>Takes a spec; the domain comes after the learning.</summary>
     public void Set(SizeScaleSpec spec)
     {
@@ -45,12 +48,7 @@ internal sealed class SizeScale
             return float.NaN;
         }
 
-        var (low, high) = (Domain.Origin + Domain.Lower, Domain.Origin + Domain.Upper);
-
-        // A domain of no width has no low and high: every value takes the middle size.
-        var t = high > low ? Math.Clamp((s - low) / (high - low), 0, 1) : 0.5;
-        var (min, max) = ((double)Spec.RangeMin, (double)Spec.RangeMax);
-        return (float)Math.Sqrt((min * min) + (t * ((max * max) - (min * min))));
+        return (float)Math.Sqrt(Axis.SquareAt(s));
     }
 
     /// <summary>
@@ -60,15 +58,11 @@ internal sealed class SizeScale
     public void Diameters(Span<double> values, float scale)
     {
         Transform?.Forward(values, values);
-        var (low, high) = (Domain.Origin + Domain.Lower, Domain.Origin + Domain.Upper);
-        var (min, max) = ((double)Spec.RangeMin, (double)Spec.RangeMax);
-        var (minSquared, spread) = (min * min, (max * max) - (min * min));
-        var width = high - low;
+        var axis = Axis;
         for (var i = 0; i < values.Length; i++)
         {
             var s = values[i];
-            var t = width > 0 ? Math.Clamp((s - low) / width, 0, 1) : 0.5;
-            values[i] = double.IsFinite(s) ? Math.Sqrt(minSquared + (t * spread)) * scale : double.NaN;
+            values[i] = double.IsFinite(s) ? Math.Sqrt(axis.SquareAt(s)) * scale : double.NaN;
         }
     }
 

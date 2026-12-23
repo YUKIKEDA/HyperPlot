@@ -29,6 +29,19 @@ public sealed record StepLayerSpec : LayerSpec
 
     /// <summary>Gets where the line turns between two points: <see cref="StepMode.After"/> by default.</summary>
     public StepMode Mode { get; init; }
+
+    /// <summary>
+    /// Gets the categorical column whose categories split the layer into series, or null (design §4.1, row R3g): each series
+    /// is a step line of its own in the layer's one look, and the legend does not list them. With
+    /// <see cref="LayerSpec.ColorBy"/>, each pair of a color category and a group is a series. Any number of categories; a
+    /// row of a missing one is not drawn. Not taken beside a stat.
+    /// </summary>
+    /// <remarks>
+    /// The rows of the groups are drawn as they are when each group's lie together. If any group's rows lie apart, the plot
+    /// keeps a copy of the layer's X and Y in the groups' order, with 4 bytes a row beside it. Drawing takes time and memory a
+    /// series: thousands of them are drawn, but not at the speed of one.
+    /// </remarks>
+    public ColumnRef? Group { get; init; }
 }
 
 /// <summary>The region between a line through two columns and a baseline, filled (design §4.1, §5.5.3).</summary>

@@ -114,6 +114,10 @@ public sealed unsafe class MinMaxPyramid<T> : IDisposable
     private const int Inconsistent = -2;
 
     private readonly PlotWorkerPool _pool;
+
+    // The buckets of a column that grows (design §3.5): its appends made them, so nothing is built here, and every array of
+    // chunks below is empty.
+    private readonly AppendColumnStorage<T>? _appended;
     private readonly PyramidLayout _fullLayout;
     private readonly PyramidLayout _lastLayout;
     private readonly nint[] _blocks;
@@ -135,7 +139,8 @@ public sealed unsafe class MinMaxPyramid<T> : IDisposable
         _pool = pool;
         Work = new WorkItem(this);
         Column = column;
-        var chunks = column.ChunkCount;
+        _appended = column.Appended;
+        var chunks = _appended is null ? column.ChunkCount : 0;
         _fullLayout = new PyramidLayout(HyperPlot.Column.ChunkLength, sizeof(T));
         _lastLayout = chunks == 0 ? _fullLayout : new PyramidLayout(column.GetChunkLength(chunks - 1), sizeof(T));
         _blocks = new nint[chunks];
@@ -712,6 +717,8 @@ public sealed unsafe class MinMaxPyramid<T> : IDisposable
         result.Found = true;
     }
 
+    // The last chunk of a column that grows has a whole chunk's layout (design §3.5; its _blocks is empty): a bucket that
+    // passes the rows of a query is then never taken, since only its whole length would do.
     private PyramidLayout LayoutOf(int chunk) => chunk == _blocks.Length - 1 ? _lastLayout : _fullLayout;
 
     internal void ThrowIfDisposed()
@@ -744,6 +751,12 @@ public sealed unsafe class MinMaxPyramid<T> : IDisposable
     private bool TryBeginRead(int chunk, out long sequence)
     {
         sequence = 0;
+        if (_appended is not null)
+        {
+            // A bucket below the reader's rows is never written again (design §3.5).
+            return true;
+        }
+
         var generation = Column.GetGeneration(chunk);
         switch (Volatile.Read(ref _states[chunk]))
         {
@@ -775,6 +788,11 @@ public sealed unsafe class MinMaxPyramid<T> : IDisposable
 
     private bool EndRead(int chunk, long sequence)
     {
+        if (_appended is not null)
+        {
+            return true;
+        }
+
         // The reads of the block happen before the second read of the sequence.
         Interlocked.MemoryBarrier();
         return Volatile.Read(ref _sequences[chunk]) == sequence;
@@ -851,42 +869,16 @@ public sealed unsafe class MinMaxPyramid<T> : IDisposable
         }
     }
 
-    // The spans below (minima, maxima, and the counts in each level's width) cover regions of a block that the constructor
-    // allocated for the chunk's layout, and live no longer than the call that made them; every read and write through them
-    // is bounds-checked. Blocks are freed only in Dispose, which must not run beside a query or a build.
-    private Span<double> Sums(int chunk, PyramidLayout layout) => new((byte*)_blocks[chunk] + layout.SumOffset, layout.Count(PyramidLayout.SumLevel));
+    // Blocks are freed only in Dispose, which must not run beside a query or a build.
+    private PyramidBlock<T> BlockOf(int chunk, PyramidLayout layout) => new(_appended is null ? _blocks[chunk] : _appended.BlockOf(chunk), layout);
 
-    private Span<T> Mins(int chunk, PyramidLayout layout, int level) => new((byte*)_blocks[chunk] + layout.MinOffset(level), layout.Count(level));
+    private Span<double> Sums(int chunk, PyramidLayout layout) => BlockOf(chunk, layout).Sums;
 
-    private Span<T> Maxs(int chunk, PyramidLayout layout, int level) => new((byte*)_blocks[chunk] + layout.MaxOffset(level), layout.Count(level));
+    private Span<T> Mins(int chunk, PyramidLayout layout, int level) => BlockOf(chunk, layout).Mins(level);
 
-    private Span<TNumber> Numbers<TNumber>(int chunk, PyramidLayout layout, int level)
-        where TNumber : unmanaged => new((byte*)_blocks[chunk] + layout.NumberOffset(level), layout.Count(level));
+    private Span<T> Maxs(int chunk, PyramidLayout layout, int level) => BlockOf(chunk, layout).Maxs(level);
 
-    /// <summary>Returns a bucket's count of values that are not NaN, read in its level's width.</summary>
-    private int NumberOf(int chunk, PyramidLayout layout, int level, int bucket) =>
-        PyramidLayout.NumberWidth(level) switch
-        {
-            1 => Numbers<byte>(chunk, layout, level)[bucket],
-            2 => Numbers<ushort>(chunk, layout, level)[bucket],
-            _ => (int)Numbers<uint>(chunk, layout, level)[bucket],
-        };
-
-    private void SetNumber(int chunk, PyramidLayout layout, int level, int bucket, int number)
-    {
-        switch (PyramidLayout.NumberWidth(level))
-        {
-            case 1:
-                Numbers<byte>(chunk, layout, level)[bucket] = (byte)number;
-                break;
-            case 2:
-                Numbers<ushort>(chunk, layout, level)[bucket] = (ushort)number;
-                break;
-            default:
-                Numbers<uint>(chunk, layout, level)[bucket] = (uint)number;
-                break;
-        }
-    }
+    private int NumberOf(int chunk, PyramidLayout layout, int level, int bucket) => BlockOf(chunk, layout).NumberOf(level, bucket);
 
     private BucketNaN StateOf(int chunk, PyramidLayout layout, int level, int bucket)
     {
@@ -902,7 +894,7 @@ public sealed unsafe class MinMaxPyramid<T> : IDisposable
         var layout = LayoutOf(chunk);
         var mins = Mins(chunk, layout, 0);
         var maxs = Maxs(chunk, layout, 0);
-        var level1Numbers = Numbers<byte>(chunk, layout, 0);
+        var level1Numbers = BlockOf(chunk, layout).Numbers<byte>(0);
         var stats = default(ChunkStats<T>);
         if (withStats)
         {
@@ -915,33 +907,7 @@ public sealed unsafe class MinMaxPyramid<T> : IDisposable
 
         for (var level = 1; level < PyramidLayout.LevelCount; level++)
         {
-            var childMins = Mins(chunk, layout, level - 1);
-            var childMaxs = Maxs(chunk, layout, level - 1);
-            var childCount = layout.Count(level - 1);
-            mins = Mins(chunk, layout, level);
-            maxs = Maxs(chunk, layout, level);
-            for (var bucket = 0; bucket < layout.Count(level); bucket++)
-            {
-                var numbers = 0;
-                var min = default(T);
-                var max = default(T);
-                var end = Math.Min((bucket + 1) << PyramidLayout.ShiftStep, childCount);
-                for (var child = bucket << PyramidLayout.ShiftStep; child < end; child++)
-                {
-                    var childNumbers = NumberOf(chunk, layout, level - 1, child);
-                    if (childNumbers == 0)
-                    {
-                        continue;
-                    }
-
-                    min = numbers > 0 ? T.Min(min, childMins[child]) : childMins[child];
-                    max = numbers > 0 ? T.Max(max, childMaxs[child]) : childMaxs[child];
-                    numbers += childNumbers;
-                }
-
-                (mins[bucket], maxs[bucket]) = (min, max);
-                SetNumber(chunk, layout, level, bucket, numbers);
-            }
+            BlockOf(chunk, layout).Combine(level, 0, layout.Count(level));
         }
 
         return stats;

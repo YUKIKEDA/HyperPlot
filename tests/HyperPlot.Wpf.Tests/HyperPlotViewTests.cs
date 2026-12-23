@@ -503,6 +503,61 @@ public sealed class HyperPlotViewTests(WpfThread wpf)
         });
 
     /// <summary>
+    /// A view of a table that grows looks for its rows at each tick and draws them in that tick, with no call from the thread
+    /// that appends (design §3.5, §7.2 "伸びる表"); a view of another table stops waiting for the tick.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The scene's view, given a line of an appendable table of 100 rows.
+    ///
+    /// Steps:
+    /// - Tick 100 times; append 100 rows on another thread; tick; give the view the scene's plot again and draw until shown.
+    ///
+    /// Expected:
+    /// - While it shows the table it stays hooked. After the append it has drawn a frame more by the end of the next tick, and
+    ///   no rows are left to look for. With the scene's plot it does not wait any more.
+    /// </remarks>
+    [Fact]
+    public void AppendableTable_IsLookedAtEachTick() =>
+        wpf.Run(() =>
+        {
+            using var table = AppendableTable.Create().AddUniform("x", 0, 1).Add<float>("y").Build();
+            Append();
+            using var scene = new Scene();
+            var view = scene.View;
+            view.Spec = Plot.Create(table.Table).Line(table.Table.Col<double>("x"), table.Table.Col<float>("y")).Build();
+            Assert.True(view.Hooked);
+            var first = view.FramesDrawn;
+            for (var i = 0; i < 100; i++)
+            {
+                // Past the frames of the spec and of its copy, where a view of another table has stopped waiting.
+                view.Tick();
+                Assert.True(view.Hooked);
+            }
+
+            Assert.True(view.FramesDrawn > first);
+            var drawn = view.FramesDrawn;
+            var append = new Thread(Append);
+            append.Start();
+            append.Join();
+            view.Tick();
+            Assert.True(view.FramesDrawn > drawn);
+            Assert.False(view.Engine.CheckRows());
+            Assert.True(view.Hooked);
+
+            view.Spec = scene.Plot;
+            DrawUntilShown(view);
+            Assert.False(view.Hooked);
+
+            void Append()
+            {
+                using var batch = table.BeginAppend(100);
+                batch.Write(table.Table.Col<float>("y"), new float[100]);
+                batch.Commit();
+            }
+        });
+
+    /// <summary>
     /// WPF's own rendering tick draws a frame the engine asked for (design §7.2): the one test of the real tick, which waits
     /// in real time with a watchdog (rule testing).
     /// </summary>

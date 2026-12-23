@@ -190,7 +190,7 @@ public sealed class HeadlessRenderer : IDisposable
                 }
 
                 var recordings = _plan.Recordings;
-                list = _plan.Render(plot);
+                list = _plan.Render(plot, again: true);
                 rounds++;
                 if (_plan.Recordings == recordings)
                 {
@@ -424,7 +424,7 @@ public sealed class HeadlessRenderer : IDisposable
                 }
 
                 var recordings = Recordings(_figure);
-                _figure.Render(figure, views);
+                _figure.Render(figure, views, again: true);
                 rounds++;
                 if (Recordings(_figure) == recordings)
                 {

@@ -85,6 +85,24 @@ internal sealed unsafe class DensityTiles : IDisposable
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="level"/> is less than 0 or greater than 32.</exception>
     public bool TryGetTile(ulong code, int level, out DensityTile tile)
     {
+        var found = IndexOf(code, level);
+        if (found < 0)
+        {
+            tile = default;
+            return false;
+        }
+
+        tile = TileAt(found);
+        return true;
+    }
+
+    /// <summary>Returns the place of a cell's tile among the tiles, in the order of the level and then of the code.</summary>
+    /// <param name="code">The cell's number at its level.</param>
+    /// <param name="level">The cell's level, from 0 to 32.</param>
+    /// <returns>The place, or −1 when the cell has no tile.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="level"/> is less than 0 or greater than 32.</exception>
+    internal int IndexOf(ulong code, int level)
+    {
         ArgumentOutOfRangeException.ThrowIfNegative(level);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(level, 32);
         var low = 0;
@@ -96,14 +114,7 @@ internal sealed unsafe class DensityTiles : IDisposable
             var order = entry.Level != level ? entry.Level.CompareTo((byte)level) : entry.Code.CompareTo(code);
             if (order == 0)
             {
-                // The block holds BinCount bins of the entry's width until Dispose (see the remarks of the type).
-                tile = new DensityTile(
-                    new ReadOnlySpan<byte>((void*)entry.Bins, BinCount * entry.BytesPerBin),
-                    entry.BytesPerBin,
-                    entry.Largest,
-                    new ReadOnlySpan<ulong>((void*)(entry.Bins + (BinCount * entry.BytesPerBin)), BlockCount)
-                );
-                return true;
+                return middle;
             }
 
             if (order < 0)
@@ -116,9 +127,75 @@ internal sealed unsafe class DensityTiles : IDisposable
             }
         }
 
-        tile = default;
-        return false;
+        return -1;
     }
+
+    /// <summary>Returns a tile by its place.</summary>
+    /// <param name="index">The place, which <see cref="IndexOf"/> returned.</param>
+    /// <returns>The tile.</returns>
+    internal DensityTile TileAt(int index)
+    {
+        ref readonly var entry = ref _entries[index];
+
+        // The block holds BinCount bins of the entry's width until Dispose (see the remarks of the type).
+        return new DensityTile(
+            new ReadOnlySpan<byte>((void*)entry.Bins, BinCount * entry.BytesPerBin),
+            entry.BytesPerBin,
+            entry.Largest,
+            new ReadOnlySpan<ulong>((void*)(entry.Bins + (BinCount * entry.BytesPerBin)), BlockCount)
+        );
+    }
+
+    /// <summary>Writes counts at a width.</summary>
+    /// <param name="counts">The counts, which fit the width.</param>
+    /// <param name="width">The bytes of one count: 1, 2, 4, or 8.</param>
+    /// <param name="packed">Where the counts go: as many of the width as <paramref name="counts"/> holds.</param>
+    internal static void WriteCounts(ReadOnlySpan<ulong> counts, int width, Span<byte> packed)
+    {
+        switch (width)
+        {
+            case sizeof(byte):
+                for (var i = 0; i < counts.Length; i++)
+                {
+                    packed[i] = (byte)counts[i];
+                }
+
+                break;
+            case sizeof(ushort):
+                var shorts = MemoryMarshal.Cast<byte, ushort>(packed);
+                for (var i = 0; i < counts.Length; i++)
+                {
+                    shorts[i] = (ushort)counts[i];
+                }
+
+                break;
+            case sizeof(uint):
+                var ints = MemoryMarshal.Cast<byte, uint>(packed);
+                for (var i = 0; i < counts.Length; i++)
+                {
+                    ints[i] = (uint)counts[i];
+                }
+
+                break;
+            default:
+                counts.CopyTo(MemoryMarshal.Cast<byte, ulong>(packed));
+                break;
+        }
+    }
+
+    /// <summary>Reads one of the counts that <see cref="WriteCounts"/> wrote.</summary>
+    /// <param name="packed">The counts.</param>
+    /// <param name="width">The bytes of one count.</param>
+    /// <param name="index">The count's place.</param>
+    /// <returns>The count.</returns>
+    internal static ulong ReadCount(ReadOnlySpan<byte> packed, int width, int index) =>
+        width switch
+        {
+            sizeof(byte) => packed[index],
+            sizeof(ushort) => MemoryMarshal.Cast<byte, ushort>(packed)[index],
+            sizeof(uint) => MemoryMarshal.Cast<byte, uint>(packed)[index],
+            _ => MemoryMarshal.Cast<byte, ulong>(packed)[index],
+        };
 
     /// <summary>Frees the tiles. Only the first call does it. Nothing reads a tile any more.</summary>
     public void Dispose()
@@ -265,18 +342,5 @@ internal readonly ref struct DensityTile
     /// <param name="x">The bin's column, from 0 to 255.</param>
     /// <param name="y">The bin's row, from 0 to 255.</param>
     /// <returns>The number of points.</returns>
-    public ulong this[int x, int y]
-    {
-        get
-        {
-            var index = (y * DensityTiles.Side) + x;
-            return BytesPerBin switch
-            {
-                sizeof(byte) => Bins[index],
-                sizeof(ushort) => MemoryMarshal.Cast<byte, ushort>(Bins)[index],
-                sizeof(uint) => MemoryMarshal.Cast<byte, uint>(Bins)[index],
-                _ => MemoryMarshal.Cast<byte, ulong>(Bins)[index],
-            };
-        }
-    }
+    public ulong this[int x, int y] => DensityTiles.ReadCount(Bins, BytesPerBin, (y * DensityTiles.Side) + x);
 }
