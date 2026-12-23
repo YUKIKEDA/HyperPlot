@@ -49,4 +49,16 @@ internal class SpatialCopyAllocator
         mapped
             ? SpatialCopy.Map(capacity, valueWidths, tempFolder ?? Path.GetTempPath(), TempFile, stopped)
             : SpatialCopy.Allocate(capacity, valueWidths);
+
+    /// <summary>Makes a copy of one value a point, without the original positions: the encodings of a layer's points (design §5.5.2 "行 R3d2 のエンコードの列").</summary>
+    /// <param name="capacity">The number of points: positive.</param>
+    /// <param name="width">The bytes of one value.</param>
+    /// <param name="mapped">Whether the copy goes to a temporary file.</param>
+    /// <param name="tempFolder">The folder of the temporary file, or <see langword="null"/> for <see cref="Path.GetTempPath"/>.</param>
+    /// <param name="stopped">As in <see cref="Allocate"/>.</param>
+    /// <returns>The copy. Its contents are not set.</returns>
+    public virtual SpatialCopy AllocateValues(long capacity, int width, bool mapped, string? tempFolder, Func<bool>? stopped = null) =>
+        mapped
+            ? SpatialCopy.MapValues(capacity, width, tempFolder ?? Path.GetTempPath(), TempFile, stopped)
+            : SpatialCopy.AllocateValues(capacity, width);
 }

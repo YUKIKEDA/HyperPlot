@@ -75,6 +75,33 @@ internal static class ThrowHelper
 
     [DoesNotReturn]
     [StackTraceHidden]
+    internal static void ThrowPointEncodingsMissing() =>
+        throw new InvalidOperationException("The snapshot holds no encodings yet: their first build has not ended.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowPointEncodingPointsIncomplete() =>
+        throw new InvalidOperationException("The index has not ended: the encodings need its copy and its density tiles.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowPointEncodingColumnsMissing() =>
+        throw new ArgumentException("The encodings of points need a color column or a size column.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowPointEncodingColumnsDiffer(long points, long length) =>
+        throw new ArgumentException(
+            $"A column of the encodings has {length} rows, and the columns of the index have {points}: they are of one length."
+        );
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowPointEncodingScales() =>
+        throw new ArgumentException("The encodings need a color scale exactly with a color column, and a size scale exactly with a size column.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
     internal static void ThrowElementValuesMissing() => throw new InvalidOperationException("The element index has no color values.");
 
     [DoesNotReturn]

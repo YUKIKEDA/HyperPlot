@@ -67,6 +67,8 @@ The left column is the term in `docs/requirements.ja.md` and `docs/design.ja.md`
 | 同じ位置の点の葉、上限で止まった葉 | coincident leaf, capped leaf (`SpatialCellKind`) |
 | 分けたセル、分けているセル、印のあるセル（数え上げの間の表のセル） | split cell, open cell, settled cell |
 | 密度タイル、ビン、目次 | density tile, bin, tile directory |
+| エンコードの写し、点の 4 B | encodings of the points, code of a point |
+| 平均の色のタイル | tile of the means |
 | スナップショット（空・粗い・確定） | snapshot (empty, coarse, full; `SpatialStage`) |
 | 参照の数 | reference count |
 | 単位、グループ（索引の走査の仕事の分け方） | unit, group |
