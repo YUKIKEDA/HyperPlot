@@ -86,6 +86,9 @@ internal sealed class OctreeData
         return data;
     }
 
+    /// <summary>Makes the points of three arrays, whose values are in [0, 1] and have both ends on each axis. They may be finer than the multiples of 2^-40.</summary>
+    public static OctreeData Of(double[] x, double[] y, double[] z) => new(x, y, z);
+
     /// <summary>Returns whether the three values of a row are finite.</summary>
     public bool IsFinite(int row) => double.IsFinite(X[row]) && double.IsFinite(Y[row]) && double.IsFinite(Z[row]);
 

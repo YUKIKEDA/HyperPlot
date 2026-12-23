@@ -20,15 +20,19 @@ internal sealed class OctreeSearch
     // The points of a grid cell of the deepest level no wider than this, in pixels, are taken to be at one pixel.
     private const double OnePlace = 1e-3;
 
+    // The most points kept for the second part. Rows in a random order keep a few; rows in the order of the distance keep all.
+    private const int MostCandidates = 64;
+
     // How much a lower bound is lowered, in pixels, for the rounding of the products.
     private const double Slack = 1e-6;
 
+    // The points tested so far that may answer, none both nearer and of a lower row than another, until they are too many
+    // (ReadsAgain). Then these are only some of them.
+    private readonly Candidate[] _candidates = new Candidate[MostCandidates];
+    private int _candidateCount;
+
     private Entry[] _waiting = new Entry[64];
     private int _waitingCount;
-
-    // The points tested so far that may answer, none both nearer and of a lower row than another: a handful.
-    private Candidate[] _candidates = new Candidate[16];
-    private int _candidateCount;
 
     // The square of the least distance so far, and the square below which a point may still answer: that of half a pixel
     // more, or of the reach.
@@ -45,6 +49,15 @@ internal sealed class OctreeSearch
     /// <summary>Gets the number of times the last search took the points of a cube to be at one pixel (<see cref="OnePlace"/>).</summary>
     public int OnePlaceCount { get; private set; }
 
+    /// <summary>
+    /// Gets a value indicating whether the last search met more points that may answer than it keeps, and so read the
+    /// points within reach of the answer again for the least row.
+    /// </summary>
+    public bool ReadsAgain { get; private set; }
+
+    /// <summary>Gets the number of kept points that the last search compared with the points it found: at most a constant for each point.</summary>
+    public long ComparedCount { get; private set; }
+
     /// <summary>Gets or sets what a search calls once it has the least distance, so that a benchmark can time the two parts.</summary>
     public Action? NearestFound { get; set; }
 
@@ -58,6 +71,7 @@ internal sealed class OctreeSearch
     public OctreeHit? Find(OctreeSnapshot snapshot, in OctreeView view, double x, double y, double reach)
     {
         (NodeCounts, TestedCounts, OnePlaceCount) = ((0, 0), (0, 0), 0);
+        (ReadsAgain, ComparedCount) = (false, 0);
         var nodes = snapshot.Nodes;
         if (nodes.Length == 0 || view.Transform is not { Width: > 0, Height: > 0 } || !(reach >= 0))
         {
@@ -151,29 +165,38 @@ internal sealed class OctreeSearch
             }
         }
 
-        if (end - start > FewPoints && IsOnePlace(run.Frame, cube))
-        {
-            // Its points may be many, and the first one tells for all.
-            OnePlaceCount++;
-            TestedCounts = (TestedCounts.Nearest + 1, 0);
-            if (run.Test(start, _limit) is { } place)
-            {
-                Add(new Candidate(place.Squared, run.LeastRowOf(piece)));
-            }
-
-            return;
-        }
-
-        TestedCounts = (TestedCounts.Nearest + end - start, 0);
+        // The points of a cube at one place may be many, and stand in the order of their rows: the first one that shows has
+        // the least row of those that do, and its distance is that of all.
+        var isOnePlace = end - start > FewPoints && IsOnePlace(run.Frame, cube);
+        OnePlaceCount += isOnePlace ? 1 : 0;
         while (start < end && run.TryNext(ref start, end, _limit, uint.MaxValue, out var candidate))
         {
             Add(candidate);
+            if (isOnePlace)
+            {
+                break;
+            }
         }
+
+        TestedCounts = (TestedCounts.Nearest + start - piece.Start, 0);
     }
 
-    // Keeps a point that may answer, and moves the limit when it is nearer than those before it.
+    // Moves the limit when a point is nearer than those before it, and keeps the point when it may answer.
     private void Add(in Candidate added)
     {
+        if (added.Squared < _squared)
+        {
+            _squared = added.Squared;
+            var radius = Math.Min(Math.Sqrt(_squared) + Tolerance, _reach);
+            _limit = double.BitIncrement(radius * radius);
+        }
+
+        if (ReadsAgain)
+        {
+            return;
+        }
+
+        ComparedCount += _candidateCount;
         var kept = 0;
         for (var i = 0; i < _candidateCount; i++)
         {
@@ -183,30 +206,28 @@ internal sealed class OctreeSearch
                 return;
             }
 
-            if (old.Squared < added.Squared || old.Row < added.Row)
+            if (old.Squared < _limit && (old.Squared < added.Squared || old.Row < added.Row))
             {
                 _candidates[kept++] = old;
             }
         }
 
-        // A return above comes before anything was dropped: what the new one replaces would be replaced by the old one too.
-        if (kept == _candidates.Length)
+        // A return above comes before anything was dropped: the limit has not moved then, for the old one is no farther, and
+        // what the new one replaces would be replaced by the old one too.
+        _candidateCount = kept;
+        if (kept == MostCandidates)
         {
-            Array.Resize(ref _candidates, 2 * _candidates.Length);
+            // To keep them all takes a time that grows with the square of their number.
+            ReadsAgain = true;
+            return;
         }
 
-        _candidates[kept] = added;
-        _candidateCount = kept + 1;
-        if (added.Squared < _squared)
-        {
-            _squared = added.Squared;
-            var radius = Math.Min(Math.Sqrt(_squared) + Tolerance, _reach);
-            _limit = double.BitIncrement(radius * radius);
-        }
+        _candidates[_candidateCount++] = added;
     }
 
     // The nodes in the order of their least rows, until that row is no less than the answer so far. The first part has
-    // tested the cubes whose bound is below the least distance, so only those beyond it, up to half a pixel, remain.
+    // tested the cubes whose bound is below the least distance, so only those beyond it, up to half a pixel, remain, unless
+    // it did not keep every point that may answer.
     private uint FindLeastRow(OctreeSnapshot snapshot, ReadOnlySpan<OctreeNode> nodes, in OctreeFrame frame, double radius)
     {
         var answer = uint.MaxValue;
@@ -286,16 +307,6 @@ internal sealed class OctreeSearch
 
                 return;
             }
-
-            if (IsOnePlace(run.Frame, cube))
-            {
-                if (!WasTested(around) && run.Test(start, _limit) is not null)
-                {
-                    answer = Math.Min(answer, run.LeastRowOf(piece));
-                }
-
-                return;
-            }
         }
 
         if (WasTested(around))
@@ -303,15 +314,22 @@ internal sealed class OctreeSearch
             return;
         }
 
-        TestedCounts = (TestedCounts.Nearest, TestedCounts.LeastRow + end - start);
-        while (start < end && run.TryNext(ref start, end, _limit, answer, out var candidate))
+        // Of a cube at one place the first point that shows is enough, as in the first part, whatever its row is.
+        var isOnePlace = end - start > FewPoints && IsOnePlace(run.Frame, cube);
+        while (start < end && run.TryNext(ref start, end, _limit, isOnePlace ? uint.MaxValue : answer, out var candidate))
         {
-            answer = candidate.Row;
+            answer = Math.Min(answer, candidate.Row);
+            if (isOnePlace)
+            {
+                break;
+            }
         }
+
+        TestedCounts = (TestedCounts.Nearest, TestedCounts.LeastRow + start - piece.Start);
     }
 
-    // Whether the first part has tested the points of a cube that it does not cut.
-    private bool WasTested(double bound) => bound * bound < _squared;
+    // Whether the first part has tested the points of a cube that it does not cut, and kept those that may answer.
+    private bool WasTested(double bound) => !ReadsAgain && bound * bound < _squared;
 
     // A lower bound of the distances of the points in a cube, or infinity when none of them shows. For any unit vector n,
     // a point at (a, d) / w is at least n · (a, d) / w away, and n points to the cube's center.
@@ -580,7 +598,7 @@ internal sealed class OctreeSearch
         }
 
         // Returns the square and the row of a point that shows and whose square is below a limit.
-        public Candidate? Test(int point, double limit)
+        private Candidate? Test(int point, double limit)
         {
             var p = _positions[point];
             var (x, y, z) = ((double)p.X, (double)p.Y, (double)p.Z);

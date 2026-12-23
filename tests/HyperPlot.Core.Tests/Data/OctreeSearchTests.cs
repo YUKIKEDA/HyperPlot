@@ -118,6 +118,131 @@ public sealed class OctreeSearchTests
         }
     }
 
+    /// <summary>Points whose rows rise as they come nearer to the pixel, so that none of them rules out another, take a time that grows with their number only.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 20,000 points on a line that is almost along the ray, or 200,000 on the diagonal of the box, with the rows in the
+    ///   order of the line or in the opposite one, and the two ends of the range.
+    ///
+    /// Steps:
+    /// - Ask at the end of the line, a little and a third of a pixel beside it, and at its middle, with reaches of 4 pixels
+    ///   and of a hundredth of one.
+    ///
+    /// Expected:
+    /// - The answer of all rows.
+    /// - Each part of a search tests a point once at most, and a search compares at most 64 kept points with each. The search
+    ///   met more points that may answer than it keeps at one of the pixels at least.
+    /// - A search made again allocates nothing.
+    /// </remarks>
+    [Theory]
+    [InlineData("from above", false)]
+    [InlineData("from above", true)]
+    [InlineData("orthographic", false)]
+    [InlineData("orthographic", true)]
+    public void Find_RowsInTheOrderOfTheDistance_IsNotQuadratic(string name, bool isReversed)
+    {
+        var isDiagonal = name == "orthographic";
+        var count = isDiagonal ? 200_000 : 20_000;
+        double[] Values(Func<double, double> at) =>
+            [.. Enumerable.Range(1, count).Select(i => at((isReversed ? count - i : i) / (double)count)), 0, 1];
+        var data = isDiagonal
+            ? OctreeData.Of(Values(t => t), Values(t => t), Values(t => t))
+            : OctreeData.Of(Values(t => 0.5 + (1e-4 * (1 - t))), Values(_ => 0.5), Values(t => t));
+        using var built = OctreeBuilt.Of(data, OctreeTuning.Default);
+        var scene = OctreeScene.Of(data, name);
+        var shown = Enumerable.Range(0, data.Count).Select(row => (row, scene.PixelOf(row)!.Value.X, scene.PixelOf(row)!.Value.Y)).ToArray();
+        var search = new OctreeSearch();
+        var again = 0;
+        foreach (var end in (int[])[0, count / 2, count - 1])
+        {
+            foreach (var beside in (double[])[0, 0.007, 0.33])
+            {
+                foreach (var reach in (double[])[4, 0.01])
+                {
+                    var (x, y) = (shown[end].X + beside, shown[end].Y);
+                    var hit = search.Find(built.Snapshot, scene.View, x, y, reach);
+                    var (row, least) = Nearest(shown, x, y, reach);
+                    Assert.Equal(row, hit?.Row);
+                    Assert.Equal(least, hit?.LeastDistance ?? 0, 1e-5);
+                    Assert.InRange(search.TestedCounts.Nearest, 0, data.Count);
+                    Assert.InRange(search.TestedCounts.LeastRow, 0, data.Count);
+                    Assert.InRange(search.ComparedCount, 0, 64 * search.TestedCounts.Nearest);
+                    again += search.ReadsAgain ? 1 : 0;
+                    var before = GC.GetAllocatedBytesForCurrentThread();
+                    search.Find(built.Snapshot, scene.View, x, y, reach);
+                    Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+                }
+            }
+        }
+
+        Assert.True(isReversed || again > 0);
+    }
+
+    /// <summary>Of the points of a cube of the deepest level that a face of the box or an edge of the panel cuts, those that show answer.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 200 points 2e-9 apart on x, which one cube of the deepest level holds, a point 0.3 pixels beside them with a higher
+    ///   row, and the two ends of the range; in one leaf, or in nodes down to the deepest level.
+    /// - A view with parallel rays whose range of x begins or ends between two of the 200, or whose panel does, so that the first 100
+    ///   rows do not show.
+    ///
+    /// Steps:
+    /// - Ask at the pixel of row 150, and at that of the point beside them.
+    ///
+    /// Expected:
+    /// - Row 100 answers both times, as in a search over all rows. The search takes the points of the cube to be at one
+    ///   place, for the least distance and, at the point beside, for the least row.
+    /// </remarks>
+    [Theory]
+    [InlineData("low face", false)]
+    [InlineData("low face", true)]
+    [InlineData("high face", false)]
+    [InlineData("high face", true)]
+    [InlineData("panel", false)]
+    [InlineData("panel", true)]
+    public void Find_CubeAtOnePlaceThatIsCut_AnswersWithAPointThatShows(string cut, bool isDeep)
+    {
+        const int Count = 200;
+        const double Step = 2e-9;
+        var falls = cut == "high face";
+        var whole = OctreeScene.Of(OctreeData.Make("uniform", 2, seed: 58), "orthographic");
+        var perPixel = 1 / (whole.Project(1, 0.5, 0.5).X - whole.Project(0, 0.5, 0.5).X);
+        var side = falls ? -1 : 1;
+        double[] Values(Func<int, double> at, double besideThem) => [.. Enumerable.Range(0, Count).Select(at), besideThem, 0, 1];
+        var data = OctreeData.Of(
+            Values(i => 0.5 + ((falls ? Count - 1 - i : i) * Step), 0.5 + (side * 0.3 * Math.Abs(perPixel))),
+            Values(_ => 0.5, 0.5),
+            Values(_ => 0.5, 0.5)
+        );
+        using var built = OctreeBuilt.Of(data, isDeep ? OctreeBuilt.Small with { ThinningBits = 4, BucketTarget = 16_000 } : OctreeTuning.Default);
+
+        // The cut lies halfway between the rows 99 and 100.
+        var place = (data.X[99] + data.X[100]) / 2;
+        var t = whole.View.Transform;
+        var scene = cut switch
+        {
+            "low face" => OctreeScene.Of(data, whole.View with { X = new ScaleRange(0, place, 1) }),
+            "high face" => OctreeScene.Of(data, whole.View with { X = new ScaleRange(0, 0, place) }),
+            _ => OctreeScene.Of(data, whole.View).Moved((perPixel > 0 ? t.Left : t.Left + t.Width) - whole.Project(place, 0.5, 0.5).X),
+        };
+        var shown = Enumerable
+            .Range(0, data.Count)
+            .Where(row => scene.PixelOf(row) is not null)
+            .Select(row => (Row: row, scene.PixelOf(row)!.Value.X, scene.PixelOf(row)!.Value.Y))
+            .ToArray();
+        Assert.Equal(100, shown[0].Row);
+        var search = new OctreeSearch();
+        foreach (var row in (int[])[150, Count])
+        {
+            var (_, x, y) = shown.Single(point => point.Row == row);
+            var hit = search.Find(built.Snapshot, scene.View, x, y, 4);
+            Assert.Equal(Nearest(shown, x, y, 4).Row, hit?.Row);
+            Assert.Equal(100, hit?.Row);
+            Assert.Equal(0, hit!.Value.LeastDistance, 1e-3);
+            Assert.True(row == Count ? search.TestedCounts.LeastRow > 0 : search.OnePlaceCount > 0);
+        }
+    }
+
     /// <summary>A search reads few of the points: those along the ray.</summary>
     /// <remarks>
     /// Preconditions:
