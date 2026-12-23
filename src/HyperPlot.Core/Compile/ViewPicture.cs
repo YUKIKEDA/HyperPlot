@@ -14,7 +14,7 @@ namespace HyperPlot;
 internal sealed class ViewPicture
 {
     /// <summary>The series of a pixel that nothing is drawn in.</summary>
-    public const byte NoSeries = byte.MaxValue;
+    public const ushort NoSeries = ushort.MaxValue;
 
     private const int Side = RasterPyramid.TileSide;
 
@@ -32,7 +32,7 @@ internal sealed class ViewPicture
         (Columns, Rows) = (RasterPyramid.TilesOf(Width), RasterPyramid.TilesOf(Height));
         var length = checked(Width * Height);
         Pixels = old is not null && old.Pixels.Length >= length ? old.Pixels : new uint[length];
-        Series = old is not null && old.Series.Length >= length ? old.Series : new byte[length];
+        Series = old is not null && old.Series.Length >= length ? old.Series : new ushort[length];
         Values =
             !hasValues ? []
             : old is not null && old.Values.Length >= length ? old.Values
@@ -60,7 +60,7 @@ internal sealed class ViewPicture
     public uint[] Pixels { get; }
 
     /// <summary>Gets the series drawn last in each pixel, or <see cref="NoSeries"/>.</summary>
-    public byte[] Series { get; }
+    public ushort[] Series { get; }
 
     /// <summary>Gets the value of each pixel, or nothing for a picture without values.</summary>
     public float[] Values { get; }

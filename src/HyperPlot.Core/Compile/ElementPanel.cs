@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using HyperPlot.Rendering;
 
 namespace HyperPlot;
@@ -9,19 +10,24 @@ namespace HyperPlot;
 /// </summary>
 /// <remarks>
 /// The frame's thread only. A frame whose view and layer are those of the last one starts nothing and allocates nothing.
-/// The series of a layer record one after another: the first chooses, and the last one records a picture, which lies where
+/// Before any layer of the frame records, the first of the series scans for all of them, and the layer's choice is made
+/// (<see cref="ElementLayer"/>). The series record one after another, and the last one records a picture, which lies where
 /// the elements would.
 /// </remarks>
 internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, ConcurrentBag<AmountStrip> strips)
 {
-    private readonly List<IndexedElementPlan> _plans = [];
+    private readonly List<ElementPlan> _plans = [];
     private readonly ViewPictures _pictures = new();
     private ElementPart[] _parts = [];
     private Task<ElementSet?>? _reading;
     private ElementSet? _set;
-    private bool _showsSet;
-    private bool _isFull;
     private PictureView _view;
+
+    // The time of drawing the elements one by one, and the state, the view, and the elements it was counted for; no view
+    // before the first count.
+    private ElementCost _cost;
+    private (long Data, PictureView View, ElementSet? Set) _tallied;
+    private bool _isCounted;
 
     // The states of the snapshots and of what a picture shows, a number each that rises with every change.
     private long _data;
@@ -38,34 +44,126 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     internal ElementSet? Set => _set;
 
     /// <summary>Gets a value indicating whether the last recording drew the elements, each one.</summary>
-    public bool ShowsElements => _showsSet;
+    public bool ShowsElements { get; private set; }
+
+    /// <summary>Gets the step at which the last recording thinned the elements, on a polar panel: 1 for every row.</summary>
+    public int Every { get; private set; } = 1;
+
+    /// <summary>Gets a value indicating whether every series of the last scan can be drawn as itself, not by a sample, and counted.</summary>
+    public bool IsReady { get; private set; }
+
+    /// <summary>Gets a value indicating whether the series have no index, and are read from their columns.</summary>
+    public bool ReadsColumns => _plans[0].ReadsColumns;
+
+    /// <summary>Gets the series of the last scan.</summary>
+    public ReadOnlySpan<ElementPart> Parts => _parts;
+
+    /// <summary>Gets the view of the last scan.</summary>
+    public PictureView View => _view;
+
+    /// <summary>
+    /// Gets a value indicating whether the frame's choice is another than the last recording drew: a kept list is then
+    /// recorded again.
+    /// </summary>
+    public bool DrawingChanged => layer.ShowsDensity == ShowsElements || layer.Every != Every;
 
     /// <summary>Gets a value indicating whether the last recording drew a stand-in for what the view shows.</summary>
     public bool IsProvisional { get; private set; }
 
     /// <summary>Adds a series, when it is made, and returns its number.</summary>
-    public int Add(IndexedElementPlan plan)
+    public int Add(ElementPlan plan)
     {
         _plans.Add(plan);
         return _plans.Count - 1;
     }
 
     /// <summary>
-    /// Begins the recording of a series: at the first one, chooses what the frame shows.
+    /// Scans a series before any layer of the frame records: at the first one, reads what every series is, and enters the
+    /// layer into the frame's budget.
     /// </summary>
+    /// <param name="number">The series' number.</param>
+    /// <param name="context">The recording, on the panel's axes.</param>
+    /// <param name="waits">Whether the frame waits for the workers.</param>
+    public void Scan(int number, RecordContext context, bool waits)
+    {
+        if (number > 0)
+        {
+            return;
+        }
+
+        TakeParts(context.Scale);
+        _view = ViewOf(context.X, context.Y, context.Flipped, _parts[0].Form);
+        if (IsReady && ReadsColumns)
+        {
+            TallyColumns(context);
+        }
+
+        layer.Enter(context, this, _plans[0].Draw, waits);
+    }
+
+    /// <summary>Enters the layer into the frame's budget with the last scan, for a plot that does not change.</summary>
+    /// <param name="number">The series' number.</param>
+    /// <param name="context">The recording.</param>
+    public void Carry(int number, RecordContext context)
+    {
+        if (number == 0)
+        {
+            layer.Enter(context, this, _plans[0].Draw, waits: false);
+        }
+    }
+
+    /// <summary>
+    /// Returns the predicted time of drawing the elements of the last scan one by one (design §5.5.3 "塗る画素と記録の時間"). Of
+    /// a layer with an index, a worker reads them first: those of the frame's view, or while the elements are drawn those
+    /// held for a view before, until the new ones are there.
+    /// </summary>
+    /// <param name="waits">Whether the frame waits for that worker.</param>
+    /// <param name="cost">The time.</param>
+    /// <returns><see langword="false"/> while the elements are being read, and for more of them than are drawn one by one.</returns>
+    public bool TryCost(bool waits, out ElementCost cost)
+    {
+        if (!ReadsColumns)
+        {
+            TakeSet();
+            if (!IsFresh() && _reading is null)
+            {
+                _reading = ElementSet.Read(pool, [.. _parts], _view, _data);
+                if (waits)
+                {
+                    _ = _reading.GetAwaiter().GetResult();
+                    TakeSet();
+                }
+            }
+
+            if (IsFresh() || (ShowsElements && !layer.Density))
+            {
+                TallySet(_set!);
+            }
+            else
+            {
+                _isCounted = false;
+            }
+        }
+
+        cost = _isCounted ? _cost : default;
+        return _isCounted;
+    }
+
+    /// <summary>Begins the recording of a series: at the first one, takes what the layer's choice shows.</summary>
     /// <param name="number">The series' number.</param>
     /// <param name="context">The recording.</param>
     /// <param name="waits">Whether the frame waits for the workers.</param>
-    /// <returns>The elements to record, or <see langword="null"/> when the frame shows a picture.</returns>
-    public ElementSet.Part? Begin(int number, RecordContext context, bool waits)
+    public void Begin(int number, RecordContext context, bool waits)
     {
         if (number == 0)
         {
             Begin(context, waits);
         }
-
-        return _showsSet ? _set!.Parts[number] : null;
     }
+
+    /// <summary>Returns the elements of a series that a worker read, for the frame to record, or <see langword="null"/> when it shows a picture.</summary>
+    /// <param name="number">The series' number.</param>
+    public ElementSet.Part? ElementsOf(int number) => ShowsElements ? _set!.Parts[number] : null;
 
     /// <summary>Ends the recording of a series: at the last one, records the picture shown and starts the next one.</summary>
     /// <param name="number">The series' number.</param>
@@ -94,7 +192,7 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     {
         bin = default;
         if (
-            _showsSet
+            ShowsElements
             || _parts.Length == 0
             || !_pictures.TryBin(ViewOf(x, y, _view.Flipped, _parts[0].Form), along - x.Offset, across - y.Offset, out var found)
         )
@@ -116,54 +214,45 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     public void Release()
     {
         _pictures.Release();
-        (_set, _showsSet, _reading) = (null, false, null);
+        (_set, ShowsElements, _reading) = (null, false, null);
     }
 
     private void Begin(RecordContext context, bool waits)
     {
-        TakeParts(context.Scale);
-        _view = ViewOf(context.X, context.Y, context.Flipped, _parts[0].Form);
-        if (_isFull)
-        {
-            layer.Choose(_plans[0].Draw, pool, waits);
-        }
-
-        TakeSet();
+        Every = layer.Every;
         _pictures.Step(context.Images, waits);
-        if (_isFull && !layer.IsDensity)
+        if (!layer.ShowsDensity)
         {
-            if (!IsFresh() && _reading is null)
-            {
-                _reading = ElementSet.Read(pool, [.. _parts], _view, _data);
-                if (waits)
-                {
-                    _ = _reading.GetAwaiter().GetResult();
-                    TakeSet();
-                }
-            }
-
-            _showsSet |= IsFresh();
+            ShowsElements |= ReadsColumns || IsFresh();
         }
-        else if (waits || _pictures.Shows(_view, _looks))
+        else if (waits || !StandsIn())
         {
-            _showsSet = false;
+            ShowsElements = false;
         }
 
-        if (_showsSet && !_set!.View.Covers(_view))
+        if (ShowsElements && !ReadsColumns && !_set!.View.Covers(_view))
         {
             DrawAroundSet(context);
         }
     }
 
+    // Whether the elements shown until now still stand for the density that is not made yet. A layer that is a density for
+    // its time shows them no longer than it must: a picture moved to the view is as good, and nothing at all is better than
+    // a frame of twice the time or more (design §5.5.3 "替わる間").
+    private bool StandsIn() =>
+        layer.Why == BudgetLayer.Reason.Time
+            ? !_pictures.Reaches(_view, _looks) && layer.LastTime < 2 * PredictedTime.Threshold
+            : !_pictures.Shows(_view, _looks);
+
     private void End(RecordContext context, bool waits)
     {
         TakeLooks();
-        var ready = IsFresh() && _showsSet;
-        if (!_isFull || layer.IsDensity)
+        var ready = ShowsElements && (ReadsColumns || IsFresh());
+        if (layer.ShowsDensity)
         {
             if (_pictures.Needs(_view, _looks))
             {
-                _pictures.Start(Painter(), _view, _looks, isWhole: _isFull && _view.Covers(WholeView()), isAside: false);
+                _pictures.Start(Painter(), _view, _looks, isWhole: IsReady && _view.Covers(WholeView()), isAside: false);
             }
 
             if (waits)
@@ -172,21 +261,56 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
                 _pictures.Step(context.Images, waits);
             }
 
-            ready = !_showsSet && _pictures.Shows(_view, _looks);
+            ready = !ShowsElements && _pictures.Shows(_view, _looks);
         }
 
-        if (!_showsSet)
+        if (!ShowsElements)
         {
             _pictures.Draw(context, _view);
             ready &= !_pictures.IsMissing;
         }
 
-        IsProvisional = !ready || !_isFull || !layer.IsSettled;
+        IsProvisional = !ready || !IsReady || !layer.IsSettled;
 
-        // At rest, the picture that the frames show while the view moves (Issue #504 Decision 28).
-        if (!IsProvisional && !waits && _pictures.NeedsWhole(_looks))
+        // At rest, the picture that the frames show while the view moves (Issue #504 Decision 28). A layer without an index
+        // needs none while it draws its elements.
+        if (!IsProvisional && !waits && (layer.ShowsDensity || !ReadsColumns) && _pictures.NeedsWhole(_looks))
         {
             _pictures.Start(Painter(), WholeView(), _looks, isWhole: true, isAside: true);
+        }
+    }
+
+    // Counts what every series paints in the view, from its columns.
+    private void TallyColumns(RecordContext context)
+    {
+        if (_isCounted && _tallied == (_data, _view, null))
+        {
+            return;
+        }
+
+        (_cost, _tallied, _isCounted) = (default, (_data, _view, null), true);
+        for (var at = 0; at < _parts.Length; at++)
+        {
+            _isCounted &= _plans[at].TryTally(context, _parts[at], _view, out var tally);
+            _cost += tally.CostOf(_parts[at].Form, context.Polar);
+        }
+    }
+
+    // Counts what the elements of a set paint in the view.
+    private void TallySet(ElementSet set)
+    {
+        if (_isCounted && _tallied == (_data, _view, set))
+        {
+            return;
+        }
+
+        (_cost, _tallied, _isCounted) = (default, (_data, _view, set), true);
+        for (var at = 0; at < _parts.Length; at++)
+        {
+            var (part, held) = (_parts[at], set.Parts[at]);
+            var edges = new ElementEdges(held.X0, held.Y0, held.X1, held.Y1, held.Values);
+            var lines = part.LinesIn(_view, held.OriginX, held.OriginY);
+            _cost += ElementTally.Of(part, lines, _view, edges).CostOf(part.Form, isPolar: false);
         }
     }
 
@@ -199,18 +323,18 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
             _data++;
         }
 
-        _isFull = true;
+        IsReady = true;
         for (var at = 0; at < _parts.Length; at++)
         {
             var part = _plans[at].PartOf(scale);
             var held = _parts[at];
-            if (!ReferenceEquals(part.Snapshot, held.Snapshot) || part.Input != held.Input || part.Stroke != held.Stroke)
+            if (part with { Color = held.Color } != held)
             {
                 _data++;
             }
 
             _parts[at] = part with { Color = held.Color };
-            _isFull &= part.Snapshot is not null;
+            IsReady &= _plans[at].IsReady;
         }
     }
 
@@ -294,13 +418,13 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
             }
 
             var (lower, upper) = (double.PositiveInfinity, double.NegativeInfinity);
-            foreach (ref readonly var part in _parts.AsSpan())
+            foreach (var plan in CollectionsMarshal.AsSpan(_plans))
             {
-                if (part.Snapshot is { ElementCount: > 0 } snapshot)
+                var (x, y) = plan.ExtentFrom(_view.Along.Domain.Origin, _view.Across.Domain.Origin);
+                var range = ofX ? x : y;
+                if (range.Lower <= range.Upper)
                 {
-                    var range = ofX ? snapshot.XRange : snapshot.YRange;
-                    var shift = ScaleSpace.Difference(range.Origin, axis.Domain.Origin);
-                    (lower, upper) = (Math.Min(lower, range.Lower + shift), Math.Max(upper, range.Upper + shift));
+                    (lower, upper) = (Math.Min(lower, range.Lower), Math.Max(upper, range.Upper));
                 }
             }
 

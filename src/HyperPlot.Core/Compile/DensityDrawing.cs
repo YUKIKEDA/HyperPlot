@@ -79,7 +79,7 @@ internal sealed class DensitySwitch(int layer) : BudgetLayer(layer)
     public int DrawnStep => Math.Max(0, Math.Max(Step, TimeStep));
 
     /// <summary>
-    /// Returns the terms of the predicted time past the fixed one, in ms, of a <see cref="Share.Counted"/> layer at the step
+    /// Returns the terms of the predicted time past the fixed one, in ms, of a <see cref="BudgetLayer.Share.Counted"/> layer at the step
     /// it draws, s of its count and of its largest bin (design §5.5.2 "比を取るフレーム", Issue #806 Decision 5): the
     /// reference machine's, no scale; null at the step past the least, which draws no point.
     /// </summary>
@@ -160,7 +160,7 @@ internal sealed class DensitySwitch(int layer) : BudgetLayer(layer)
 
     /// <summary>
     /// Reads the layer's conditions for the frame it was entered in, from the spec and the scales entered with it; a
-    /// <see cref="Share.Summed"/> layer keeps the last frame's drawing until its panels and the budget choose.
+    /// <see cref="BudgetLayer.Share.Summed"/> layer keeps the last frame's drawing until its panels and the budget choose.
     /// </summary>
     internal override Share Gather(long frame) => Gather(frame, _point!, _scale, TimeScale);
 
@@ -312,7 +312,7 @@ internal sealed class DensitySwitch(int layer) : BudgetLayer(layer)
     /// snapshot, with the last drawing kept for the panels' and the tick's sums to choose from (<see cref="PointBudget"/>, or
     /// <see cref="Next"/> alone in <see cref="Choose"/>); <see cref="PointDraw.Points"/> and <see cref="PointDraw.Density"/>
     /// read nothing. A frame in which no part scanned a full snapshot predicts no time and keeps the last drawing: raw points
-    /// for a layer with no decision yet. Returns how the layer takes part in the frame's choice, which <see cref="Role"/>
+    /// for a layer with no decision yet. Returns how the layer takes part in the frame's choice, which <see cref="BudgetLayer.Role"/>
     /// keeps.
     /// </summary>
     /// <param name="frame">The cache's frame.</param>

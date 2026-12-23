@@ -138,7 +138,7 @@ internal sealed class SpatialIndexing
         {
             if (!_elementLayers.TryGetValue(layer, out var choice))
             {
-                choice = new ElementLayer();
+                choice = new ElementLayer(layer, build.Pool);
                 _elementLayers[layer] = choice;
             }
 

@@ -464,7 +464,7 @@ internal sealed class ElementPainter : PicturePainter
                 var opacity = amount <= 1 ? alpha * amount : 1 - Math.Pow(1 - alpha, amount);
                 var over = RenderList.PackPremultiplied(plain with { A = (byte)Math.Round(255 * opacity) });
                 pixels[at] = pixels[at] == 0 ? over : Over(pixels[at], over);
-                series[at] = (byte)part;
+                series[at] = (ushort)part;
                 picture.Mark(x, y);
             }
         }

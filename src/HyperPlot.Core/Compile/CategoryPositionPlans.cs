@@ -789,7 +789,7 @@ internal sealed class CategoryErrorBarPlan : LayerPlan
         var space = context.ElementLineSpace((int)(end - start));
         _drawn.Start(start, (int)(end - start), half, sorted: false);
         var count = 0;
-        for (var i = start; i < end; i++)
+        for (var i = (start + Every - 1) / Every * Every; i < end; i += Every)
         {
             var code = categories.GetCode(i);
             if (code < 0 || ElementColor(colors, i) is not { } color)
@@ -891,7 +891,7 @@ internal sealed class CategoryRulePlan : LayerPlan
             var (start, end) = (Rows.Start, Rows.EndIn(categories.Length));
             var space = context.ElementLineSpace((int)(end - start));
             var n = 0;
-            for (var i = start; i < end; i++)
+            for (var i = (start + Every - 1) / Every * Every; i < end; i += Every)
             {
                 var code = categories.GetCode(i);
                 if (code < 0 || ElementColor(colors, i) is not { } color)

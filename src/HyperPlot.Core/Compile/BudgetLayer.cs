@@ -1,3 +1,5 @@
+using HyperPlot.Rendering;
+
 namespace HyperPlot;
 
 /// <summary>

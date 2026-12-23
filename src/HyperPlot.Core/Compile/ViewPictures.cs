@@ -61,6 +61,19 @@ internal sealed class ViewPictures
     /// <summary>Returns whether the picture shown is the one of a view and a state of what it shows.</summary>
     public bool Shows(in PictureView view, long state) => _shown is { } shown && shown.Is(view, state);
 
+    /// <summary>Returns whether the picture shown is of a state and, moved to a view, covers at least half of it.</summary>
+    public bool Reaches(in PictureView view, long state)
+    {
+        if (_shown is not { } shown || shown.State != state || !shown.Picture.TryPlace(view, out var x, out var y))
+        {
+            return false;
+        }
+
+        var (left, right) = Inner(x.Offset, x.Offset + (x.Scale * shown.Picture.Width), view.Width);
+        var (top, bottom) = Inner(y.Offset, y.Offset + (y.Scale * shown.Picture.Height), view.Height);
+        return 2L * (right - left) * (bottom - top) >= (long)view.Width * view.Height;
+    }
+
     /// <summary>Returns whether the picture of a view is not there and not being made.</summary>
     public bool Needs(in PictureView view, long state)
     {

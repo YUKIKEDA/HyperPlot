@@ -512,7 +512,7 @@ public sealed class TickSumTests : IDisposable
     [Fact]
     public void Back_FourTimesOfTheOtherPlans_AndTheBounds()
     {
-        DensitySwitch? Back(double others, double othersAtFour)
+        BudgetLayer? Back(double others, double othersAtFour)
         {
             var density = new DensitySwitch(0);
             density.SetSums(1_000, 10_000_000, 1, 1, density: true, wasDensity: true);

@@ -42,7 +42,8 @@ public sealed class LineBuilder
 
     /// <summary>
     /// Colors each rule, segment, or error bar by a number, through a sequential or a diverging color scale (design §4.1,
-    /// row R3e6). More than 131,072 in view are drawn as a density in the color of their mean (row R3e3, <see cref="Draw"/>).
+    /// row R3e6). More than 131,072 in view, or fewer that take longer to draw than a frame has, are drawn as a density in the
+    /// color of their mean (rows R3e3 and R3e5, <see cref="Draw"/>), or thinned on a polar panel.
     /// </summary>
     /// <typeparam name="T">The element type of the column.</typeparam>
     /// <param name="values">The numeric column of the plot's table, as long as the layer's elements.</param>

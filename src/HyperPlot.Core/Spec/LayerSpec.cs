@@ -73,4 +73,10 @@ public abstract record LayerSpec : SpecNode
     /// hands to the parts; a spec from a caller never has it.
     /// </summary>
     internal bool Indexed { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the frame's budget counts the pixels that the layer's elements paint, of which it has too
+    /// few for an index (design §5.5.3 "塗る画素と記録の時間", row R3e5). Set as <see cref="Indexed"/> is.
+    /// </summary>
+    internal bool Budgeted { get; init; }
 }
