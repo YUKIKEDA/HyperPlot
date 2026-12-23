@@ -16,6 +16,7 @@ using HyperPlot.DataPath;
 //   HyperPlot.DataPath elements --file - [--distribution rect|bar|segment|rule] [--points N] [--workers 8] [--rows-per-unit N] [--bucket-target N]
 //   HyperPlot.DataPath generate-places --file D:\...\places [--distribution uniform|clustered] [--points N] [--seed N]
 //   HyperPlot.DataPath octree --file -|D:\...\places [--distribution uniform|clustered] [--points N] [--seed N] [--workers 8] [--builds 3] [--bucket-target N] [--temp D:\...]
+//   HyperPlot.DataPath append --file - [--points 100000000] [--batch 1000] [--stored-x]
 // The data files live outside the repository and are deleted after the run. The spatial scenes read <file>.x and <file>.y, and the
 // octree scene <file>.z too; with "-" for the file, the element and octree scenes make the values in arrays.
 var options = Options.Parse(args);
@@ -73,6 +74,9 @@ switch (options.Scene)
         break;
     case "touch":
         SpatialScenes.Touch(options);
+        break;
+    case "append":
+        AppendScene.Run(options);
         break;
     default:
         Console.Error.WriteLine($"Unknown scene '{options.Scene}'.");

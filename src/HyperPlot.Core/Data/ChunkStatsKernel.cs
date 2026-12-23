@@ -34,6 +34,30 @@ internal static class ChunkStatsKernel
         return ComputeInteger(values);
     }
 
+    /// <summary>Returns the sum of the values that are not NaN, a vector at a time for <see cref="float"/> and <see cref="double"/> (design §3.5).</summary>
+    internal static double Sum<T>(ReadOnlySpan<T> values)
+        where T : unmanaged, INumber<T>
+    {
+        if (typeof(T) != typeof(float) && typeof(T) != typeof(double))
+        {
+            return PyramidKernel.Sum(values);
+        }
+
+        // Unchecked reads: the loop loads [i, i + width) only while i <= length - width.
+        ref var first = ref MemoryMarshal.GetReference(values);
+        var width = Vector<T>.Count;
+        var low = Vector<double>.Zero;
+        var high = Vector<double>.Zero;
+        var i = 0;
+        for (; i <= values.Length - width; i += width)
+        {
+            var x = Vector.LoadUnsafe(ref first, (nuint)i);
+            PyramidKernel.AddSum(Vector.ConditionalSelect(Vector.Equals(x, x), x, Vector<T>.Zero), ref low, ref high);
+        }
+
+        return Vector.Sum(low) + Vector.Sum(high) + PyramidKernel.Sum(values[i..]);
+    }
+
     private static ChunkStats<float> ComputeSingle(ReadOnlySpan<float> values)
     {
         // Unchecked reads: the vector loop loads [i, i + width) only while i <= length - width, and the tail reads i < length.
@@ -201,7 +225,7 @@ internal static class ChunkStatsKernel
     }
 
     /// <summary>Compares each element with the next, a vector at a time. Any NaN makes it false.</summary>
-    private static bool IsNonDecreasing<T>(ReadOnlySpan<T> values)
+    internal static bool IsNonDecreasing<T>(ReadOnlySpan<T> values)
         where T : unmanaged, INumber<T>
     {
         // Unchecked reads: the vector loop loads up to i + width, at most pairs = length - 1, and the tail reads i + 1 <= pairs.

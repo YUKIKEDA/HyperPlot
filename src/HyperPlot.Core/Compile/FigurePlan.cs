@@ -111,8 +111,11 @@ internal sealed class FigurePlan : IDisposable
     /// </summary>
     /// <exception cref="ArgumentNullException">The figure or a member, a plot, or a cell is null.</exception>
     /// <exception cref="ArgumentException">The figure does not check (design §4.5), or a plot does not (§4.8).</exception>
-    /// <exception cref="InvalidOperationException">A plot's compile fails as <see cref="PlotPlan.Render(PlotSpec)"/> does.</exception>
-    internal void Render(FigureSpec figure, PanelDomains[][]? views = null)
+    /// <exception cref="InvalidOperationException">A plot's compile fails as <see cref="PlotPlan.Render(PlotSpec, bool)"/> does.</exception>
+    /// <param name="figure">The figure.</param>
+    /// <param name="views">Each plot's views, or null for none.</param>
+    /// <param name="again">Whether this is a later round of the same render, as <see cref="PlotPlan.Render(PlotSpec, bool)"/>'s.</param>
+    internal void Render(FigureSpec figure, PanelDomains[][]? views = null, bool again = false)
     {
         // The figure's frame opens before the checks and the compiles, as one plan's: the cache's budget holds for all the
         // plots (design §4.5, §5.5.2 "キャッシュを分け合う計画", §8.4 "計画のフレーム"), and its plots open none. The plots take
@@ -141,7 +144,7 @@ internal sealed class FigurePlan : IDisposable
         var panels = 0;
         for (var i = 0; i < count; i++)
         {
-            _plans[i].Compile(PlotAt(figure, i));
+            _plans[i].Compile(PlotAt(figure, i), again ? _plans[i].RowsRead : RowsBefore(figure, i));
             _plans[i].SetViews(views is not null && i < views.Length ? views[i] : []);
             panels += _plans[i].PanelCount;
         }
@@ -188,6 +191,24 @@ internal sealed class FigurePlan : IDisposable
         }
 
         RecordFigure(figure, count);
+    }
+
+    /// <summary>
+    /// Returns the rows a plot before this one read of the same table that grows, so that the figure's plots draw the same
+    /// rows (design §3.5); null for a table read first here.
+    /// </summary>
+    private long? RowsBefore(FigureSpec figure, int plot)
+    {
+        var data = PlotAt(figure, plot).Data;
+        for (var i = 0; data?.Rows is not null && i < plot; i++)
+        {
+            if (ReferenceEquals(PlotAt(figure, i).Data, data))
+            {
+                return _plans[i].RowsRead;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
