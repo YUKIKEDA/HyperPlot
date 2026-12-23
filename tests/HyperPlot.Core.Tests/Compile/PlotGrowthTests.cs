@@ -282,7 +282,8 @@ public sealed class PlotGrowthTests
     ///   until the frame is not provisional.
     ///
     /// Steps:
-    /// - Append 2,000 rows before every second frame, the elements past 131,072, until the layer was replaced 6 times.
+    /// - Append 2,000 rows before every second frame, the elements past 131,072, until the layer was replaced 6 times; none
+    ///   while the table has 40,000 rows more than the layer drawn.
     ///
     /// Expected:
     /// - Every frame draws the layer: thousands of elements, or images, or as many resident points as the layer has rows; the
@@ -310,7 +311,9 @@ public sealed class PlotGrowthTests
         Eventually.True(
             () =>
             {
-                if (frames++ % 2 == 0)
+                // Bounded past the layer's rows: frames with no pace add rows faster than one worker makes a layer of them, and
+                // each making would take longer than the one before.
+                if (frames++ % 2 == 0 && rows < engine.Plan!.Layers[1].Columns[0].Length + 40_000)
                 {
                     rows = Math.Min(rows + 2_000, data.Length);
                     data.AppendTo(table, rows, stored: true);
