@@ -101,7 +101,7 @@ public sealed class MultiPanelTests
     /// - The fixture's plot with a title, in the light theme, drawn.
     ///
     /// Steps:
-    /// - Hit every second pixel down the middle; set the same plot with a padding of 60 DIPs; hit the same pixels; draw; hit them.
+    /// - Hit every second pixel down the middle; set the same plot with a padding of 0; hit the same pixels; draw; hit them.
     ///
     /// Expected:
     /// - The same areas before and after the plot is set, the title's among them; others after the frame.
@@ -115,7 +115,7 @@ public sealed class MultiPanelTests
         f.Engine.RenderFrame();
         var drawn = Kinds();
         Assert.Contains(HitAreaKind.Title, drawn);
-        f.Engine.SetPlot(plot with { Theme = plot.Theme with { Padding = 60 } });
+        f.Engine.SetPlot(plot with { Theme = plot.Theme with { Padding = 0 } });
         Assert.Equal(drawn, Kinds());
         f.Engine.RenderFrame();
         Assert.NotEqual(drawn, Kinds());
