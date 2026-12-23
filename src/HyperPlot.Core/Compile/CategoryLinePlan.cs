@@ -171,13 +171,20 @@ internal sealed class CategoryLinePlan : LayerPlan
     /// Answers from the points the last recording drew (design §6.3 "カテゴリの x の line・step", Issue #800 Decision 3): in
     /// <see cref="Interaction.HitMode.X"/> the point nearest the cursor's x, the one nearest its y among those as near in x;
     /// in <see cref="Interaction.HitMode.XY"/> the point nearest the cursor within the radius. At most four points a category
-    /// in view, or a pixel column when bands are under a pixel. The statistics of a range sum no categorical line, as they
+    /// in view, or a pixel column when bands are under a pixel. A layer that answers with its nearest hit alone measures to the
+    /// line drawn between those points (<see cref="HitLine"/>). The statistics of a range sum no categorical line, as they
     /// sum no rule or text (Issue #800 Decision 6).
     /// </summary>
     internal override void Hit(ref HitScan scan)
     {
         if (scan.Summing || _drawnCount == 0)
         {
+            return;
+        }
+
+        if (scan.NearestOnly)
+        {
+            HitLine(ref scan);
             return;
         }
 
@@ -207,6 +214,37 @@ internal sealed class CategoryLinePlan : LayerPlan
         {
             var point = _drawn[index];
             scan.Add(0, point.Row, point.Code, point.Y, scan.Distance(point.Along, point.Across), derived: false, provisional: false);
+        }
+    }
+
+    /// <summary>
+    /// Answers with the line drawn nearest the cursor within the radius: the segments, or a step's treads and risers, between
+    /// the points the last recording joined, and the nearer end of the segment found (design §6.5, Issue #840 Decision 17).
+    /// </summary>
+    private void HitLine(ref HitScan scan)
+    {
+        StepMode? step = Spec is StepLayerSpec { Mode: var mode } ? mode : null;
+        var (best, index) = ((double)scan.Radius, -1);
+        for (var i = 1; i < _drawnCount; i++)
+        {
+            var from = (_drawn[i - 1].Along, _drawn[i - 1].Across);
+            var to = (_drawn[i].Along, _drawn[i].Across);
+            if (!_drawn[i].Joined || !double.IsFinite(from.Across) || !double.IsFinite(to.Across))
+            {
+                continue;
+            }
+
+            var distance = scan.SegmentDistance(from, to, (from.Along + to.Along) / 2, step);
+            if (distance < best)
+            {
+                (best, index) = (distance, scan.Nearer(from, to) ? i : i - 1);
+            }
+        }
+
+        if (index >= 0)
+        {
+            var point = _drawn[index];
+            scan.Add(0, point.Row, point.Code, point.Y, best, derived: false, provisional: false);
         }
     }
 
@@ -453,10 +491,11 @@ internal sealed class CategoryLinePlan : LayerPlan
                 line[count++] = new Vector2(float.NaN);
             }
 
+            var joined = _drawnCount > 0 && !broken;
             broken = false;
             var across = context.PixelY(entry.Y - context.YOrigin);
             line[count++] = new Vector2(x, (float)across);
-            _drawn[_drawnCount++] = new Drawn(along, across, entry.Row, entry.Cell, entry.Y);
+            _drawn[_drawnCount++] = new Drawn(along, across, entry.Row, entry.Cell, entry.Y, joined);
         }
     }
 
@@ -496,8 +535,8 @@ internal sealed class CategoryLinePlan : LayerPlan
         return buffer[..count];
     }
 
-    /// <summary>A point drawn: its pixels along and across, its row, its category, and its y.</summary>
-    private readonly record struct Drawn(double Along, double Across, long Row, long Code, double Y);
+    /// <summary>A point drawn: its pixels along and across, its row, its category, its y, and whether the line joins it to the point before.</summary>
+    private readonly record struct Drawn(double Along, double Across, long Row, long Code, double Y, bool Joined);
 
     /// <summary>A point of a category: its category, its row (−1 for none), and its y.</summary>
     private readonly record struct Entry(long Cell, long Row, double Y)

@@ -1221,6 +1221,12 @@ internal abstract class LayerPlan
     internal virtual Color HitColor(int series) => SeriesColor;
 
     /// <summary>
+    /// Returns the names of the categories a series of the layer's hits was split by, for the hover's tooltip (design §6.5,
+    /// Issue #840 Decisions 15 and 18): its color's and its Group's, each null when it has none. Allocates nothing.
+    /// </summary>
+    internal virtual (string? Color, string? Group) HitNames(int series) => default;
+
+    /// <summary>
     /// Returns the pixel along a hit's x is drawn at (row I2c): where a hover marks it. The x's pixel by default; a dodged bar
     /// adds its place, and a layer over categories takes its category's band (Issue #355 Decision 5).
     /// </summary>

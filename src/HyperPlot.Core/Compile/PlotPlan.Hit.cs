@@ -14,9 +14,11 @@ internal sealed partial class PlotPlan
     /// Answers a hit test at a pixel of a panel as last drawn (design §6.3): each layer that answers adds its series' hits, in
     /// the spec's order, on its own pair of scales. A layer that failed or draws nothing yet answers nothing; one that draws
     /// an older version answers provisionally. A density's bins come after the points of every layer (row R3c, Issue #471
-    /// Decision 15). Returns the hits found, written or not. Allocates nothing once warm.
+    /// Decision 15). A <paramref name="mode"/> of null is a hover's default (design §6.5, Issue #840 Decisions 16 and 17): a layer
+    /// with a Group answers with its one line nearest the cursor within the radius, and every other layer in
+    /// <see cref="HitMode.X"/>. Returns the hits found, written or not. Allocates nothing once warm.
     /// </summary>
-    internal int HitTest(int plot, int panel, Vector2 pixel, float radius, HitMode mode, Span<SeriesHit> results)
+    internal int HitTest(int plot, int panel, Vector2 pixel, float radius, HitMode? mode, Span<SeriesHit> results)
     {
         // A polar panel's pixels are not along its axes, nor are those of a three-dimensional one, whose hit test is row K1d's:
         // row I2a answers on cartesian panels only (Issue #341 Decision 1).
@@ -28,7 +30,7 @@ internal sealed partial class PlotPlan
         var target = _panels[panel];
         var frames = target.Frames;
         var (along, across) = _guides.Flipped ? (pixel.Y, pixel.X) : (pixel.X, pixel.Y);
-        var scan = new HitScan(results, _store, plot, panel, mode, radius, along, across) { Scratch = _nearest };
+        var scan = new HitScan(results, _store, plot, panel, along, across) { Scratch = _nearest };
         for (var i = 0; i < target.Layers.Length && i < spec.Layers.Count; i++)
         {
             var layer = target.Layers[i];
@@ -37,10 +39,18 @@ internal sealed partial class PlotPlan
                 continue;
             }
 
+            var nearest = mode is null && GroupPlan.GroupOf(spec.Layers[i]) is not null;
+            if (nearest && radius <= 0)
+            {
+                // Nothing lies nearer than 0: thousands of series are not asked for it.
+                continue;
+            }
+
             scan.Layer = i;
             scan.X = spec.Layers[i].SecondaryX ? frames.X2 : frames.X;
             scan.Y = spec.Layers[i].SecondaryY ? frames.Y2 : frames.Y;
             scan.LayerProvisional = layer.Readiness == LayerReadiness.Previous;
+            scan.Ask(mode ?? (nearest ? HitMode.XY : HitMode.X), radius, nearest);
             var from = scan.Found;
             layer.Hit(ref scan);
 
