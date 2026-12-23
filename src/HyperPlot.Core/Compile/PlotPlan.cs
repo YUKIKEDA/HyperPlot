@@ -469,22 +469,31 @@ internal sealed partial class PlotPlan : IDisposable
     internal bool TryVisibleY(in ScaleRange x, out ScaleRange y)
     {
         y = ScaleRange.None;
-        return _spec is not null && VisibleY(x, zero: false, out y);
+        return _spec is not null && VisibleY(x, zero: false, out y, out _);
     }
+
+    /// <summary>
+    /// Returns whether a view of x shows no value to fit y to though the plot has a layer that y fits (design §6.2 "追従"): past the
+    /// rows of a table that grows, or in a gap of them. A y that follows waits there for the rows to come. False where no layer's
+    /// rows can be asked for, as over an x with a transform.
+    /// </summary>
+    internal bool ShowsNoRow(in ScaleRange x) => _spec is not null && !VisibleY(x, zero: false, out _, out var isEmpty) && isEmpty;
 
     /// <summary>
     /// The work of <see cref="TryVisibleY"/>, for the layers of the frame being prepared too (row C4b), with 0 in the range when
     /// asked and the scale has a place for it. Rows of one value take the width a learned domain of one value has (design §4.2).
+    /// <paramref name="isEmpty"/> tells that there are layers to fit and none has a value there.
     /// </summary>
-    private bool VisibleY(in ScaleRange x, bool zero, out ScaleRange y)
+    private bool VisibleY(in ScaleRange x, bool zero, out ScaleRange y, out bool isEmpty)
     {
         y = ScaleRange.None;
+        isEmpty = false;
         if (_xTransform is not null || IsNone(x))
         {
             return false;
         }
 
-        var (min, max, found) = (double.PositiveInfinity, double.NegativeInfinity, false);
+        var (min, max, found, asked) = (double.PositiveInfinity, double.NegativeInfinity, false, false);
         foreach (var layer in _panels[0].Layers)
         {
             // By the plan, not the spec: a split layer and a stat layer have the same specs, and keep the y (design §6.2).
@@ -500,6 +509,7 @@ internal sealed partial class PlotPlan : IDisposable
                 continue;
             }
 
+            asked = true;
             var first = columnX.LowerBound(x.Lower, x.Origin, layer.Rows);
             var end = columnX.LowerBound(Math.BitIncrement(x.Upper), x.Origin, layer.Rows);
             if (end > first && pyramid.TryRange(first, end - first, out var low, out var high))
@@ -514,6 +524,7 @@ internal sealed partial class PlotPlan : IDisposable
 
         if (!found)
         {
+            isEmpty = asked;
             return false;
         }
 

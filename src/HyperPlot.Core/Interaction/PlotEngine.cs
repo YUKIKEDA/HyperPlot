@@ -2457,14 +2457,15 @@ public sealed partial class PlotEngine : IDisposable
         }
 
         // An axis the proposal leaves where it was keeps its target: one with no view goes on following the data. So does a y
-        // that an AutoRangeY fitted to x: new rows change its fit. A table whose rows do not grow has none, and y takes a view.
+        // that an AutoRangeY fitted to x: new rows change its fit. Over an x with no row it has nothing to fit yet, and waits for
+        // the rows to come, whatever y was asked for. A table whose rows do not grow has none, and y takes a view.
         var current = state.Target[p];
+        var asked = ViewRange.FromScale(x);
         var fitted =
             PlotPlan.IsNone(current.Y)
             && spec.Data.Rows is not null
             && PlanOf(plot).YFits
-            && TryVisibleY(panel, ViewRange.FromScale(x), out var fit)
-            && y == fit.ToScale().Anchor();
+            && (TryVisibleY(panel, asked, out var fit) ? y == fit.ToScale().Anchor() : PlanOf(plot).ShowsNoRow(asked.ToScale()));
         var followX = (follows & ViewAxes.X) != 0 && SameRange(x, Home(plot, p).X);
         var viewX = Kept(followX, x, now.X, current.X);
         var home = Resolve(plot, p, PanelDomains.None with { X = viewX });

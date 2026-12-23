@@ -555,6 +555,104 @@ public sealed class FollowTests
     }
 
     /// <summary>
+    /// With an AutoRangeY, an operation that moves both axes to an x with no row gives y no view: y stays as it was, and fits the
+    /// rows once they come or once x shows some again (Issue #835 decision 30).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A line of 1,000 rows, following the latest 100 of x; AutoRangeY; no zoom animation. For "gap", the times from row
+    ///   1,000 on begin 500 later, and 1,000 rows more are there.
+    ///
+    /// Steps:
+    /// - "ahead": pan both axes by 1.5 widths past the last row and 10 pixels along y. "link": the same pan on a panel that a link
+    ///   joins to this one. "gap": zoom both axes to a range between the rows. Draw.
+    /// - "ahead" and "link": append 1,000 rows whose y is 50 to 56, draw. All: pan both axes back over the first rows, draw.
+    ///
+    /// Expected:
+    /// - x has a view and y has none. While x shows no row, y is that of the frame before. Then y is the least and greatest of the
+    ///   rows with x in the view, by a loop.
+    /// </remarks>
+    [Theory]
+    [InlineData("ahead")]
+    [InlineData("link")]
+    [InlineData("gap")]
+    public void AutoRangeY_XWithNoRow_YWaitsForTheRows(string how)
+    {
+        using var f = new Fixture(Line, follow: XFollow.LatestWidth(100), fits: true);
+        var views = f.Engine.Views;
+        var moved = Panel;
+        if (how == "link")
+        {
+            f.Engine.SetFigure(Figure.VConcat(Line(f.Table), Line(f.Table)));
+            views.SetFollow(XFollow.LatestWidth(100));
+            views.SetFollow(XFollow.LatestWidth(100), plot: 1);
+            moved = new PanelId(1, 0);
+            var link = new LinkGroup(LinkKinds.View);
+            _ = link.Add(Panel);
+            _ = link.Add(moved);
+            f.Engine.Links.Add(link);
+            f.Frame();
+        }
+
+        foreach (var i in Enumerable.Range(1_000, 1_000))
+        {
+            f.Source.Y[i] = 50 + (i % 7);
+            f.Source.T[i] += how == "gap" ? 500 : 0;
+        }
+
+        if (how == "gap")
+        {
+            f.Append(1_000);
+            f.Frame();
+        }
+
+        var y = f.View().Y;
+        if (how == "gap")
+        {
+            var last = f.Source.T[999];
+            views.SetView(Panel, new PanelView2D(ViewRange.FromValues(last + 100, last + 200), ViewRange.FromValues(-7, 7)));
+        }
+        else
+        {
+            var g = how == "link" ? f.Engine.Figure!.Plans[1].Guides : f.Engine.Plan!.Guides;
+            views.Pan(moved, new Vector2(-1.5f * g.Width, 10));
+        }
+
+        f.Frame();
+        Assert.Empty(Visible());
+        AssertFollows();
+        Assert.Equal(y, f.View().Y);
+        if (how != "gap")
+        {
+            f.Append(1_000);
+            f.Frame();
+            AssertFits();
+            Assert.True(f.View().Y.LowValue >= 50);
+        }
+
+        views.SetView(moved, new PanelView2D(ViewRange.FromValues(f.Source.T[100], f.Source.T[300]), ViewRange.FromValues(-7, 7)));
+        f.Frame();
+        AssertFits();
+
+        void AssertFollows() => Assert.Equal((false, true), (views.IsFollowing(Panel, ViewAxes.X), views.IsFollowing(Panel, ViewAxes.Y)));
+
+        void AssertFits()
+        {
+            AssertFollows();
+            Assert.Equal(((double)Visible().Min(), (double)Visible().Max()), (f.View().Y.LowValue, f.View().Y.HighValue));
+        }
+
+        float[] Visible()
+        {
+            var x = f.View().X;
+            return
+            [
+                .. Enumerable.Range(0, f.Rows).Where(i => f.Source.T[i] >= x.LowValue && f.Source.T[i] <= x.HighValue).Select(i => f.Source.Y[i]),
+            ];
+        }
+    }
+
+    /// <summary>
     /// A move of y alone while x follows the latest stops y and not x; with an AutoRangeY, which fits y to x whatever y is asked
     /// for, both go on following (Issue #835 decision 12).
     /// </summary>

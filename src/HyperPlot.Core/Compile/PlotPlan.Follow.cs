@@ -89,7 +89,7 @@ internal sealed partial class PlotPlan
     /// <summary>Returns the y and the y2 that fit the rows an x shows, before nice: the ones fitted last while it shows none to fit.</summary>
     private (ScaleRange Y, ScaleRange Y2) FittedY(PlotSpec spec, PlotPanel panel, in ScaleRange x, out bool found)
     {
-        found = VisibleY(x, spec.ScaleY is ContinuousScaleSpec { ZeroOption: true }, out var y);
+        found = VisibleY(x, spec.ScaleY is ContinuousScaleSpec { ZeroOption: true }, out var y, out _);
         if (!found)
         {
             y = IsNone(_fittedY) ? panel.LearnedY : _fittedY;
