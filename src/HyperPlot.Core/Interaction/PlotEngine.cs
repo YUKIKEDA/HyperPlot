@@ -44,6 +44,10 @@ public sealed partial class PlotEngine : IDisposable
     private PanelDomains[][] _shownViews = [];
     private PlotSpec? _plot;
     private FigureSpec? _figure;
+
+    // The spec whose frame came last: its layout is what the pixels and the views are read by, until that of one set since.
+    private PlotSpec? _drawnPlot;
+    private FigureSpec? _drawnFigure;
     private bool _drawn;
     private bool _frameRequested;
 
@@ -280,7 +284,9 @@ public sealed partial class PlotEngine : IDisposable
     /// <summary>
     /// Sets a figure of several plots to draw (design §7.1, rows G6c and I1b): each plot keeps views and a history of its
     /// own. The figure is checked now (design §4.5); its plots are compiled and checked at the next frame. A figure of as many
-    /// plots as the one before keeps their views where the plots' mappings stay, as <see cref="SetPlot"/> does.
+    /// plots as the one before keeps their views where the plots' mappings stay, as <see cref="SetPlot"/> does. One of another
+    /// number, or after a plot alone, starts anew: until its first frame a hit finds nothing, and a call that needs a panel
+    /// throws as before the engine's first frame.
     /// </summary>
     /// <param name="figure">The figure.</param>
     /// <exception cref="ArgumentNullException"><paramref name="figure"/>, a plot, or a cell is null.</exception>
@@ -969,11 +975,12 @@ public sealed partial class PlotEngine : IDisposable
     /// <summary>Returns whether a panel is three-dimensional (row K1): its view holds a z range and a camera.</summary>
     internal bool IsSpace(PanelId panel) => IsSpace(panel.Plot);
 
-    private bool IsSpace(int plot) => SpecOf(plot).Coord is Cartesian3DCoordSpec;
+    /// <summary>Returns whether the plot drawn is three-dimensional: a spec set since the last frame has no layout yet.</summary>
+    private bool IsSpace(int plot) => PlanOf(plot).InSpace;
 
     /// <summary>
     /// Throws when a panel is three-dimensional (row K1): its pixels do not stand for one x and one y (design §13.8, Issue #509
-    /// Decision 27). The spec decides, not the box placed: a panel too small for a box has none.
+    /// Decision 27). The spec drawn decides, not the box placed: a panel too small for a box has none.
     /// </summary>
     private void ThrowIfSpace(PanelId panel, string what, string parameter)
     {
@@ -1543,7 +1550,7 @@ public sealed partial class PlotEngine : IDisposable
         }
 
         var (left, top, width, _) = guides.Area;
-        var padding = MathF.Round(SpecOf(plot).Theme.Padding * Scale);
+        var padding = guides.Padding;
         if (guides.TitleBand > 0 && y < top + padding + guides.TitleBand)
         {
             return new HitArea(HitAreaKind.Title, new PanelId(plot, 0));
@@ -1683,7 +1690,7 @@ public sealed partial class PlotEngine : IDisposable
             _renderer.Render(_figure!, _shownViews, _follows);
         }
 
-        _drawn = true;
+        (_drawnPlot, _drawnFigure, _drawn) = (_plot, _figure, true);
         var (dropped, animating) = (false, false);
         var count = PlotCount;
         for (var k = 0; k < count; k++)
@@ -2875,19 +2882,35 @@ public sealed partial class PlotEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Makes the states of another number of plots (design §6.2). Until their first frame no plot is drawn, as before the
+    /// engine's first: the layout on the screen is of plots whose states are gone.
+    /// </summary>
     private void NewStates(int count)
     {
+        // The plans of a figure draw the next figure's plots too: what they keep of the selections and the dragged annotations
+        // goes. A plot alone and a figure do not share plans, and the one not set any more has none left here.
+        for (var k = 0; _plot is null && k < PlotCount; k++)
+        {
+            PlanOf(k).SetSelection(null, []);
+            PlanOf(k).SetAnnotationShifts([]);
+        }
+
+        // From here no plot is drawn: a drag held over the plots before ends, and their selections go (row I3a).
+        _drawn = false;
+        CancelCaptured();
+        _ = ClearSelections();
         _states = new PlotState[count];
         for (var k = 0; k < count; k++)
         {
             _states[k] = new PlotState();
         }
 
-        // Another number of plots: the selections of the plots before go (row I3a), and the links' slots are built again.
-        _ = ClearSelections();
         _selections = new Selection2D?[count];
         _selectionVersions = new long[count];
         _applied = [];
+
+        // The links' slots are built again.
         _linksDirty = true;
 
         _shownViews = new PanelDomains[count][];
@@ -2900,7 +2923,11 @@ public sealed partial class PlotEngine : IDisposable
 
     private PlotPlan PlanOf(int plot) => _plot is not null ? _renderer.Plan! : _renderer.Figure!.Plans[plot];
 
-    private PlotSpec SpecOf(int plot) => _plot ?? FigurePlan.PlotAt(_figure!, plot);
+    /// <summary>Returns the spec of a plot drawn: a view, a pixel, and a link are of the layout its frame made (design §7.1).</summary>
+    private PlotSpec SpecOf(int plot) => _drawnPlot ?? FigurePlan.PlotAt(_drawnFigure!, plot);
+
+    /// <summary>Returns the spec of a plot set, which the next frame draws.</summary>
+    private PlotSpec SetSpecOf(int plot) => _plot ?? FigurePlan.PlotAt(_figure!, plot);
 
     private PanelGuide PanelOf(PanelId panel) => PlanOf(panel.Plot).Guides.PanelAt(panel.Panel);
 
