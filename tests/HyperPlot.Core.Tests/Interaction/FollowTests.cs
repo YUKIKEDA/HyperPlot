@@ -1101,8 +1101,8 @@ public sealed class FollowTests
     /// <summary>A frame that follows new rows allocates nothing while the labels it measures are the ones before (requirement P-9).</summary>
     /// <remarks>
     /// Preconditions:
-    /// - 200,000 rows of a line. The latest width and rows with AutoRangeY and no axis drawn, so that no label changes; or
-    ///   default axes with a view of x, whose full range is found again. FullRangeChanged has a handler that reads the ranges.
+    /// - 200,000 rows of a line. The latest width and rows with AutoRangeY and no axis drawn, so that no label changes, x
+    ///   following or stopped; or default axes with a view of x, whose full range is found again. FullRangeChanged has a handler that reads the ranges.
     ///
     /// Steps:
     /// - Warm up over 10 frames of 500 rows each, then count one more.
@@ -1114,6 +1114,7 @@ public sealed class FollowTests
     [InlineData("width")]
     [InlineData("rows")]
     [InlineData("unordered")]
+    [InlineData("stopped")]
     [InlineData("view")]
     public void Frame_Following_AllocatesNothing(string kind)
     {
@@ -1123,7 +1124,7 @@ public sealed class FollowTests
             rows: kind == "unordered" ? 20_000 : 200_000,
             follow: kind switch
             {
-                "width" => XFollow.LatestWidth(1_000),
+                "width" or "stopped" => XFollow.LatestWidth(1_000),
                 "view" => XFollow.Full,
                 _ => XFollow.LatestRows(3_000),
             },
@@ -1135,6 +1136,10 @@ public sealed class FollowTests
         if (!bare)
         {
             f.Engine.Views.SetView(Panel, new PanelView2D(ViewRange.FromValues(10, 20), ViewRange.FromValues(-1, 1)));
+        }
+        else if (kind == "stopped")
+        {
+            f.Engine.Views.StopFollowing(Panel, ViewAxes.X);
         }
 
         f.Frame();
