@@ -3,8 +3,8 @@ namespace HyperPlot;
 /// <summary>What decides an <see cref="OctreeIndex"/> besides its constants (design §13.3): the columns, the rows, and each axis's transform.</summary>
 internal readonly record struct OctreeInput
 {
-    /// <summary>The most rows of an octree: a row takes 4 bytes in the copy.</summary>
-    public const long MostRows = 1L << 32;
+    /// <summary>The most rows of an octree: a row takes 4 bytes in the copy, and <see cref="uint.MaxValue"/> stands for no row.</summary>
+    public const long MostRows = uint.MaxValue;
 
     /// <summary>Gets the x column, a column of numbers.</summary>
     public required Column X { get; init; }

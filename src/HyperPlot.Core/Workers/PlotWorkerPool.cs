@@ -300,7 +300,7 @@ public sealed class PlotWorkerPool : IDisposable
     /// <param name="input">The columns, the rows, and the transforms. Dispose the index before the columns.</param>
     /// <returns>The index, which the pool builds in the background. A build that throws sets <see cref="WorkerIndex{TSnapshot, TBuild, TJob}.Fault"/>.</returns>
     /// <exception cref="ArgumentException">
-    /// The columns differ in length; the first row is negative or after the row past the last; or there are more than 2^32 rows.
+    /// The columns differ in length; the first row is negative or after the row past the last; or there are more than 2^32 − 1 rows.
     /// </exception>
     /// <exception cref="ObjectDisposedException">The pool was disposed before the call.</exception>
     internal OctreeIndex BuildOctree(in OctreeInput input) => BuildOctree(input, OctreeTuning.Default, SpatialCopyAllocator.Default);

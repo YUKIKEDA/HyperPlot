@@ -233,10 +233,10 @@ public sealed class OctreeIndexLifetimeTests
     /// <summary>An input that is not one is refused before a build starts.</summary>
     /// <remarks>
     /// Preconditions:
-    /// - A column of 10 rows, one of 9, and a uniform one of 2^32 + 1.
+    /// - A column of 10 rows, one of 9, and a uniform one of 2^32.
     ///
     /// Steps:
-    /// - Ask for an octree with columns of two lengths, with rows that begin below 0, with more than 2^32 rows, with each
+    /// - Ask for an octree with columns of two lengths, with rows that begin below 0, with more than 2^32 − 1 rows, with each
     ///   constant out of its range, and on a disposed pool.
     ///
     /// Expected:
@@ -247,7 +247,7 @@ public sealed class OctreeIndexLifetimeTests
     {
         using var ten = Column.Wrap(new double[10]);
         using var nine = Column.Wrap(new double[9]);
-        var many = Column.Uniform(0, 1, (1L << 32) + 1);
+        var many = Column.Uniform(0, 1, 1L << 32);
         using var pool = new PlotWorkerPool(1);
         var input = OctreeBuilt.InputOf([ten, ten, ten]);
         Assert.Throws<ArgumentException>(() => pool.BuildOctree(input with { Y = nine }));
