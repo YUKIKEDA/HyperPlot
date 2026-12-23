@@ -377,10 +377,17 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
             }
         }
 
-        // A point layer's size and shape columns go with its points on the CPU path (row R3f).
-        if (spec is PointLayerSpec { Indexed: false } marked)
+        // The z of a layer in three dimensions goes with its x and y (row K1).
+        if (ZOf(spec) is { } z && !sources.Contains(z.Column))
         {
-            foreach (var channel in (ReadOnlySpan<ColumnRef?>)[marked.SizeBy, marked.ShapeBy])
+            sources.Add(z.Column);
+        }
+
+        // A point layer's size and shape columns go with its points on the CPU path (row R3f), and on the index path its
+        // sizes and its colors of numbers, from which each part has its encodings made (row R3d2).
+        if (spec is PointLayerSpec marked)
+        {
+            foreach (var channel in (ReadOnlySpan<ColumnRef?>)[marked.SizeBy, marked.Indexed ? Numbers(marked.ColorBy) : marked.ShapeBy])
             {
                 if (channel is { } reference && !sources.Contains(reference.Column))
                 {
@@ -616,6 +623,14 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
         }
     }
 
+    public override void AddRangesZ(RangeSink sink, DataTable data)
+    {
+        foreach (var part in _parts)
+        {
+            part.Plan.AddRangesZ(sink, part.Table ?? data);
+        }
+    }
+
     /// <summary>
     /// Answers for each category's part, numbered by its category (row I2a); a gathered part's rows are taken back to the rows
     /// they were gathered from (Issue #337 Decision 3). The outline parts repeat the parts' series and do not answer.
@@ -654,6 +669,23 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
         }
 
         return SeriesColor;
+    }
+
+    /// <summary>
+    /// Returns the color category of a series' part (Issue #840 Decisions 15 and 18): a part's number is its category, or the
+    /// category times the shapes plus the shape's (row R3f); parts split by the shape alone name none.
+    /// </summary>
+    internal override (string? Color, string? Group) HitNames(int series)
+    {
+        foreach (var part in _parts)
+        {
+            if (_colored && part.Category >= 0 && part.Category == series / part.Plan.HitWidth)
+            {
+                return (_categories!.Categories[part.Category / Math.Max(_shapeCount, 1)], null);
+            }
+        }
+
+        return default;
     }
 
     internal override double HitAlong(in GeomFrame.Axis x, in Interaction.SeriesHit hit)
@@ -954,8 +986,20 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
     {
         foreach (var part in CollectionsMarshal.AsSpan(_parts))
         {
+            (part.Plan.Colors, part.Plan.Sizes) = (Colors, Sizes);
             part.Plan.Scan(context);
         }
+    }
+
+    internal override bool PollEncodings(ColorScale? colors, SizeScale? sizes)
+    {
+        var ready = true;
+        foreach (var part in CollectionsMarshal.AsSpan(_parts))
+        {
+            ready &= part.Plan.PollEncodings(colors, sizes);
+        }
+
+        return ready;
     }
 
     internal override void Carry(RecordContext context)
@@ -1111,15 +1155,16 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
         layer => by is { } column ? OutlineLines(layer)[index] with { ColorBy = column } : OutlineLines(layer)[index];
 
     /// <summary>
-    /// Returns a layer's spec with its channels through a map and without color channels: a category's own layer. A point
-    /// part on the index path has one shape, set at its recording; one on the CPU path reads its rows' sizes and shapes.
+    /// Returns a layer's spec with its channels through a map and without the channels that split it: a category's own layer. A
+    /// point part on the index path has one shape, set at its recording, and keeps its sizes and a color of numbers (row
+    /// R3d2); one on the CPU path reads its rows' sizes and shapes.
     /// </summary>
     private static LayerSpec Remap(LayerSpec spec, Func<ColumnRef, ColumnRef> map)
     {
         var plain = spec with { ColorBy = null, FillBy = null };
         return plain switch
         {
-            LineLayerSpec l => l with { X = map(l.X), Y = map(l.Y) },
+            LineLayerSpec l => l with { X = map(l.X), Y = map(l.Y), Z = Mapped(l.Z, map) },
             StepLayerSpec s => s with { X = map(s.X), Y = map(s.Y) },
             AreaLayerSpec a => a with { X = map(a.X), Y = map(a.Y) },
             BandLayerSpec b => b with { X = map(b.X), YMin = map(b.YMin), YMax = map(b.YMax) },
@@ -1129,11 +1174,28 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
             RectLayerSpec r => r with { XMin = map(r.XMin), XMax = map(r.XMax), YMin = map(r.YMin), YMax = map(r.YMax) },
             SegmentLayerSpec s => s with { X = map(s.X), Y = map(s.Y), XEnd = map(s.XEnd), YEnd = map(s.YEnd) },
             TextLayerSpec t => t with { X = map(t.X), Y = map(t.Y), Text = map(t.Text) },
-            PointLayerSpec { Indexed: true } p => p with { X = map(p.X), Y = map(p.Y), ShapeBy = null },
-            PointLayerSpec p => p with { X = map(p.X), Y = map(p.Y), SizeBy = Mapped(p.SizeBy, map), ShapeBy = Mapped(p.ShapeBy, map) },
+            PointLayerSpec { Indexed: true } p => p with
+            {
+                X = map(p.X),
+                Y = map(p.Y),
+                ColorBy = Mapped(Numbers(spec.ColorBy), map),
+                SizeBy = Mapped(p.SizeBy, map),
+                ShapeBy = null,
+            },
+            PointLayerSpec p => p with
+            {
+                X = map(p.X),
+                Y = map(p.Y),
+                Z = Mapped(p.Z, map),
+                SizeBy = Mapped(p.SizeBy, map),
+                ShapeBy = Mapped(p.ShapeBy, map),
+            },
             _ => throw new InvalidOperationException($"A {spec.GetType().Name} is not split by categories."),
         };
     }
+
+    // A color channel of numbers, or null for one of categories, which splits the layer.
+    private static ColumnRef? Numbers(ColumnRef? color) => color is { Column: not CategoricalColumn } ? color : null;
 
     private static ColumnRef? Mapped(ColumnRef? reference, Func<ColumnRef, ColumnRef> map) => reference is { } r ? map(r) : null;
 

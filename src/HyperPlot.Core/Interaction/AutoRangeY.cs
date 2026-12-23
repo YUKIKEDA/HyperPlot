@@ -10,7 +10,7 @@ namespace HyperPlot.Interaction;
 /// A y with no view fits the rows of the x drawn in each frame (design §6.2 "追従", row C4b), widened by nice and zero as its
 /// scale says: the latest range x follows (<see cref="XFollow"/>), or the view x has. Over a table that grows, an operation gives
 /// such a y no view, so that it goes on fitting the rows that come; a move of y alone then changes nothing. A y with a domain
-/// given keeps that domain. The panels of a facet and a plot in polar coordinates are not fitted: their y with no view shows the
+/// given keeps that domain. The panels of a facet and a plot in polar coordinates or in three dimensions are not fitted: their y with no view shows the
 /// range of all the rows, and a facet's panel keeps the y of every proposal.
 /// </remarks>
 /// <param name="engine">The engine whose plot it reads.</param>

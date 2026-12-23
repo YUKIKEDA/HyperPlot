@@ -287,6 +287,12 @@ public sealed record PointLayerSpec : LayerSpec
     /// <summary>Gets the column of the points' y.</summary>
     public required ColumnRef Y { get; init; }
 
+    /// <summary>
+    /// Gets the column of the points' z (design §13.2, row K1). A <see cref="Cartesian3DCoordSpec"/> needs one, on a layer of
+    /// at most 131,072 rows; every other coordinate system takes null.
+    /// </summary>
+    public ColumnRef? Z { get; init; }
+
     /// <summary>Gets the points' color, or null for the layer's series color (design §4.1).</summary>
     public Color? Color { get; init; }
 
@@ -301,8 +307,8 @@ public sealed record PointLayerSpec : LayerSpec
 
     /// <summary>
     /// Gets the numeric column that gives each point its size through <see cref="PlotSpec.ScaleSize"/>, or null (design
-    /// §5.5.2 "大きさと形のチャネル", row R3f). With it, <see cref="Size"/> does not size the points. A layer of at most
-    /// 131,072 rows takes it.
+    /// §5.5.2 "大きさと形のチャネル", row R3f). With it, <see cref="Size"/> does not size the points. A layer on the
+    /// index path is drawn in one size, <see cref="Size"/>, in the provisional frames until its sizes are made (row R3d2).
     /// </summary>
     public ColumnRef? SizeBy { get; init; }
 
@@ -338,7 +344,8 @@ public sealed record PointLayerSpec : LayerSpec
 
     /// <summary>
     /// Gets the colors of a density, from the emptiest bin to the fullest, or null for shades from transparent to the
-    /// layer's color (its <see cref="Color"/>, or its series color). The density of a layer split by a categorical
+    /// layer's color (its <see cref="Color"/>, or its series color), or, with a numeric <see cref="LayerSpec.ColorBy"/>, to
+    /// the color of the mean of each bin's values (row R3d2). The density of a layer split by a categorical
     /// <see cref="LayerSpec.ColorBy"/> is drawn in the mean of the categories' colors by their counts; a map there throws
     /// <see cref="ArgumentException"/> when the plot is compiled.
     /// </summary>

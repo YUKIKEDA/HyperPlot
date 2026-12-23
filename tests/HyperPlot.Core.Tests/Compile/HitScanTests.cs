@@ -96,11 +96,12 @@ public sealed class HitScanTests
         (int Found, long Row, float Distance) Scan(double[] xs, double[] ys, ReadOnlySpan<float> radii, HitMode mode, double along, double across)
         {
             var results = new SeriesHit[1];
-            var scan = new HitScan(results, store, 0, 0, mode, Radius, along, across)
+            var scan = new HitScan(results, store, 0, 0, along, across)
             {
                 X = new GeomFrame.Axis(null, new ScaleRange(0, 0, Width), false, false, 0, Width),
                 Y = new GeomFrame.Axis(null, new ScaleRange(0, 0, Height), true, false, 0, Height),
             };
+            scan.Ask(mode, Radius, nearestOnly: false);
             scan.Points(xs, ys, 0, xColumn, yColumn, Marker, radii);
             return scan.Found == 0 ? (0, -1, 0) : (scan.Found, results[0].Row, results[0].Distance);
         }

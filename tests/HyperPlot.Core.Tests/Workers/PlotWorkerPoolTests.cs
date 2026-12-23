@@ -679,6 +679,65 @@ public sealed class PlotWorkerPoolTests
         pyramid.TestBlockWritten = null;
     }
 
+    /// <summary>
+    /// A pass over chunks that fails ends only when no call of it runs: whoever waits for it writes or frees the memory the
+    /// calls write.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A pool of 2 workers and a pass of 40 calls. Call 0 holds its worker; call 1 throws once call 0 has started.
+    ///
+    /// Steps:
+    /// - Start the pass, then another of one call, which only the worker of call 1 can run, after it has left the first pass.
+    /// - Look at the first pass, let call 0 go on, and wait for the pass at most 60 s.
+    ///
+    /// Expected:
+    /// - The first pass has not ended while call 0 runs. It fails with call 1's exception after, and calls 2 to 39 never ran.
+    /// </remarks>
+    [Fact]
+    public async Task RunChunks_ThatFails_EndsWhenNoCallRuns()
+    {
+        var cancellation = TestContext.Current.CancellationToken;
+        using var pool = new PlotWorkerPool(2);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var (others, returned) = (0, false);
+        var pass = pool.RunChunks(40, at =>
+        {
+            if (at == 0)
+            {
+                entered.Set();
+                _ = release.Wait(TimeSpan.FromSeconds(60), cancellation);
+                Volatile.Write(ref returned, true);
+            }
+            else if (at == 1)
+            {
+                _ = entered.Wait(TimeSpan.FromSeconds(60), cancellation);
+                throw new InvalidOperationException("call 1");
+            }
+            else
+            {
+                _ = Interlocked.Increment(ref others);
+            }
+        });
+        bool ended;
+        try
+        {
+            await pool.RunChunks(1, static _ => { }).WaitAsync(TimeSpan.FromSeconds(60), cancellation);
+            ended = pass.IsCompleted;
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => pass.WaitAsync(TimeSpan.FromSeconds(60), cancellation));
+        Assert.Equal("call 1", thrown.Message);
+        Assert.False(ended, "The pass ended while call 0 ran.");
+        Assert.True(Volatile.Read(ref returned));
+        Assert.Equal(0, Volatile.Read(ref others));
+    }
+
     /// <summary>A pass over chunks with a limit never runs more calls at once, and still runs each of them once.</summary>
     /// <remarks>
     /// Preconditions:

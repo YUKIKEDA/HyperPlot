@@ -227,6 +227,9 @@ internal sealed class StackedCategoryBarPlan : LayerPlan
 
     internal override double HitAlong(in GeomFrame.Axis x, in SeriesHit hit) => BandAlong(x, (int)(hit.Row % _x.CategoryCount));
 
+    /// <summary>Returns the category of a series' group, whichever its side (Issue #840 Decision 18).</summary>
+    internal override (string? Color, string? Group) HitNames(int series) => (_groups?.Categories[series / 2], null);
+
     /// <summary>
     /// Answers with each group's pieces as drawn (row I2c, Issue #355 Decision 4): its positive piece as series 2 · group, its
     /// negative one as 2 · group + 1, at the outer end; the row is the cell, group · categories + category, marked derived.

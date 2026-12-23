@@ -47,11 +47,17 @@ internal sealed class PlotPanel
     /// <summary>Gets or sets the learned secondary y domain.</summary>
     public ScaleRange LearnedY2 { get; set; }
 
+    /// <summary>Gets or sets the learned z domain (row K1).</summary>
+    public ScaleRange LearnedZ { get; set; }
+
     /// <summary>Gets or sets the x domain of the boundaries: <see cref="ScaleRange.None"/> until they are made, which no domain equals.</summary>
     public ScaleRange X { get; set; } = ScaleRange.None;
 
     /// <summary>Gets or sets the drawn y domain.</summary>
     public ScaleRange Y { get; set; }
+
+    /// <summary>Gets or sets the drawn z domain (row K1).</summary>
+    public ScaleRange Z { get; set; }
 
     /// <summary>Gets or sets the secondary x domain of the secondary boundaries.</summary>
     public ScaleRange X2 { get; set; } = ScaleRange.None;

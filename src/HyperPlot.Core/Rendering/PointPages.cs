@@ -5,7 +5,9 @@ namespace HyperPlot.Rendering;
 
 /// <summary>
 /// The pages of points a backend keeps on the GPU (design §5.1 "生の点のページ", §5.5.2, row R3a): a page is a run of 65,536
-/// points of a spatial snapshot's copy, or the rest of it, 12 bytes a point. Core decides which pages stay, by the byte
+/// points of a spatial snapshot's copy, or the rest of it, 12 bytes a point. The colors and the sizes of the points of a
+/// layer that has them are pages of their own of the same points, 4 bytes a point (row R3d2, design §5.1): each is a page of
+/// the encodings' snapshot beside the page of the points. Core decides which pages stay, by the byte
 /// budget it shares with the tiles and one least-recently-used order over the tiles and the pages (design §5.5.2 "1 つの
 /// LRU"), and the frame sends the pages the workers have read; the
 /// backend makes a buffer for each and draws from it. A page is cut into blocks of a size its part's share of the panel's
@@ -25,6 +27,9 @@ internal sealed class PointPages
 
     /// <summary>The bytes of a point on the GPU.</summary>
     internal const int PointBytes = 12;
+
+    /// <summary>The bytes of a point's code of its color and its size on the GPU (<see cref="PointCode"/>).</summary>
+    internal const int CodeBytes = PointCode.Bytes;
 
     /// <summary>The most points of a block: half a page, the block of a layer of one part in its panel.</summary>
     internal const int MaxBlockPoints = 32_768;
@@ -95,6 +100,9 @@ internal sealed class PointPages
     private const int Reading = 2;
     private const int Read = 3;
 
+    // The number of kinds a read is for (ReadKind).
+    private const int ReadKinds = 3;
+
     private readonly ResidencyCache _owner;
     private readonly Dictionary<Key, int> _slots = [];
     private readonly List<PointUpload> _uploads = [];
@@ -104,7 +112,8 @@ internal sealed class PointPages
     // The smallest destination, in units, a read of each kind could not find room for in this frame once it had withdrawn
     // what yields to it (Ask): a later request of the kind at as many units or more searches nothing until a read lets
     // room go.
-    private readonly int[] _roomless = [int.MaxValue, int.MaxValue, int.MaxValue];
+    // The pages of points come first, then those of codes, whose destinations are apart.
+    private readonly int[] _roomless = new int[2 * ReadKinds];
 
     // The headless render waits on it for the reads in flight; a worker pulses it when one ends and someone waits.
     private readonly object _readGate = new();
@@ -121,6 +130,11 @@ internal sealed class PointPages
     private ReadSlot[] _reads = [];
     private Dictionary<Key, int>? _readOf;
     private BuddyBlocks? _destinations;
+
+    // The destinations of the pages of codes, and their staging of as many points: made at the first page of codes, so that
+    // a cache with no layer of encodings holds none.
+    private BuddyBlocks? _codeDestinations;
+    private uint[]? _codeStaging;
     private List<int>? _scheduled;
 
     // The lowest read that may not be held, where the search for one begins; and one past the last read held, which every
@@ -148,13 +162,17 @@ internal sealed class PointPages
     private int[] _steps = [];
     private int[] _wanted = [];
     private ResidentPoint[]? _staging;
-    private int _staged;
+    private long _staged;
     private int _waiters;
 
     // Written by the frame's thread, read by the workers: volatile reads and writes.
     private bool _detached;
 
-    internal PointPages(ResidencyCache owner) => _owner = owner;
+    internal PointPages(ResidencyCache owner)
+    {
+        _owner = owner;
+        Array.Fill(_roomless, int.MaxValue);
+    }
 
     // The reads up to the last held, for the frame's thread.
     private ReadOnlySpan<ReadSlot> Live => _reads.AsSpan(0, _top);
@@ -174,7 +192,7 @@ internal sealed class PointPages
     internal long BytesInUse { get; private set; }
 
     /// <summary>Gets the bytes of the pages staged since the backend last sent, a part of <see cref="ResidencyCache.BytesThisFrame"/>.</summary>
-    internal long BytesThisFrame => (long)_staged * PointBytes;
+    internal long BytesThisFrame => _staged;
 
     /// <summary>Gets the pages to send before the frame draws: the backend makes a buffer for each slot.</summary>
     internal ReadOnlySpan<PointUpload> Uploads => CollectionsMarshal.AsSpan(_uploads);
@@ -186,7 +204,7 @@ internal sealed class PointPages
     internal int PagesInUse => _slots.Count;
 
     /// <summary>Gets the bytes of the staging, 0 before the first request (design §5.5.2 "同時に読む数とステージング"). Tests only.</summary>
-    internal long StagingBytes => (_staging?.LongLength ?? 0) * PointBytes;
+    internal long StagingBytes => ((_staging?.LongLength ?? 0) * PointBytes) + ((_codeStaging?.LongLength ?? 0) * CodeBytes);
 
     /// <summary>Gets the number of pools a reader is registered with. Tests only.</summary>
     internal int ReaderCount => _readers.Count;
@@ -208,9 +226,9 @@ internal sealed class PointPages
 
     /// <summary>
     /// Gets the bytes of the destinations the reads asked for, being read, or read and not yet sent hold, at most
-    /// <see cref="ReadBytes"/> (design §5.5.2 "送り先"). Tests and measurements only.
+    /// <see cref="ReadBytes"/> of points, and as many points' codes (row R3d2) (design §5.5.2 "送り先"). Tests and measurements only.
     /// </summary>
-    internal long ReadBytesInUse => _destinations is null ? 0 : ReadBytes - ((long)_destinations.FreeUnits * ReadUnit * PointBytes);
+    internal long ReadBytesInUse => HeldOf(_destinations, PointBytes) + HeldOf(_codeDestinations, CodeBytes);
 
     /// <summary>
     /// Gets the number of reads a look over them sees: up to the last one held (design §5.5.2 "読みの記録"), none once every
@@ -389,6 +407,9 @@ internal sealed class PointPages
     /// <summary>Returns the staged points of an upload.</summary>
     internal ReadOnlySpan<ResidentPoint> Staged(in PointUpload upload) => _staging.AsSpan(upload.Offset, upload.Count);
 
+    /// <summary>Returns the staged codes of an upload of codes (<see cref="PointUpload.Codes"/>).</summary>
+    internal ReadOnlySpan<uint> StagedCodes(in PointUpload upload) => _codeStaging.AsSpan(upload.Offset, upload.Count);
+
     /// <summary>Returns the step the page in a slot holds (design §5.5.2 "`Points` と予算" "ページが持つもの"): 0 for the whole of each block.</summary>
     internal int StepOf(int slot) => _steps[slot];
 
@@ -413,13 +434,17 @@ internal sealed class PointPages
     /// when it holds fewer points, and only while the cache has less room than <see cref="ResidencyCache.FrameUpload"/> when
     /// it holds more. A page not on the GPU is read at this step.
     /// </param>
+    /// <param name="codes">
+    /// The encodings of the snapshot's points, which the caller borrows, for the page of their codes; <see langword="null"/>
+    /// for the page of the points.
+    /// </param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="block"/> is 0 or less, or <paramref name="step"/> is outside 0 to <see cref="LeastStep"/>.</exception>
-    internal int Request(SpatialSnapshot snapshot, int page, int block, int step = 0)
+    internal int Request(SpatialSnapshot snapshot, int page, int block, int step = 0, PointEncodingSnapshot? codes = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(block);
         ArgumentOutOfRangeException.ThrowIfNegative(step);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(step, LeastStep(_owner.StepsPerHalving));
-        var key = new Key(snapshot, page, block);
+        var key = new Key(snapshot, page, block, codes);
         var (frame, stage) = (_owner.Frame, _owner.Stage);
         if (_slots.TryGetValue(key, out var slot))
         {
@@ -442,7 +467,7 @@ internal sealed class PointPages
         // A frame known full sends no page more, so the rest of its requests search for none (design §5.5.2 "予算が満ちた
         // フレーム"): every tile and page is this frame's, and the budget has no room for one.
         MissedThisFrame++;
-        if (_owner.IsFull((long)KeptOfPage(PointsOf(snapshot, page), block, step, _owner.StepsPerHalving) * PointBytes))
+        if (_owner.IsFull((long)KeptOfPage(PointsOf(snapshot, page), block, step, _owner.StepsPerHalving) * key.PointBytes))
         {
             return -1;
         }
@@ -480,7 +505,7 @@ internal sealed class PointPages
         // A page read at another step than this frame asks for is sent at the step it was read at (design §5.5.2 "送り直
         // し"), and put again in a later frame when it holds fewer points. The frame's upload is every plan's of the frame
         // (design §5.5.2 "1 tick に送る量").
-        var bytes = (long)read.Count * PointBytes;
+        var bytes = (long)read.Count * key.PointBytes;
         if (!_owner.Admits(bytes))
         {
             read.Refused = stage;
@@ -561,8 +586,8 @@ internal sealed class PointPages
             return;
         }
 
-        var bytes = (long)read.Count * PointBytes;
-        var grows = bytes - ((long)_counts[slot] * PointBytes);
+        var bytes = (long)read.Count * key.PointBytes;
+        var grows = bytes - ((long)_counts[slot] * key.PointBytes);
         if (!_owner.Admits(bytes) || (grows > 0 && !_owner.MakeRoom(grows)))
         {
             read.Refused = stage;
@@ -581,9 +606,10 @@ internal sealed class PointPages
         read.Scheduled = true;
         ScheduledThisFrame++;
         _scheduled!.Add(r);
-        _uploads.Add(new PointUpload(slot, read.Destination, read.Count));
-        _staged += read.Count;
-        _owner.Count((long)read.Count * PointBytes);
+        var bytes = (long)read.Count * read.Key.PointBytes;
+        _uploads.Add(new PointUpload(slot, read.Destination, read.Count, read.Key.Codes is not null));
+        _staged += bytes;
+        _owner.Count(bytes);
         (_counts[slot], _steps[slot]) = (read.Count, read.Step);
     }
 
@@ -649,11 +675,19 @@ internal sealed class PointPages
     /// withdrawn, one read is let go of unsent, and one being read is sent nowhere when it ends (design §5.5.2 "要らなくなった
     /// 読み"). Waits for no read.
     /// </summary>
-    internal void Forget(SpatialSnapshot snapshot)
+    internal void Forget(SpatialSnapshot snapshot) => Forget(snapshot, null);
+
+    /// <summary>
+    /// Lets go of every page of the codes of a snapshot of encodings the caller gives back, as
+    /// <see cref="Forget(SpatialSnapshot)"/> does of the points: the pages of the points stay.
+    /// </summary>
+    internal void Forget(PointEncodingSnapshot codes) => Forget(null, codes);
+
+    private void Forget(SpatialSnapshot? snapshot, PointEncodingSnapshot? codes)
     {
         for (var s = 0; s < _keys.Length; s++)
         {
-            if (_keys[s] is { } key && ReferenceEquals(key.Snapshot, snapshot))
+            if (_keys[s] is { } key && key.Is(snapshot, codes))
             {
                 Drop(s);
             }
@@ -661,7 +695,7 @@ internal sealed class PointPages
 
         foreach (var read in Live)
         {
-            if (read.Held && ReferenceEquals(read.Key.Snapshot, snapshot))
+            if (read.Held && read.Key.Is(snapshot, codes))
             {
                 Forget(read);
             }
@@ -761,7 +795,7 @@ internal sealed class PointPages
 
                 if (kind == ReadKind.New)
                 {
-                    var bytes = (long)KeptOfPage(PointsOf(key.Snapshot, key.Page), key.Block, step, _owner.StepsPerHalving) * PointBytes;
+                    var bytes = (long)KeptOfPage(PointsOf(key.Snapshot, key.Page), key.Block, step, _owner.StepsPerHalving) * key.PointBytes;
                     if (!_slots.ContainsKey(key) && !_owner.IsFull(bytes))
                     {
                         Ask(key, stage, step, kind);
@@ -863,7 +897,7 @@ internal sealed class PointPages
         _ = _readOf!.Remove(read.Key);
         if (read.Units > 0)
         {
-            _destinations!.Give(read.Unit, read.Units);
+            BlocksOf(read.Key)!.Give(read.Unit, read.Units);
         }
 
         (read.Held, read.Units, read.Key, read.Pool) = (false, 0, default, null);
@@ -913,7 +947,8 @@ internal sealed class PointPages
 
     // A frame's points of a page, block by block in steps through the copy's order, the last block holding the rest; at a
     // step, the first points of each block in that order, packed in the blocks' order (design §5.5.2 "ページが持つもの").
-    private static void Place(ReadOnlySpan<ResidentPoint> ordered, Span<ResidentPoint> staged, int block, int step, int perHalving)
+    private static void Place<T>(ReadOnlySpan<T> ordered, Span<T> staged, int block, int step, int perHalving)
+        where T : unmanaged
     {
         var to = 0;
         for (var start = 0; start < ordered.Length; start += block)
@@ -972,19 +1007,26 @@ internal sealed class PointPages
             Make();
         }
 
+        if (key.Codes is not null && _codeStaging is null)
+        {
+            _codeDestinations = new BuddyBlocks(ReadPages, PagePoints / ReadUnit);
+            _codeStaging = new uint[ReadPages * PagePoints];
+        }
+
         var points = PointsOf(key.Snapshot, key.Page);
         var count = KeptOfPage(points, key.Block, step, _owner.StepsPerHalving);
         var units = BuddyBlocks.UnitsOf(count, ReadUnit);
-        if (units >= _roomless[(int)kind])
+        var roomless = (int)kind + (key.Codes is null ? 0 : ReadKinds);
+        if (units >= _roomless[roomless])
         {
             Refuse(key, step, kind);
             return;
         }
 
-        var unit = Room(units, kind);
+        var unit = Room(units, kind, BlocksOf(key)!, key.Codes is not null);
         if (unit < 0)
         {
-            _roomless[(int)kind] = units;
+            _roomless[roomless] = units;
             Refuse(key, step, kind);
             return;
         }
@@ -995,7 +1037,7 @@ internal sealed class PointPages
             // Every read is held by pages of no point, which take no room: the room goes back.
             if (units > 0)
             {
-                _destinations!.Give(unit, units);
+                BlocksOf(key)!.Give(unit, units);
             }
 
             Refuse(key, step, kind);
@@ -1043,24 +1085,31 @@ internal sealed class PointPages
         Volatile.Write(ref _reads, reads);
     }
 
+    // The destinations of a page's reads: those of the points or of the codes.
+    private BuddyBlocks? BlocksOf(in Key key) => key.Codes is null ? _destinations : _codeDestinations;
+
+    private static long HeldOf(BuddyBlocks? blocks, int bytes) =>
+        blocks is null ? 0 : ((ReadPages * PagePoints) - ((long)blocks.FreeUnits * ReadUnit)) * bytes;
+
     // Room for a destination of a count of units (Ask): the unit it begins at, or −1. None is taken for a page of no point.
-    private int Room(int units, ReadKind kind)
+    // Only the reads whose destinations are of the same kind of page make room.
+    private int Room(int units, ReadKind kind, BuddyBlocks destinations, bool codes)
     {
         if (units == 0)
         {
             return 0;
         }
 
-        var unit = _destinations!.Take(units);
+        var unit = destinations.Take(units);
 
         // Reads a pool's disposal freed hold their room until this thread lets them go: first, since they cost no read.
         for (var r = 0; unit < 0 && r < _top; r++)
         {
             var read = _reads[r];
-            if (read.Held && read.Units > 0 && Volatile.Read(ref read.State) == Free)
+            if (read.Held && read.Units > 0 && read.OfCodes == codes && Volatile.Read(ref read.State) == Free)
             {
                 Let(read);
-                unit = _destinations.Take(units);
+                unit = destinations.Take(units);
             }
         }
 
@@ -1068,21 +1117,28 @@ internal sealed class PointPages
         {
             var read = _reads[r];
             var yields = kind == ReadKind.New ? read.Kind == ReadKind.Grow : read.Kind != ReadKind.Shrink;
-            if (read.Held && yields && read.Units > 0 && Volatile.Read(ref read.State) == Asked && Withdraw(read))
+            if (read.Held && yields && read.Units > 0 && read.OfCodes == codes && Volatile.Read(ref read.State) == Asked && Withdraw(read))
             {
                 WithdrawnForRoom++;
-                unit = _destinations.Take(units);
+                unit = destinations.Take(units);
             }
         }
 
         for (var r = 0; unit < 0 && kind == ReadKind.Shrink && r < _top; r++)
         {
             var read = _reads[r];
-            if (read.Held && read.Kind == ReadKind.New && read.Units > 0 && !read.Scheduled && Volatile.Read(ref read.State) == Read)
+            if (
+                read.Held
+                && read.Kind == ReadKind.New
+                && read.Units > 0
+                && read.OfCodes == codes
+                && !read.Scheduled
+                && Volatile.Read(ref read.State) == Read
+            )
             {
                 LetGoUnsent++;
                 Release(read);
-                unit = _destinations.Take(units);
+                unit = destinations.Take(units);
             }
         }
 
@@ -1303,9 +1359,11 @@ internal sealed class PointPages
     {
         var read = Volatile.Read(ref _reads)[r];
         var snapshot = read.Key.Snapshot;
+        var codes = read.Key.Codes;
         try
         {
-            if (!snapshot.TryAddReference())
+            // The encodings borrow the points' snapshot, so a page of codes needs their reference alone.
+            if (codes is not null ? !codes.TryAddReference() : !snapshot.TryAddReference())
             {
                 // Every reference went back before the read took one: the copy is freed, and nothing asks for it.
                 read.Lost = true;
@@ -1315,14 +1373,31 @@ internal sealed class PointPages
                 try
                 {
                     TestRead?.Invoke(snapshot, read.Key.Page);
-                    var staging = _staging!;
-                    var ordered = staging.AsSpan(SourceOf(read.Source), read.Points);
-                    snapshot.ReadBlock((long)read.Key.Page * PagePoints, ordered);
-                    Place(ordered, staging.AsSpan(read.Destination, read.Count), read.Key.Block, read.Step, _owner.StepsPerHalving);
+                    var first = (long)read.Key.Page * PagePoints;
+                    if (codes is not null)
+                    {
+                        // The codes lie in the copy's order already: no sort source is read into.
+                        var staged = _codeStaging.AsSpan(read.Destination, read.Count);
+                        Place(codes.Read(first, read.Points), staged, read.Key.Block, read.Step, _owner.StepsPerHalving);
+                    }
+                    else
+                    {
+                        var staging = _staging!;
+                        var ordered = staging.AsSpan(SourceOf(read.Source), read.Points);
+                        snapshot.ReadBlock(first, ordered);
+                        Place(ordered, staging.AsSpan(read.Destination, read.Count), read.Key.Block, read.Step, _owner.StepsPerHalving);
+                    }
                 }
                 finally
                 {
-                    snapshot.Release();
+                    if (codes is not null)
+                    {
+                        codes.Release();
+                    }
+                    else
+                    {
+                        snapshot.Release();
+                    }
                 }
             }
         }
@@ -1383,12 +1458,13 @@ internal sealed class PointPages
         {
             if (_uploads[u].Slot == slot)
             {
-                _staged -= _uploads[u].Count;
+                _staged -= (long)_uploads[u].Count * _keys[slot]!.Value.PointBytes;
                 _uploads.RemoveAt(u);
             }
         }
 
-        _ = _slots.Remove(_keys[slot]!.Value);
+        var key = _keys[slot]!.Value;
+        _ = _slots.Remove(key);
         _keys[slot] = null;
         _lastFreed[slot] = _owner.Release();
         if (_lastUsed[slot] == _owner.Frame)
@@ -1396,14 +1472,26 @@ internal sealed class PointPages
             UsedThisFrame--;
         }
 
-        BytesInUse -= (long)_counts[slot] * PointBytes;
+        BytesInUse -= (long)_counts[slot] * key.PointBytes;
         _dropped.Add(slot);
     }
 
-    /// <summary>A page to send: its slot, where its points begin in the staging, and how many they are.</summary>
-    internal readonly record struct PointUpload(int Slot, int Offset, int Count);
+    /// <summary>
+    /// A page to send: its slot, where its points begin in the staging, how many they are, and whether they are the codes of
+    /// the points (<see cref="StagedCodes"/>) rather than the points (<see cref="Staged"/>).
+    /// </summary>
+    internal readonly record struct PointUpload(int Slot, int Offset, int Count, bool Codes = false);
 
-    private readonly record struct Key(SpatialSnapshot Snapshot, int Page, int Block);
+    // A page of points, or of the points' codes in a snapshot of encodings: a new snapshot of them is other pages, and the
+    // points' pages stay (design §5.1).
+    private readonly record struct Key(SpatialSnapshot Snapshot, int Page, int Block, PointEncodingSnapshot? Codes = null)
+    {
+        public int PointBytes => Codes is null ? PointPages.PointBytes : CodeBytes;
+
+        // Whether the page is of a snapshot given back: of the points, their codes included, or of the codes alone.
+        public bool Is(SpatialSnapshot? snapshot, PointEncodingSnapshot? codes) =>
+            codes is null ? ReferenceEquals(Snapshot, snapshot) : ReferenceEquals(Codes, codes);
+    }
 
     // A request refused for want of room (Ask): its page, the step it asked for, and what its read was for.
     private readonly record struct Refusal(Key Key, int Step, ReadKind Kind);
@@ -1465,8 +1553,10 @@ internal sealed class PointPages
         // The read's place among the reads.
         public int Index;
 
-        // Where the destination's points begin in the staging, after the sort sources.
-        public int Destination => (Sources * PagePoints) + (Unit * ReadUnit);
+        public bool OfCodes => Key.Codes is not null;
+
+        // Where the destination's points begin in the staging, after the sort sources; the staging of codes has none.
+        public int Destination => (OfCodes ? 0 : Sources * PagePoints) + (Unit * ReadUnit);
     }
 
     /// <summary>The pool's work of reading pages (design §8.1 "ページの読み出しの仕事"): a request a turn, before the builds' turns.</summary>

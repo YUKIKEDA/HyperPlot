@@ -25,8 +25,10 @@ using HyperPlot.Samples;
 //     x and y files of HyperPlot.DataPath's generate-points (DensityScene).
 //   <dir>/HyperPlot.E2E.exe category-density <count> <categories>: the scene of the
 //     composited densities of a split layer of row R3d1 instead, with no data file (CategoryDensityScene).
-//   <dir>/HyperPlot.E2E.exe depth-3d <time|order> ...: the scene of the lines and markers in three dimensions of row K1b
+//   <dir>/HyperPlot.E2E.exe depth-3d <time|passes|order> ...: the scene of the lines and markers in three dimensions of row K1b
 //     instead, with no data file (Depth3DScene).
+//   <dir>/HyperPlot.E2E.exe space-3d <line|point> <walk|face|half> ...: the engine's frames of a spec in three dimensions of row
+//     K1c instead, with no data file (Space3DScene).
 //   <dir>/HyperPlot.E2E.exe wheel-after-hover <labels> <hover frames> [cycles]: the wheel frame after hover frames of PR
 //     #511 instead, with no data file (WheelAfterHoverScene).
 //   <dir>/HyperPlot.E2E.exe hittest <folder for the data files> <count> <uniform|cluster> [reference seconds a line]
@@ -67,6 +69,8 @@ using HyperPlot.Samples;
 //     layer of many elements colored by a number of row R3e3 instead, with no data file (ElementsScene).
 //   <dir>/HyperPlot.E2E.exe rect-fill <rect|bar|row|errorbar> <number|one> <opaque|half> <count> <percent each> [seconds|step]:
 //     the large elements of row R3e5 instead, with no data file (RectFillScene).
+//   <dir>/HyperPlot.E2E.exe encoded-points <count> <plain|color|size|both|missing> <auto|points> [csv]: the layer colored and sized by
+//     numbers on the index path of row R3d2 instead, with no data file (EncodedPointsScene).
 //   <dir>/HyperPlot.E2E.exe groups <series> <rows a series> <runs|mixed|one|color> [frames]: the grouped lines of row R3g
 //     instead, with no data file (GroupScene).
 //   <dir>/HyperPlot.E2E.exe append <uniform|stored|points> [seconds] [rows an append] [full|width|rows]: requirement P-7's scene of
@@ -213,6 +217,13 @@ if (args.Length > 0 && args[0] == "segment-colors")
     return HyperPlot.E2E.SegmentColorsScene.Run(args.AsSpan(1));
 }
 
+if (args.Length > 0 && args[0] == "encoded-points")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.EncodedPointsScene.Run(args.AsSpan(1));
+}
+
 if (args.Length > 0 && args[0] == "elements")
 {
     using var own = Process.GetCurrentProcess();
@@ -232,6 +243,13 @@ if (args.Length > 0 && args[0] == "depth-3d")
     using var own = Process.GetCurrentProcess();
     own.PriorityClass = ProcessPriorityClass.High;
     return HyperPlot.E2E.Depth3DScene.Run(args.AsSpan(1));
+}
+
+if (args.Length > 0 && args[0] == "space-3d")
+{
+    using var own = Process.GetCurrentProcess();
+    own.PriorityClass = ProcessPriorityClass.High;
+    return HyperPlot.E2E.Space3DScene.Run(args.AsSpan(1));
 }
 
 if (args.Length > 0 && args[0] == "groups")

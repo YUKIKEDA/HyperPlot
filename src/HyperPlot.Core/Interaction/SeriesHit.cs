@@ -31,7 +31,10 @@ public enum HitMode
 /// </param>
 /// <param name="X">The row's x, in the data units of the layer's x scale.</param>
 /// <param name="Y">The row's y, in the data units of the layer's y scale.</param>
-/// <param name="Distance">The distance from the cursor to the point on the screen, in pixels.</param>
+/// <param name="Distance">
+/// The distance from the cursor to the point on the screen, in pixels; to the line itself for the nearest line of a layer
+/// with a Group, which a hover answers with by default (design §6.5).
+/// </param>
 /// <param name="Derived">Whether <paramref name="Row"/> is a row of a stat's derived table, which has no row of the plot's table.</param>
 /// <param name="Provisional">Whether the answer comes from indexes still being built (invariant 4): a later one may differ.</param>
 /// <param name="Count">
@@ -56,7 +59,8 @@ public readonly record struct SeriesHit(
 {
     /// <summary>
     /// Gets the mean of the color values of the elements drawn in a pixel of a density of elements (row R3e3), each weighted by
-    /// the area or the length it has there, or <see langword="null"/> for any other hit and for a layer in one color.
+    /// the area or the length it has there, or of the points of a bin of a density of points colored by a number (row R3d2);
+    /// <see langword="null"/> for any other hit and for a layer in one color.
     /// </summary>
     public double? MeanValue { get; init; }
 }

@@ -30,6 +30,13 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
     private ID3D11PixelShader* _pixelShader;
     private ID3D11PixelShader* _highlightPixelShader;
 
+    // The shaders of a run whose points have a color and a size of their own (row R3d2), and how its codes are read.
+    private ID3D11VertexShader* _encodedVertexShader;
+    private ID3D11VertexShader* _encodedPolarVertexShader;
+    private ID3D11PixelShader* _encodedPixelShader;
+    private ID3D11PixelShader* _encodedHighlightPixelShader;
+    private ID3D11Buffer* _codeConstants;
+
     // The pixel shader the last run bound since Bind, null before the first: another step binds its own between.
     private ID3D11PixelShader* _boundPixelShader;
     private ID3D11BlendState* _overBlend;
@@ -74,33 +81,14 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
     internal void Make()
     {
         var device = _backend.Device;
-        fixed (byte* code = Shaders.ResidentMarkerVS)
-        {
-            ID3D11VertexShader* shader;
-            _backend.Check(device->CreateVertexShader(code, (nuint)Shaders.ResidentMarkerVS.Length, null, &shader), "CreateVertexShader");
-            _vertexShader = shader;
-        }
-
-        fixed (byte* code = Shaders.PolarMarkerVS)
-        {
-            ID3D11VertexShader* shader;
-            _backend.Check(device->CreateVertexShader(code, (nuint)Shaders.PolarMarkerVS.Length, null, &shader), "CreateVertexShader");
-            _polarVertexShader = shader;
-        }
-
-        fixed (byte* code = Shaders.ResidentMarkerPS)
-        {
-            ID3D11PixelShader* shader;
-            _backend.Check(device->CreatePixelShader(code, (nuint)Shaders.ResidentMarkerPS.Length, null, &shader), "CreatePixelShader");
-            _pixelShader = shader;
-        }
-
-        fixed (byte* code = Shaders.ResidentHighlightPS)
-        {
-            ID3D11PixelShader* shader;
-            _backend.Check(device->CreatePixelShader(code, (nuint)Shaders.ResidentHighlightPS.Length, null, &shader), "CreatePixelShader");
-            _highlightPixelShader = shader;
-        }
+        _vertexShader = MakeVertexShader(Shaders.ResidentMarkerVS);
+        _polarVertexShader = MakeVertexShader(Shaders.PolarMarkerVS);
+        _encodedVertexShader = MakeVertexShader(Shaders.EncodedMarkerVS);
+        _encodedPolarVertexShader = MakeVertexShader(Shaders.EncodedPolarMarkerVS);
+        _pixelShader = MakePixelShader(Shaders.ResidentMarkerPS);
+        _highlightPixelShader = MakePixelShader(Shaders.ResidentHighlightPS);
+        _encodedPixelShader = MakePixelShader(Shaders.EncodedMarkerPS);
+        _encodedHighlightPixelShader = MakePixelShader(Shaders.EncodedHighlightPS);
 
         // Color over the target, premultiplied, as the other markers (design §5.3).
         var blend = default(D3D11_BLEND_DESC);
@@ -140,6 +128,9 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         ID3D11Buffer* buffer;
         _backend.Check(device->CreateBuffer(&constants, null, &buffer), "CreateBuffer");
         _constants = buffer;
+        constants.ByteWidth = (uint)sizeof(CodeConstants);
+        _backend.Check(device->CreateBuffer(&constants, null, &buffer), "CreateBuffer");
+        _codeConstants = buffer;
         (_cellCapacity, _turnCapacity) = (0, 0);
     }
 
@@ -161,9 +152,14 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         Release(ref _cells);
         Release(ref _turnView);
         Release(ref _turns);
+        Release(ref _codeConstants);
         Release(ref _constants);
         Release(ref _rasterizer);
         Release(ref _overBlend);
+        Release(ref _encodedHighlightPixelShader);
+        Release(ref _encodedPixelShader);
+        Release(ref _encodedPolarVertexShader);
+        Release(ref _encodedVertexShader);
         Release(ref _highlightPixelShader);
         Release(ref _pixelShader);
         Release(ref _polarVertexShader);
@@ -200,43 +196,56 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
             }
 
             ReleasePage(upload.Slot);
-            var points = pages.Staged(upload);
-            var description = new D3D11_BUFFER_DESC
+            if (upload.Codes)
             {
-                ByteWidth = (uint)(points.Length * sizeof(ResidentPoint)),
-                Usage = D3D11_USAGE.D3D11_USAGE_IMMUTABLE,
-                BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
-                MiscFlags = (uint)D3D11_RESOURCE_MISC_FLAG.D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
-                StructureByteStride = (uint)sizeof(ResidentPoint),
-            };
-            ID3D11Buffer* buffer;
-
-            // The span bounds the bytes the device copies: ByteWidth is its length.
-            fixed (ResidentPoint* data = points)
-            {
-                var initial = new D3D11_SUBRESOURCE_DATA { pSysMem = data };
-                _backend.Check(_backend.Device->CreateBuffer(&description, &initial, &buffer), "CreateBuffer");
+                MakePage(upload.Slot, pages.StagedCodes(upload));
             }
-
-            var view = new D3D11_SHADER_RESOURCE_VIEW_DESC
+            else
             {
-                Format = DXGI_FORMAT.DXGI_FORMAT_UNKNOWN,
-                ViewDimension = D3D_SRV_DIMENSION.D3D11_SRV_DIMENSION_BUFFER,
-            };
-            view.Buffer.FirstElement = 0;
-            view.Buffer.NumElements = (uint)points.Length;
-            ID3D11ShaderResourceView* resourceView;
-            var result = _backend.Device->CreateShaderResourceView((ID3D11Resource*)buffer, &view, &resourceView);
-            if (result.FAILED)
-            {
-                // The buffer has no owner yet.
-                _ = buffer->Release();
+                MakePage(upload.Slot, pages.Staged(upload));
             }
-
-            _backend.Check(result, "CreateShaderResourceView");
-            _pages[upload.Slot] = (nint)buffer;
-            _pageViews[upload.Slot] = (nint)resourceView;
         }
+    }
+
+    // Makes the buffer of a page, of its points or of their codes, and the view a run reads it through.
+    private void MakePage<T>(int slot, ReadOnlySpan<T> points)
+        where T : unmanaged
+    {
+        var description = new D3D11_BUFFER_DESC
+        {
+            ByteWidth = (uint)(points.Length * sizeof(T)),
+            Usage = D3D11_USAGE.D3D11_USAGE_IMMUTABLE,
+            BindFlags = (uint)D3D11_BIND_FLAG.D3D11_BIND_SHADER_RESOURCE,
+            MiscFlags = (uint)D3D11_RESOURCE_MISC_FLAG.D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
+            StructureByteStride = (uint)sizeof(T),
+        };
+        ID3D11Buffer* buffer;
+
+        // The span bounds the bytes the device copies: ByteWidth is its length.
+        fixed (T* data = points)
+        {
+            var initial = new D3D11_SUBRESOURCE_DATA { pSysMem = data };
+            _backend.Check(_backend.Device->CreateBuffer(&description, &initial, &buffer), "CreateBuffer");
+        }
+
+        var view = new D3D11_SHADER_RESOURCE_VIEW_DESC
+        {
+            Format = DXGI_FORMAT.DXGI_FORMAT_UNKNOWN,
+            ViewDimension = D3D_SRV_DIMENSION.D3D11_SRV_DIMENSION_BUFFER,
+        };
+        view.Buffer.FirstElement = 0;
+        view.Buffer.NumElements = (uint)points.Length;
+        ID3D11ShaderResourceView* resourceView;
+        var result = _backend.Device->CreateShaderResourceView((ID3D11Resource*)buffer, &view, &resourceView);
+        if (result.FAILED)
+        {
+            // The buffer has no owner yet.
+            _ = buffer->Release();
+        }
+
+        _backend.Check(result, "CreateShaderResourceView");
+        _pages[slot] = (nint)buffer;
+        _pageViews[slot] = (nint)resourceView;
     }
 
     /// <summary>
@@ -321,6 +330,12 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
 
         // The pixel shader reads the run's look from the same constants.
         context->PSSetConstantBuffers(1, 1, &constants);
+
+        // Where a run finds its points' colors and sizes, and the table the colors are in (row R3d2).
+        var codeConstants = _codeConstants;
+        context->VSSetConstantBuffers(2, 1, &codeConstants);
+        var colorTables = _backend.ColorTables;
+        context->VSSetShaderResources(8, 1, &colorTables);
         var cellView = _cellView;
         context->VSSetShaderResources(2, 1, &cellView);
         var turnView = _turnView;
@@ -345,7 +360,7 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
     /// </summary>
     internal void Draw(D3D11RenderTarget target, in ResidentMarkerRun run)
     {
-        if ((uint)run.Slot >= (uint)_pageViews.Length || _pageViews[run.Slot] == 0 || run.Count <= 0)
+        if (!HoldsPage(run.Slot) || run.Count <= 0 || (run.Codes.Drawn && !HoldsPage(run.Codes.Slot)))
         {
             return;
         }
@@ -361,7 +376,11 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         var context = _backend.Context;
 
         // The runs of a panel share their highlight, so a list switches at most once a panel (design §6.4).
-        var pixelShader = run.Highlight == 0 ? _pixelShader : _highlightPixelShader;
+        var encoded = run.Codes.Drawn;
+        var pixelShader =
+            run.Highlight == 0 ? (encoded ? _encodedPixelShader : _pixelShader)
+            : encoded ? _encodedHighlightPixelShader
+            : _highlightPixelShader;
         if (pixelShader != _boundPixelShader)
         {
             context->PSSetShader(pixelShader, null, 0);
@@ -371,7 +390,7 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
 
         // A polar run maps its centers on its circle, through the table of its (L, Start, σ).
         var polar = run.Polar.Length > 0;
-        var vertexShader = polar ? _polarVertexShader : _vertexShader;
+        var vertexShader = VertexShaderOf(polar, encoded);
         if (vertexShader != _boundVertexShader)
         {
             context->VSSetShader(vertexShader, null, 0);
@@ -387,6 +406,25 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         context->RSSetScissorRects(1, &scissor);
         var pageView = (ID3D11ShaderResourceView*)_pageViews[run.Slot];
         context->VSSetShaderResources(1, 1, &pageView);
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (encoded)
+        {
+            var codes = run.Codes;
+            var codeView = (ID3D11ShaderResourceView*)_pageViews[codes.Slot];
+            context->VSSetShaderResources(7, 1, &codeView);
+            _backend.Check(context->Map((ID3D11Resource*)_codeConstants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
+            *(CodeConstants*)mapped.pData = new CodeConstants
+            {
+                First = (uint)codes.First,
+                Table = codes.Table,
+                Reverse = codes.Reverse ? 1u : 0u,
+                Opacity = codes.Opacity,
+                Least = codes.Least,
+                Step = (codes.Greatest - codes.Least) / (PointCode.GreatestSize - 1),
+            };
+            context->Unmap((ID3D11Resource*)_codeConstants, 0);
+        }
+
         var values = new RunConstants
         {
             InverseSize = new Vector2(1f / width, 1f / height),
@@ -414,7 +452,6 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
             values.PolarTurns = (uint)circle.Turns;
         }
 
-        D3D11_MAPPED_SUBRESOURCE mapped;
         _backend.Check(context->Map((ID3D11Resource*)_constants, 0, D3D11_MAP.D3D11_MAP_WRITE_DISCARD, 0, &mapped), "Map");
         *(RunConstants*)mapped.pData = values;
         context->Unmap((ID3D11Resource*)_constants, 0);
@@ -442,7 +479,10 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         try
         {
             // A geometry shader made from a vertex shader's bytecode streams that shader's outputs: here its CENTER.
-            var code = polar ? Shaders.PolarMarkerVS : Shaders.ResidentMarkerVS;
+            var code =
+                run.Codes.Drawn ? (polar ? Shaders.EncodedPolarMarkerVS : Shaders.EncodedMarkerVS)
+                : polar ? Shaders.PolarMarkerVS
+                : Shaders.ResidentMarkerVS;
             var name = "CENTER\0"u8;
             uint stride = (uint)sizeof(Vector2);
             fixed (byte* semantic = name)
@@ -551,7 +591,36 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         context->VSSetShaderResources(4, 1, &noView);
         context->VSSetShaderResources(5, 1, &noView);
         context->VSSetShaderResources(6, 1, &noView);
+        context->VSSetShaderResources(7, 1, &noView);
+        context->VSSetShaderResources(8, 1, &noView);
         context->OMSetRenderTargets(0, null, null);
+    }
+
+    private bool HoldsPage(int slot) => (uint)slot < (uint)_pageViews.Length && _pageViews[slot] != 0;
+
+    private ID3D11VertexShader* VertexShaderOf(bool polar, bool encoded) =>
+        encoded ? (polar ? _encodedPolarVertexShader : _encodedVertexShader)
+        : polar ? _polarVertexShader
+        : _vertexShader;
+
+    private ID3D11VertexShader* MakeVertexShader(ReadOnlySpan<byte> bytes)
+    {
+        fixed (byte* code = bytes)
+        {
+            ID3D11VertexShader* shader;
+            _backend.Check(_backend.Device->CreateVertexShader(code, (nuint)bytes.Length, null, &shader), "CreateVertexShader");
+            return shader;
+        }
+    }
+
+    private ID3D11PixelShader* MakePixelShader(ReadOnlySpan<byte> bytes)
+    {
+        fixed (byte* code = bytes)
+        {
+            ID3D11PixelShader* shader;
+            _backend.Check(_backend.Device->CreatePixelShader(code, (nuint)bytes.Length, null, &shader), "CreatePixelShader");
+            return shader;
+        }
     }
 
     // The pixel shader the context holds, as a test reads it: not the one this pipeline means to have bound.
@@ -563,6 +632,8 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         var kind =
             bound == _pixelShader ? ResidentPixelShader.Plain
             : bound == _highlightPixelShader ? ResidentPixelShader.Highlight
+            : bound == _encodedPixelShader ? ResidentPixelShader.Encoded
+            : bound == _encodedHighlightPixelShader ? ResidentPixelShader.EncodedHighlight
             : ResidentPixelShader.Other;
         if (bound != null)
         {
@@ -701,6 +772,19 @@ internal sealed unsafe class D3D11ResidentMarkerPipeline
         public Vector2 Padding;
     }
 
+    /// <summary>The <c>ResidentCodes</c> constant buffer of Markers.hlsl, 32 bytes (row R3d2).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CodeConstants
+    {
+        public uint First;
+        public int Table;
+        public uint Reverse;
+        public float Opacity;
+        public float Least;
+        public float Step;
+        public Vector2 Unused;
+    }
+
     /// <summary>A table of the directions of a polar circle on the GPU, and the circle it is of (row R3e2).</summary>
     private sealed class PolarTable
     {
@@ -743,6 +827,12 @@ internal enum ResidentPixelShader
 
     /// <summary>The shader of a run with a highlight, which multiplies the share the depth carries.</summary>
     Highlight,
+
+    /// <summary>The shader of a run whose points have a color and a size of their own, with no highlight (row R3d2).</summary>
+    Encoded,
+
+    /// <summary>The shader of such a run with a highlight.</summary>
+    EncodedHighlight,
 }
 
 /// <summary>A resident point as a page holds it: x and y in units of 2^-32 of its cell's extent, and its cell in the run's cells.</summary>

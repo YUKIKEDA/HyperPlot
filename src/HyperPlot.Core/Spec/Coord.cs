@@ -2,7 +2,7 @@ namespace HyperPlot;
 
 /// <summary>
 /// The base of a coordinate system: how the scales' two positions are placed on the panel (design §4.1, §4.4):
-/// <see cref="CartesianCoordSpec"/> or <see cref="PolarCoordSpec"/>.
+/// <see cref="CartesianCoordSpec"/>, <see cref="PolarCoordSpec"/>, or <see cref="Cartesian3DCoordSpec"/>.
 /// </summary>
 public abstract record CoordSpec : SpecNode
 {
@@ -77,6 +77,38 @@ public enum PolarTheta
     Y,
 }
 
+/// <summary>
+/// The three-dimensional cartesian coordinate system (design §13.2, row K1): x, y, and z along the sides of a box that a
+/// camera looks at, z up. The z scale is <see cref="PlotSpec.ScaleZ"/>.
+/// </summary>
+/// <remarks>
+/// It takes point and line layers with a Z, of at most 131,072 rows each, in one panel or in the panels of a facet, which
+/// share the camera. A flip, secondary axes, a position other than the identity, a stat, annotations, and a
+/// <see cref="CustomLayerSpec"/> throw <see cref="ArgumentException"/> when the plot is compiled.
+/// </remarks>
+public sealed record Cartesian3DCoordSpec : CoordSpec
+{
+    /// <summary>Gets where the box is looked at from: <see cref="Camera3D.Default"/>, the isometric view, by default.</summary>
+    public Camera3D Camera { get; init; } = Camera3D.Default;
+
+    /// <summary>
+    /// Gets the ratio of the box's sides along x, y, and z: each finite and greater than 0, a cube by default. Only the
+    /// ratio counts: a box of any ratio fits in the same sphere, so it neither leaves the panel nor changes the camera.
+    /// </summary>
+    public (double X, double Y, double Z) BoxRatio { get; init; } = (1, 1, 1);
+
+    /// <summary>Throws unless the members are in range (design §4.8): a spec made with <c>with</c> is checked when it is drawn.</summary>
+    /// <exception cref="ArgumentException">A side of <see cref="BoxRatio"/> is not finite or not greater than 0.</exception>
+    internal void Validate()
+    {
+        var (x, y, z) = BoxRatio;
+        if (!(x > 0 && y > 0 && z > 0 && double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z)))
+        {
+            throw new ArgumentException($"The 3D coordinate system's BoxRatio is {x} : {y} : {z}; each side is finite and greater than 0.");
+        }
+    }
+}
+
 /// <summary>Makes the coordinate systems of a plot (design §4.4).</summary>
 public static class Coord
 {
@@ -84,6 +116,15 @@ public static class Coord
     /// <param name="flip">Whether the x data runs on the left axis and the y data on the bottom axis.</param>
     /// <returns>The coordinate system.</returns>
     public static CartesianCoordSpec Cartesian(bool flip = false) => new() { Flip = flip };
+
+    /// <summary>Returns the three-dimensional cartesian coordinate system (row K1), seen from <see cref="Camera3D.Default"/>.</summary>
+    /// <returns>The coordinate system.</returns>
+    public static Cartesian3DCoordSpec Cartesian3D() => new();
+
+    /// <summary>Returns the three-dimensional cartesian coordinate system (row K1).</summary>
+    /// <param name="camera">Where the box is looked at from.</param>
+    /// <returns>The coordinate system.</returns>
+    public static Cartesian3DCoordSpec Cartesian3D(Camera3D camera) => new() { Camera = camera };
 
     /// <summary>Returns the polar coordinate system (row G11).</summary>
     /// <param name="theta">The data axis that runs around the circle.</param>

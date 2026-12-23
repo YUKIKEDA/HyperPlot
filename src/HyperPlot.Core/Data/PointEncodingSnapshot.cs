@@ -20,6 +20,7 @@ internal sealed class PointEncodingSnapshot : IndexSnapshot
         _owner = owner;
         _versions = [];
         Map = map;
+        ColorMap = map with { Size = null, SizeTransform = null };
     }
 
     /// <summary>Initializes a new instance of the <see cref="PointEncodingSnapshot"/> class, which takes the codes and the tiles from a build.</summary>
@@ -31,6 +32,7 @@ internal sealed class PointEncodingSnapshot : IndexSnapshot
         _owner = owner;
         _versions = build.Versions;
         Map = build.Map;
+        ColorMap = Map with { Size = null, SizeTransform = null };
         IsFull = true;
         var totals = build.Join();
         DrawnCount = totals.Drawn;
@@ -64,8 +66,14 @@ internal sealed class PointEncodingSnapshot : IndexSnapshot
     /// </summary>
     public double? MeanSquaredDiameter { get; }
 
-    /// <summary>Gets the tiles of the means of the color values, or <see langword="null"/> without a color column and before the first build ends.</summary>
+    /// <summary>
+    /// Gets the tiles of the means of the color values, or, without a color column, those of the counts of the drawn points.
+    /// <see langword="null"/> before the first build ends, and without a color column when every point is drawn.
+    /// </summary>
     public MeanTiles? Means { get; }
+
+    /// <summary>Gets the map of the color alone, which takes a mean to its color.</summary>
+    public PointEncodingMap ColorMap { get; }
 
     /// <summary>Gets the bytes of the codes.</summary>
     public long CodeBytes => _codes?.ByteCount ?? 0;

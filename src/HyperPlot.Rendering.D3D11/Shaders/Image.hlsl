@@ -279,3 +279,41 @@ float4 DensityZeroPS() : SV_Target
 {
     return 0;
 }
+
+// The density of a layer whose points take their colors from numbers (design §5.5.2 "数の色の層の密度", row R3d2). A texel
+// holds both what a bin is drawn by, in the 4 bytes of an RGBA texel: the count's float32 with its low 8 bits replaced by the
+// place of the mean's color in the color table, and its sign by the bit that a reversed scale adds (PointCode in Core).
+
+float4 MeanTexel(Image image, float2 texel, out float count)
+{
+    uint4 parts = (uint4)round(Colors.Load(Face(int2(floor(image.SampleOrigin + texel * image.SampleScale)), image.Slice)) * 255);
+    count = asfloat((parts.y << 8) | (parts.z << 16) | ((parts.w & 0x7F) << 24));
+    uint index = (image.Flags & 32) != 0 ? 255 - parts.x + (parts.w >> 7) : parts.x;
+    return Tables.Load(int3(index, image.Table, 0));
+}
+
+// The mean's color, at the opacity of the count's place under the top: that of a layer in one color, whose ramp of 256
+// colors goes from transparent to its own (DensityMath.Ramp).
+float4 MeanPS(ImageVertex input) : SV_Target
+{
+    Image image = Instances[input.Instance];
+    float count;
+    float4 color = MeanTexel(image, input.Texel, count);
+    if (!(count > 0))
+    {
+        return 0;
+    }
+
+    float t = Forward(count, (image.Flags >> 2) & 3, image.Constant) / image.High;
+    float alpha = color.a * (t >= 0 ? min(floor(t * 256), 255) / 255 : 0);
+    return float4(color.rgb, 1) * (alpha * image.Opacity * (Holds(image.Highlight, input.Position.xy) ? 1 : Faded));
+}
+
+// An addition to the density sums (DensityAddPS) whose every bin has a color of its own.
+float4 MeanAddPS(ImageVertex input) : SV_Target
+{
+    Image image = Instances[input.Instance];
+    float count;
+    float4 color = MeanTexel(image, input.Texel, count);
+    return float4(color.rgb, 1) * (count * image.Opacity);
+}

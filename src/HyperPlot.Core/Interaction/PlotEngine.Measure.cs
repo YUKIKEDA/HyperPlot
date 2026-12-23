@@ -47,7 +47,7 @@ public sealed partial class PlotEngine
     /// <exception cref="ArgumentNullException"><paramref name="measurement"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The measurement's panel is not drawn.</exception>
     /// <exception cref="ArgumentException">
-    /// The measurement is not a <see cref="Measurement2D"/>, its panel is polar, its points or range are not finite or
+    /// The measurement is not a <see cref="Measurement2D"/>, its panel is polar or three-dimensional, its points or range are not finite or
     /// reversed, or its range, or the distance between its points along an axis, is not a finite double (design §4.8).
     /// </exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame, or the call comes from another thread.</exception>
@@ -68,6 +68,7 @@ public sealed partial class PlotEngine
             );
         }
 
+        ThrowIfSpace(measurement.Panel, "measurement", nameof(measurement));
         if (!Measurement2D.Measurable(flat))
         {
             throw new ArgumentException(

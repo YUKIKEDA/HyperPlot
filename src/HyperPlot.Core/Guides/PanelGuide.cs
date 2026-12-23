@@ -11,12 +11,12 @@ internal sealed class PanelGuide
 {
     public PanelGuide(TextEngine text)
     {
-        foreach (var axis in (ReadOnlySpan<TickAxis>)[OwnX, OwnY, OwnX2, OwnY2])
+        foreach (var axis in (ReadOnlySpan<TickAxis>)[OwnX, OwnY, OwnX2, OwnY2, OwnZ])
         {
             axis.Text = text;
         }
 
-        (X, Y, X2, Y2) = (OwnX, OwnY, OwnX2, OwnY2);
+        (X, Y, X2, Y2, Z) = (OwnX, OwnY, OwnX2, OwnY2, OwnZ);
     }
 
     /// <summary>Gets or sets the axes of the panel over a view, as the flags of <see cref="PanelDomains.Viewed"/> (rows I1a, I1b).</summary>
@@ -34,6 +34,9 @@ internal sealed class PanelGuide
     /// <summary>Gets or sets the ticks of y's second axis.</summary>
     public TickAxis Y2 { get; set; }
 
+    /// <summary>Gets or sets the ticks of z (row K1): the panel's own, or the first panel's when the panels share z.</summary>
+    public TickAxis Z { get; set; }
+
     /// <summary>Gets the panel's own ticks of x, which a free x chooses.</summary>
     public TickAxis OwnX { get; } = new();
 
@@ -45,6 +48,9 @@ internal sealed class PanelGuide
 
     /// <summary>Gets the panel's own ticks of y's second axis.</summary>
     public TickAxis OwnY2 { get; } = new();
+
+    /// <summary>Gets the panel's own ticks of z (row K1).</summary>
+    public TickAxis OwnZ { get; } = new();
 
     /// <summary>Gets the transform of x's secondary axis of a transform (row G6a): the user's after the primary's.</summary>
     public SecondaryTransform SecondaryX { get; } = new();
@@ -88,6 +94,9 @@ internal sealed class PanelGuide
 
     /// <summary>Gets or sets the panel's polar transform, or null when it is not polar (row G11).</summary>
     public PolarTransform? Polar { get; set; }
+
+    /// <summary>Gets or sets where the panel's axis box stands, or null when the panel is not three-dimensional (row K1).</summary>
+    public BoxPlacement3D? Box { get; set; }
 
     /// <summary>Gets or sets the band of the angle's labels outside the circle (design §4.6); 0 when not polar.</summary>
     public int ThetaBand { get; set; }

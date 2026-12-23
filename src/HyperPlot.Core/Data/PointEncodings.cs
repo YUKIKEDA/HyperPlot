@@ -164,7 +164,8 @@ internal sealed class PointEncodings : WorkerIndex<PointEncodingSnapshot, PointE
         switch (job)
         {
             case PointEncodingJob.EndWrite:
-                if (_color is not null)
+                // A layer without a color column needs tiles only when its density tiles count points that are not drawn.
+                if (_color is not null || build.Join().Drawn < Points.PointCount)
                 {
                     build.Means = MakeMeans(build);
                 }
@@ -173,6 +174,7 @@ internal sealed class PointEncodings : WorkerIndex<PointEncodingSnapshot, PointE
             case PointEncodingJob.EndMeanLevel:
                 return NextLevel(build);
             default:
+                build.Means?.FindLargest(build);
                 if (Publish(new PointEncodingSnapshot(this, build), unlessFull: false))
                 {
                     End(build, Density);
@@ -222,8 +224,9 @@ internal sealed class PointEncodings : WorkerIndex<PointEncodingSnapshot, PointE
         // values.
         var index = Points.Index;
         var rows = Math.Max(0, index.Input.Rows.EndIn(index.X.Length) - index.Input.Rows.Start);
-        var sourceBytes = rows * (index.RowBytes + (_color is UniformColumn || _color == index.X || _color == index.Y ? 0L : _color!.KeyBytes));
-        return new MeanBuilder(Points, _color!, build, _tuning.RowsPerUnit, (long)Math.Floor(_tuning.TotalShare * sourceBytes));
+        var sourceBytes =
+            rows * (index.RowBytes + (_color is null or UniformColumn || _color == index.X || _color == index.Y ? 0L : _color.KeyBytes));
+        return new MeanBuilder(Points, _color, build, _tuning.RowsPerUnit, (long)Math.Floor(_tuning.TotalShare * sourceBytes));
     }
 
     // Writes the codes of a unit's points: their values are read at the rows they came from, and mapped a unit at a time.

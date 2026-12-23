@@ -37,6 +37,12 @@ internal sealed unsafe class D3D11Line3DPipeline(D3D11Backend backend, D3D11Dept
     /// <summary>Gets the capacity of the segment buffer, for the tests of its growth.</summary>
     internal int SegmentCapacity => _segments.Capacity;
 
+    /// <summary>
+    /// Gets or sets a hook of the measurements, called around the passes of a solid polyline: with 0 before the coverage, and
+    /// with 1 to 4 after the coverage, the color, the zero, and the depth. The frame does not set it.
+    /// </summary>
+    internal Action<int>? TestPassed { get; set; }
+
     internal void Make()
     {
         _segmentVs = states.MakeVertexShader(Shaders.Segment3DVS);
@@ -158,6 +164,7 @@ internal sealed unsafe class D3D11Line3DPipeline(D3D11Backend backend, D3D11Dept
             DrawSegments(line, masked ? _segmentDepthPs : _roundDepthPs);
             DrawPieces(line, _pieceDepthPs);
             context->OMSetDepthStencilState(states.None, 0);
+            TestPassed?.Invoke(4);
         }
     }
 
@@ -182,10 +189,12 @@ internal sealed unsafe class D3D11Line3DPipeline(D3D11Backend backend, D3D11Dept
         var colorTarget = target.View;
 
         // 1. The coverage of every segment that nothing nearer hides.
+        TestPassed?.Invoke(0);
         context->OMSetRenderTargets(1, &coverageTarget, tests ? target.DepthView : null);
         context->OMSetDepthStencilState(tests ? states.TestLessEqual : states.None, 0);
         context->OMSetBlendState(_maxBlend, null, 0xFFFFFFFF);
         DrawSegments(line, tests ? _coverageDepthPs : _coveragePs);
+        TestPassed?.Invoke(1);
 
         // 2. The color once, over the target. A texture leaves the output before it is read, and the reverse.
         context->OMSetRenderTargets(1, &colorTarget, null);
@@ -195,6 +204,7 @@ internal sealed unsafe class D3D11Line3DPipeline(D3D11Backend backend, D3D11Dept
         context->PSSetShader(_colorPs, null, 0);
         context->PSSetShaderResources(0, 1, &coverageView);
         context->Draw(4, 0);
+        TestPassed?.Invoke(2);
 
         // 3. Zero back over the same box, for the next polyline.
         context->PSSetShaderResources(0, 1, &noView);
@@ -202,6 +212,7 @@ internal sealed unsafe class D3D11Line3DPipeline(D3D11Backend backend, D3D11Dept
         context->OMSetBlendState(_writeBlend, null, 0xFFFFFFFF);
         context->PSSetShader(_zeroPs, null, 0);
         context->Draw(4, 0);
+        TestPassed?.Invoke(3);
     }
 
     private void DrawMasked(D3D11RenderTarget target, in PolylineRecord line, bool tests)

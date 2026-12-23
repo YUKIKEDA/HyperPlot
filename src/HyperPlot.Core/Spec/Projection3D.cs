@@ -2,9 +2,9 @@ namespace HyperPlot;
 
 /// <summary>
 /// How a <see cref="Camera3D"/> projects the axis box (design §13.2): in perspective, with a field of view, or
-/// orthographic. The default value is orthographic. Internal until row K1c, which brings the spec that takes it.
+/// orthographic. The default value is orthographic.
 /// </summary>
-internal readonly record struct Projection3D
+public readonly record struct Projection3D
 {
     private Projection3D(double fieldOfView) => FieldOfView = fieldOfView;
 

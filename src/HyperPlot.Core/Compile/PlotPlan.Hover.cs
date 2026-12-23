@@ -176,11 +176,6 @@ internal sealed partial class PlotPlan
     }
 
     /// <summary>
-    /// Writes a hover's default tooltip (design §6.5, Issue #347 Decision 4): a line a hit, "name: x, y", the name the layer's
-    /// label or its geom, the values in the format of their axes' tick labels; a line feed between two. Returns the characters
-    /// written, as many as fit. Allocates nothing.
-    /// </summary>
-    /// <summary>
     /// Returns a value of the scale space in data units (row I4b): through the axis's transform's inverse, else as it is.
     /// </summary>
     internal double DataValue(bool ofX, long origin, double difference)
@@ -305,6 +300,12 @@ internal sealed partial class PlotPlan
         }
     }
 
+    /// <summary>
+    /// Writes a hover's default tooltip (design §6.5, Issue #347 Decision 4): a line a hit, "name: x, y", the name the layer's
+    /// label or its geom, the values in the format of their axes' tick labels; a line feed between two. A layer split into
+    /// series adds its categories' names, "name (color, group): x, y" (Issue #840 Decisions 15 and 18). Returns the characters
+    /// written, as many as fit. Allocates nothing.
+    /// </summary>
     internal int WriteTooltip(ReadOnlySpan<SeriesHit> hits, Span<char> destination)
     {
         var written = 0;
@@ -340,6 +341,21 @@ internal sealed partial class PlotPlan
                     written += Append(" of ", destination[written..]);
                     written += Append(stat, destination[written..]);
                 }
+            }
+
+            var plans = _panels[hit.Panel].Layers;
+            var (color, group) = hit.Layer < plans.Length ? plans[hit.Layer].HitNames(hit.Series) : default;
+            if (color is not null || group is not null)
+            {
+                written += Append(" (", destination[written..]);
+                written += Append(color, destination[written..]);
+                if (color is not null && group is not null)
+                {
+                    written += Append(", ", destination[written..]);
+                }
+
+                written += Append(group, destination[written..]);
+                written += Append(")", destination[written..]);
             }
 
             var guide = _guides.PanelAt(hit.Panel);

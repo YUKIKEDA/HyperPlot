@@ -248,6 +248,8 @@ internal abstract class LayerPlan
     private static LayerPlan CreatePlain(LayerSpec spec, PlanBuild build, RowRange rows) =>
         spec switch
         {
+            LineLayerSpec { Z: not null } line => new Line3DPlan(line, rows),
+            PointLayerSpec { Z: not null } point => new Point3DPlan(point, rows),
             { Indexed: true } and not PointLayerSpec => new IndexedElementPlan(spec, build, rows),
             LineLayerSpec { X.Column: CategoricalColumn } line => new CategoryLinePlan(line, rows),
             LineLayerSpec line => new LinePlan(line, build, rows),
@@ -399,8 +401,9 @@ internal abstract class LayerPlan
                 CheckReference(data, buffer[c], index, ofX ? "x channel" : "y channel");
 
                 // Categories go on x of bars, text, error bars, vertical rules, lines, steps, and points only (design §4.2, rows
-                // G7b, G8, G5a, R3e1); never on y, which a flip draws (Issue #504 Decision 3).
-                if (buffer[c].Column is CategoricalColumn && !(ofX && TakesCategories(layer)))
+                // G7b, G8, G5a, R3e1); never on y, which a flip draws (Issue #504 Decision 3). In three dimensions a flip draws
+                // nothing, and every axis takes them (requirement K-1).
+                if (buffer[c].Column is CategoricalColumn && !(ofX && TakesCategories(layer)) && ZOf(layer) is null)
                 {
                     throw new ArgumentException(
                         $"The {(ofX ? "x" : "y")} column \"{data.GetName(buffer[c].Index)}\" of layer {index} is a CategoricalColumn; categories go on x of bars, text, error bars, vertical rules, lines, steps, and points only, and a flip puts them up the side (a {layer.GetType().Name} here)."
@@ -409,10 +412,11 @@ internal abstract class LayerPlan
             }
         }
 
+        CheckZ(data, layer, index);
         switch (layer)
         {
             case LineLayerSpec l:
-                if (!NoY(l))
+                if (!NoY(l) && l.Z is null)
                 {
                     CheckStored(data, l.Y, index, "a line's Y");
                 }
@@ -503,6 +507,32 @@ internal abstract class LayerPlan
         ValidateGroup(data, layer, index);
         ValidatePosition(layer, index);
         ValidateStat(layer, index);
+    }
+
+    /// <summary>Returns the Z of a layer (design §13.2, row K1), or null for a layer without one.</summary>
+    public static ColumnRef? ZOf(LayerSpec layer) =>
+        layer switch
+        {
+            PointLayerSpec p => p.Z,
+            LineLayerSpec l => l.Z,
+            _ => null,
+        };
+
+    /// <summary>Throws unless a layer's Z, if it has one, is a column of the table, and its rows are at most 131,072 (Issue #509 Decision 1).</summary>
+    private static void CheckZ(DataTable data, LayerSpec layer, int index)
+    {
+        if (ZOf(layer) is not { } z)
+        {
+            return;
+        }
+
+        CheckReference(data, z, index, "z channel");
+        if (z.Column.Length > MaxElements)
+        {
+            throw new ArgumentException(
+                $"Layer {index} has {z.Column.Length} rows and a Z; a layer in three dimensions has at most {MaxElements} (design §13.2). Row {(layer is PointLayerSpec ? "K2 draws larger point layers" : "K3 draws larger line layers")}."
+            );
+        }
     }
 
     /// <summary>Returns whether a geom takes categories on x (design §4.2, rows G7b, G8, G5a, R3e1).</summary>
@@ -1016,6 +1046,12 @@ internal abstract class LayerPlan
             return true;
         }
 
+        // A Z is read as X and Y are, and one that comes or goes changes the layer's plan (row K1).
+        if (ZOf(before) != ZOf(after))
+        {
+            return true;
+        }
+
         // A layer put on the other scale is mapped and extracted by it (design §4.8, row G6a).
         if (before.SecondaryX != after.SecondaryX || before.SecondaryY != after.SecondaryY)
         {
@@ -1215,6 +1251,12 @@ internal abstract class LayerPlan
     internal virtual Color HitColor(int series) => SeriesColor;
 
     /// <summary>
+    /// Returns the names of the categories a series of the layer's hits was split by, for the hover's tooltip (design §6.5,
+    /// Issue #840 Decisions 15 and 18): its color's and its Group's, each null when it has none. Allocates nothing.
+    /// </summary>
+    internal virtual (string? Color, string? Group) HitNames(int series) => default;
+
+    /// <summary>
     /// Returns the pixel along a hit's x is drawn at (row I2c): where a hover marks it. The x's pixel by default; a dodged bar
     /// adds its place, and a layer over categories takes its category's band (Issue #355 Decision 5).
     /// </summary>
@@ -1297,6 +1339,15 @@ internal abstract class LayerPlan
 
     /// <summary>Adds the layer's ranges on one axis (design §4.2).</summary>
     public abstract void AddRanges(RangeSink sink, bool ofX, DataTable data);
+
+    /// <summary>
+    /// Gets a value indicating whether the layer's panel has pixel columns, over which M4 extracts its batch (design §4.8):
+    /// false in three dimensions (row K1).
+    /// </summary>
+    public bool HasPixelColumns => ZOf(Spec) is null;
+
+    /// <summary>Adds the layer's ranges on z (design §13.2, row K1). Nothing for a layer without a Z.</summary>
+    public virtual void AddRangesZ(RangeSink sink, DataTable data) { }
 
     /// <summary>
     /// Adds a column's range over the layer's rows (design §5.5.3, row G6b): the whole column's statistics, or the range of its
@@ -1431,6 +1482,12 @@ internal abstract class LayerPlan
     /// layer on the index path chooses its drawing by, for all its parts, those of every facet panel too. Nothing for others.
     /// </summary>
     internal virtual void Scan(RecordContext context) { }
+
+    /// <summary>
+    /// Has the encodings of the layer's points made for the scales (design §5.5.2 "行 R3d2 のエンコードの列"), and returns
+    /// whether they are there: at once for a layer that has none.
+    /// </summary>
+    internal virtual bool PollEncodings(ColorScale? colors, SizeScale? sizes) => true;
 
     /// <summary>
     /// Takes the last frame's scan as this frame's, for a plot that does not change and keeps its list (design §5.5.2 "予算",
@@ -1745,20 +1802,6 @@ internal abstract class LayerPlan
         if (rows <= MaxElements)
         {
             return;
-        }
-
-        if (point.SizeBy is not null)
-        {
-            throw new InvalidOperationException(
-                $"Layer {index} has {rows} points sized one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d sizes the points of a larger layer."
-            );
-        }
-
-        if (point.ColorBy is { Column: not CategoricalColumn })
-        {
-            throw new InvalidOperationException(
-                $"Layer {index} has {rows} points colored one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d colors the points of a larger layer."
-            );
         }
 
         // The index is built over the stored values of both columns, or over the numbers of a categorical x (row R3e1).
@@ -2095,6 +2138,9 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     /// </summary>
     public PointBudget Budget => Images.PointBudget;
 
+    /// <summary>Gets the panel's box in three dimensions, which the layers with a Z record with (design §13.2, row K1).</summary>
+    public required PanelSpace3D Space { get; init; }
+
     /// <summary>Gets or sets the number of the plot in its figure, 0 for a plot alone (design §5.5.2 "替える順").</summary>
     public int Plot { get; set; }
 
@@ -2230,6 +2276,13 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
         XOrigin = x.Transform is null ? x.Domain.Origin : 0;
         YOrigin = y.Transform is null ? y.Domain.Origin : 0;
     }
+
+    /// <summary>
+    /// Begins a panel in three dimensions (design §13.2, row K1): its layers map their values through <see cref="Space"/>, and
+    /// the axes of two dimensions stay those of the last panel, which such a layer does not read.
+    /// </summary>
+    public void BeginSpace(float scale, (int Left, int Top, int Width, int Height) panel) =>
+        (Scale, Flipped, Panel, Polar, _pendingSectors) = (scale, false, panel, false, 0);
 
     /// <summary>Sets the M4 batch of the layer about to be recorded (row G6a): the batch of its pair of scales.</summary>
     public void Use(M4Batch layerBatch) => Batch = layerBatch;

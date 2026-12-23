@@ -14,6 +14,7 @@ internal sealed class StatsWork<T> : PoolWork
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _next;
     private int _remaining;
+    private WorkFault _fault;
 
     internal StatsWork(PlotWorkerPool pool, Column<T> column)
     {
@@ -50,14 +51,14 @@ internal sealed class StatsWork<T> : PoolWork
         }
         catch (Exception exception)
         {
-            // A failed chunk ends the work; the statistics of that chunk are computed when first read instead.
-            _completion.TrySetException(exception);
+            // A failed chunk fails the work once the others are done; its statistics are computed when first read instead.
+            _fault.Keep(exception);
         }
 
         if (Interlocked.Decrement(ref _remaining) == 0)
         {
             _pool.Unregister(this);
-            _completion.TrySetResult();
+            _fault.End(_completion);
         }
     }
 }

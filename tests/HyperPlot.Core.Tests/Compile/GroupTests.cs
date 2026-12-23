@@ -518,6 +518,110 @@ public sealed class GroupTests
         });
     }
 
+    /// <summary>
+    /// A grouped line in three dimensions is a line a group (design §13.2, row K1): the z goes with the x and the y when the
+    /// rows are gathered, its axis learns the rows of the groups, and a new version of it is drawn.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 5 groups of 40 rows of seeded x, y, and z with some NaN in z; the rows in runs, in runs with rows of no group between
+    ///   them, mixed row by row, or mixed with every 6th row of no group. The rows of no group hold a z of 1,000, the others'
+    ///   lie in [0, 1]. Learned domains.
+    ///
+    /// Steps:
+    /// - Render the grouped line, and one line a group over arrays of its rows alone. Then halve half of the z values of the
+    ///   wrapped array, invalidate the column, and render both again.
+    ///
+    /// Expected:
+    /// - The same segments and the same number of lines, both times; the segments differ between the two times.
+    /// </remarks>
+    [Theory]
+    [InlineData("runs")]
+    [InlineData("gaps")]
+    [InlineData("mixed")]
+    [InlineData("missing")]
+    public void Group_InThreeDimensions_RecordsAsALayerASeries(string order)
+    {
+        const int Groups = 5;
+        const int Rows = 40;
+        var random = new Random(866);
+        var group = new List<int>();
+        for (var i = 0; i < Groups * Rows; i++)
+        {
+            group.Add(order is "runs" or "gaps" ? i / Rows : (i * 7) % Groups);
+            if ((order == "gaps" && i % Rows == Rows - 1) || (order == "missing" && i % 6 == 5))
+            {
+                group.Add(-1);
+            }
+        }
+
+        double[] xs = [.. group.Select(_ => random.NextDouble())];
+        double[] ys = [.. group.Select(_ => random.NextDouble())];
+        double[] zs =
+        [
+            .. group.Select(
+                (g, i) =>
+                    g < 0 ? 1000
+                    : i % 17 == 3 ? double.NaN
+                    : random.NextDouble()
+            ),
+        ];
+        using var x = Column.Wrap(xs);
+        using var y = Column.Wrap(ys);
+        using var z = Column.Wrap(zs);
+        var names = Column.Categorical([.. group.Select(g => g < 0 ? null : $"g{g}")]);
+        var table = DataTable.Create().Add("x", x).Add("y", y).Add("z", z).Add("g", names).Build();
+        var spec = Plot.Create(table)
+            .Line(table.Col<double>("x"), table.Col<double>("y"), table.Col<double>("z"), l => l.Group(table.Cat("g")))
+            .Coord(Coord.Cartesian3D())
+            .Theme(TestPlans.Bare)
+            .Build();
+        using var pool = new PlotWorkerPool(2);
+        using var plan = TestPlans.Create(pool, Size, Size);
+        var first = Same();
+        for (var i = 0; i < zs.Length; i += 2)
+        {
+            zs[i] = group[i] < 0 ? zs[i] : zs[i] / 2;
+        }
+
+        z.Invalidate();
+        Assert.NotEqual(first, Same());
+
+        // Renders both and returns the segments, once they are found to be the same.
+        Segment3DRecord[] Same()
+        {
+            var list = plan.Render(spec);
+            Segment3DRecord[] actual = [.. list.Segments3D];
+            var lines = list.Polylines3D.Length;
+            Assert.IsType<GroupPlan>(Assert.Single(plan.Layers));
+
+            var owned = new List<Column<double>>();
+            var parts = DataTable.Create();
+            for (var g = 0; g < Groups; g++)
+            {
+                foreach (var (name, values) in new[] { ("x", xs), ("y", ys), ("z", zs) })
+                {
+                    owned.Add(Column.Wrap(values.Where((_, i) => group[i] == g).ToArray()));
+                    parts = parts.Add($"{name}{g}", owned[^1]);
+                }
+            }
+
+            var own = parts.Build();
+            var builder = Plot.Create(own).Coord(Coord.Cartesian3D()).Theme(TestPlans.Bare);
+            for (var g = 0; g < Groups; g++)
+            {
+                builder = builder.Line(own.Col<double>($"x{g}"), own.Col<double>($"y{g}"), own.Col<double>($"z{g}"));
+            }
+
+            using var reference = TestPlans.Create(pool, Size, Size);
+            var expected = reference.Render(builder.Build());
+            Assert.Equal(expected.Segments3D.ToArray(), actual);
+            Assert.Equal(expected.Polylines3D.Length, lines);
+            owned.ForEach(c => c.Dispose());
+            return actual;
+        }
+    }
+
     private static PlotEngine Drawn(PlotSpec spec) => Drawn(spec, out _);
 
     private static PlotEngine Drawn(PlotSpec spec, out NullBackend backend)

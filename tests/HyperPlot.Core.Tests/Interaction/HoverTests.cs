@@ -39,7 +39,7 @@ public sealed class HoverTests
         var binding = Assert.Single(f.Engine.Bindings, b => b.Gesture.Kind == InputGestureKind.Move);
         var tool = Assert.IsType<HoverTool>(binding.Tool);
         Assert.Equal((ModifierKeys.None, HitAreaKind.Panel), (binding.Modifiers, binding.Areas));
-        Assert.Equal((HitMode.X, 8f, HoverCrosshair.Vertical, true, true), (tool.Mode, tool.Radius, tool.Crosshair, tool.Markers, tool.Tooltip));
+        Assert.Equal(((HitMode?)null, 8f, HoverCrosshair.Vertical, true, true), (tool.Mode, tool.Radius, tool.Crosshair, tool.Markers, tool.Tooltip));
         Assert.Null(tool.TooltipFormat);
         var changes = 0;
         f.Engine.HoverChanged += () => changes++;

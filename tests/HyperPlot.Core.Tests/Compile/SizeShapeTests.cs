@@ -72,8 +72,8 @@ public sealed class SizeShapeTests
     /// Expected:
     /// - ArgumentException: a categorical SizeBy, a numeric ShapeBy, a default reference, another table's column, 7
     ///   categories, two layers whose shape columns' categories differ, a scale with a range of 0, a null inner scale,
-    ///   no shapes, a shape twice. ArgumentNullException: null shapes. InvalidOperationException naming row R3d: SizeBy on
-    ///   131,073 rows. 6 categories, a SizeBy of 131,072 rows, and a ShapeBy of 131,073 rows render.
+    ///   no shapes, a shape twice. ArgumentNullException: null shapes. 6 categories, a SizeBy of 131,072 rows and of
+    ///   131,073 (row R3d2), and a ShapeBy of 131,073 rows render.
     /// </remarks>
     [Fact]
     public void Validate_RefusesWhatTheChannelsDoNotDraw()
@@ -127,10 +127,15 @@ public sealed class SizeShapeTests
         };
         Fails<ArgumentException>(Spec(small, smallPoint) with { ScaleSize = Scale.Size() with { RangeMin = 0 } });
         Fails<ArgumentNullException>(Spec(small, smallPoint) with { ScaleSize = Scale.Size() with { Scale = null! } });
-        var refused = Assert.Throws<InvalidOperationException>(() => plan.Render(Spec(table, point with { SizeBy = table.Col<double>("x") })));
-        Assert.Contains("R3d", refused.Message, StringComparison.Ordinal);
 
         Assert.Equal(LayerPlan.MaxElements, plan.Render(Spec(small, smallPoint)).Markers.Length - plan.Guides.SizeRows);
+        Assert.Equal(
+            Over,
+            plan.Render(Spec(table, point with { SizeBy = table.Col<double>("x") }))
+                .ResidentRuns.ToArray()
+                .Where(r => r.Codes.Drawn)
+                .Sum(r => r.Count)
+        );
         Assert.Equal(
             Over,
             plan.Render(Spec(table, point with { ShapeBy = table.Cat("six").ToColumnRef() })).ResidentRuns.ToArray().Sum(r => r.Count)

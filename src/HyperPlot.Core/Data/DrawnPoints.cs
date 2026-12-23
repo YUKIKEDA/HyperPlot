@@ -20,6 +20,11 @@ internal readonly struct DrawnPoints
     private readonly long _inverse;
     private readonly int _kept;
 
+    // The points' codes, in whose order the copy is, and the radii of the sizes in physical pixels (row R3d2).
+    private readonly PointEncodingSnapshot? _codes;
+    private readonly double _least;
+    private readonly double _greatest;
+
     /// <summary>Initializes a new instance of the <see cref="DrawnPoints"/> struct.</summary>
     /// <param name="count">The points of the copy.</param>
     /// <param name="block">The points of a block (<see cref="PointPages.BlockPoints"/>).</param>
@@ -32,12 +37,37 @@ internal readonly struct DrawnPoints
         _kept = PointPages.Kept(block, step, perHalving);
     }
 
-    /// <summary>Gets a value indicating whether some points are not drawn: the step is above 0.</summary>
-    public bool Thins => _step > 0;
+    /// <summary>Initializes a new instance of the <see cref="DrawnPoints"/> struct of points with a color or a size of their own (row R3d2).</summary>
+    /// <param name="drawn">The points of the copy drawn at the layer's step.</param>
+    /// <param name="codes">The points' codes, which the caller borrows: a point of no color or no size is not drawn.</param>
+    /// <param name="least">The radius of the least size, in physical pixels.</param>
+    /// <param name="greatest">The radius of the greatest size.</param>
+    public DrawnPoints(in DrawnPoints drawn, PointEncodingSnapshot codes, double least, double greatest)
+    {
+        this = drawn;
+        (_codes, _least, _greatest) = (codes, least, greatest);
+    }
+
+    /// <summary>Gets a value indicating whether some points may not be drawn: the step is above 0, or the points have codes.</summary>
+    public bool Thins => _step > 0 || _codes is not null;
+
+    /// <summary>Gets a value indicating whether the points have a size of their own.</summary>
+    public bool Sized => _greatest > _least;
+
+    /// <summary>
+    /// Returns how much less than the greatest the radius of a drawn point is: 0 where every point has one size, which is
+    /// then the greatest.
+    /// </summary>
+    public double Shortfall(long position) => Sized ? _greatest - PointCode.DiameterOf(_codes!.Read(position, 1)[0], _least, _greatest) : 0;
 
     /// <summary>Returns whether the point at a position of the copy is drawn.</summary>
     public bool Draws(long position)
     {
+        if (_codes is not null && !PointCode.IsDrawn(_codes.Read(position, 1)[0]))
+        {
+            return false;
+        }
+
         if (_step == 0)
         {
             return true;
@@ -54,11 +84,14 @@ internal readonly struct DrawnPoints
     }
 
     /// <summary>Returns the first position from a first one up to an end, the end excluded, whose point is drawn; −1 for none.</summary>
-    public long First(long first, long end)
+    /// <param name="first">The first position.</param>
+    /// <param name="end">The end.</param>
+    /// <param name="most">The greatest shortfall of the radius (<see cref="Shortfall"/>) to take.</param>
+    public long First(long first, long end, double most = double.PositiveInfinity)
     {
         for (var position = first; position < end; position++)
         {
-            if (Draws(position))
+            if (Draws(position) && (!Sized || Shortfall(position) <= most))
             {
                 return position;
             }

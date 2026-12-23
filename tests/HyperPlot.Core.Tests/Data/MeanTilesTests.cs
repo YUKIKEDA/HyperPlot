@@ -114,6 +114,9 @@ public sealed class MeanTilesTests
             }
 
             Assert.True(tiles >= 5 && levels.Count >= 2, $"{tiles} tiles on {levels.Count} levels.");
+
+            // Where some point is not drawn, 257 largest counts of 8 B a tile too: of its 256 blocks and of the tile.
+            bytes += kind is "missing" or "sizes" or "marker" ? 257 * 8 * tiles : 0;
             Assert.Equal(bytes, means.ByteCount);
             Assert.False(means.TryGetTile(ulong.MaxValue, 3, out _));
         }
@@ -190,34 +193,41 @@ public sealed class MeanTilesTests
     /// - 20,000 nested points: 480,000 B of x, y, and the color column, all of doubles. The means have tiles on 3 levels or more
     ///   without a limit.
     /// - Shares that leave room for the first level alone, for all the levels but the last, for all of them, for all of them
-    ///   without the last byte, and for none. They are computed from the bytes of each level: 16 B and 65,536 B a tile.
-    /// - The same with a value in 7 NaN, where a tile has 16,384 counts more, whose width is taken
-    ///   from the largest bin of the density tile; and with a uniform column as the color,
-    ///   which stores nothing, so that the source is 320,000 B.
+    ///   without the last byte, and for less than the first level. They are computed from the bytes of each level: 16 B and
+    ///   65,536 B a tile.
+    /// - The same with a value in 7 NaN, where a tile has 16,384 counts more, whose width is taken from the largest bin of the
+    ///   density tile, and 2,056 B of largest counts whether it stays or not; with a uniform column as the color, which stores
+    ///   nothing; and with the layer's own x or y as the color, which P-8 counts once: the source of these three is 320,000 B.
     ///
     /// Steps:
     /// - Make the encodings with each share.
     ///
     /// Expected:
     /// - The means have every tile of the levels that fit and no other, StoppedLevel is the first level left out or −1, and
-    ///   the table, the density tiles, and the means fit the share.
+    ///   the table, the density tiles, and the means fit the share, but the first level stays whatever the share: the color of
+    ///   every bin comes from it at least.
     /// - The tiles that stay are the same as without a limit.
     /// </remarks>
     [Theory]
     [InlineData("plain")]
     [InlineData("missing")]
     [InlineData("uniform")]
+    [InlineData("x")]
+    [InlineData("y")]
     public void Tiles_PastTheShareOfTheSource_LeaveOutTheDeepestLevels(string kind)
     {
         const int Count = 20_000;
         var (xs, ys) = SpatialData.Nested(Count, seed: 33, depth: 2);
         var random = new Random(33);
-        Column column =
-            kind == "uniform"
-                ? Column.Uniform(0.0, 1.0, Count)
-                : Column.Wrap(xs.Select((_, i) => kind == "missing" && i % 7 == 0 ? double.NaN : random.NextDouble()).ToArray());
-        using var owned = column as IDisposable;
+        using var own = Column.Wrap(xs.Select((_, i) => kind == "missing" && i % 7 == 0 ? double.NaN : random.NextDouble()).ToArray());
         using var rig = new EncodingRig(xs, ys);
+        var column = kind switch
+        {
+            "uniform" => Column.Uniform(0.0, 1.0, Count),
+            "x" => rig.Index.X,
+            "y" => rig.Index.Y,
+            _ => own,
+        };
         var input = new PointEncodingInput(column, null, PointEncodingMap.Of(EncodingRig.ColorsOf(Scale.Sequential(), 0, 1), null));
         var points = rig.Points;
         var perLevel = new SortedDictionary<int, (int Tiles, long Bytes)>();
@@ -234,9 +244,10 @@ public sealed class MeanTilesTests
         }
 
         Assert.True(perLevel.Count >= 3, $"The tiles are on {perLevel.Count} levels.");
-        long source = Count * (kind == "uniform" ? 16 : 24);
+        long source = Count * (kind is "plain" or "missing" ? 24 : 16);
         var first = perLevel[0].Bytes;
-        var fixedBytes = (points.Rows.Length * 32L) + points.Tiles!.ByteCount;
+        var largest = kind == "missing" ? 257 * 8 * points.Tiles!.TileCount : 0;
+        var fixedBytes = (points.Rows.Length * 32L) + points.Tiles!.ByteCount + largest;
         var all = rig.Build(input).Acquire();
         Assert.Equal(points.Tiles.TileCount, all.Means!.TileCount);
 
@@ -247,7 +258,7 @@ public sealed class MeanTilesTests
             (total - perLevel.Values.Last().Bytes, perLevel.Count - 1),
             (total, perLevel.Count),
             (total - 1, perLevel.Count - 1),
-            (first - 1, 0),
+            (first - 1, 1),
         ];
         foreach (var (bytes, levels) in budgets)
         {
@@ -256,7 +267,10 @@ public sealed class MeanTilesTests
             var capped = rig.Build(input, tuning).Acquire();
             Assert.Equal(perLevel.Values.Take(levels).Sum(level => level.Tiles), capped.Means!.TileCount);
             Assert.Equal(levels == perLevel.Count ? -1 : levels, capped.Means.StoppedLevel);
-            Assert.True(capped.Means.ByteCount <= bytes, $"The means take {capped.Means.ByteCount} B of {bytes} B.");
+            Assert.True(
+                capped.Means.ByteCount - largest <= Math.Max(first, bytes),
+                $"The means take {capped.Means.ByteCount - largest} B of {bytes} B."
+            );
             foreach (var row in points.Rows)
             {
                 var stays = points.Tiles.TryGetTile(row.Code, row.Level, out _) && row.Level < levels;

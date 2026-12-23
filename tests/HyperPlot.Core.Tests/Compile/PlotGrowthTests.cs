@@ -198,22 +198,26 @@ public sealed class PlotGrowthTests
     /// <remarks>
     /// Preconditions:
     /// - An engine that does not wait and a pool of 1 thread; a line, and beside it points, points drawn as a density in a
-    ///   color map, rects, segments, bars colored by a number, or a moving average, of 100,000 or 200,000 rows, drawn until the
-    ///   frame is not provisional.
+    ///   color map, points colored and sized by a number, rects, segments, bars colored by a number, or a moving average, of
+    ///   100,000 or 200,000 rows, drawn until the frame is not provisional.
     ///
     /// Steps:
-    /// - Append 50,000 rows; draw one frame; append 1,000 more; draw until a frame is not provisional.
+    /// - Append 50,000 rows; draw one frame; append 1,000 more; draw until a frame is not provisional. The clock of the cache
+    ///   moves 10 s a frame for points of a number, past the 5 s after which a layer is replaced without all it draws.
     ///
     /// Expected:
     /// - The first frame is provisional, its line has the new rows, and the other layer the old. The last has all the rows in
     ///   both layers, on the index path for points and elements past the limit. It equals a table built whole where the layer
-    ///   is not on the index path; a density of points has the rows and the top of the scale of one built whole, and elements
+    ///   is not on the index path; points past the limit colored and sized by a number are drawn so in every frame, first by the
+    ///   scales of the rows before and at last by those of all the rows (row R3d2); a density of points has the rows and the top of the scale of one built whole, and elements
     ///   the same commands and the same choice between elements and a density.
     /// </remarks>
     [Theory]
     [InlineData("point", 100_000)]
     [InlineData("point", 200_000)]
     [InlineData("density", 200_000)]
+    [InlineData("number point", 100_000)]
+    [InlineData("number point", 200_000)]
     [InlineData("rect", 100_000)]
     [InlineData("rect", 200_000)]
     [InlineData("segment", 100_000)]
@@ -224,7 +228,9 @@ public sealed class PlotGrowthTests
         var data = new Data(start + 51_000, nan: false);
         using var pool = new PlotWorkerPool(1);
         using var table = Data.Create(stored: true);
-        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        var (backend, time) = (new NullBackend(), new ManualTime());
+        backend.Images.Tick.Time = time;
+        using var engine = new PlotEngine(backend, 200, 100, 1, pool);
         data.AppendTo(table, start, stored: true);
         engine.SetPlot(Beside(table.Table, geom));
         Settle(engine);
@@ -236,9 +242,25 @@ public sealed class PlotGrowthTests
         Assert.Equal((start + 50_000, start), Rows(engine));
 
         data.AppendTo(table, data.Length, stored: true);
-        Settle(engine);
+        Settle(engine, () =>
+        {
+            time.Advance(TimeSpan.FromSeconds(geom == "number point" ? 10 : 0));
+            Assert.True(
+                geom != "number point" || engine.Plan!.Layers[1] is not IndexedPointPlan { Codes: null },
+                "a frame drew the points in one color and one size"
+            );
+        });
         Assert.Equal((data.Length, data.Length), Rows(engine));
-        if (geom == "point")
+        if (geom == "number point")
+        {
+            using var whole = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+            whole.SetPlot(Beside(data.Whole(data.Length, stored: true), geom));
+            Settle(whole);
+            var (grown, expected) = ((IndexedPointPlan)engine.Plan!.Layers[1], (IndexedPointPlan)whole.Plan!.Layers[1]);
+            Assert.Equal(expected.Codes!.Map, grown.Codes!.Map);
+            Assert.Equal(expected.Codes.Read(0, 60_000).ToArray(), grown.Codes.Read(0, 60_000).ToArray());
+        }
+        else if (geom == "point")
         {
             Assert.True(engine.Plan!.Layers[1] is IndexedPointPlan, "points past the limit are on the index path");
         }
@@ -278,21 +300,24 @@ public sealed class PlotGrowthTests
     /// <remarks>
     /// Preconditions:
     /// - An engine that does not wait and a pool of 1 thread; a line, and beside it rects, segments, or bars colored by a number,
-    ///   of 100,000 rows, or points, raw or as a density, of 1,000,000 rows, whose pages take 4 frames to send. Drawn
-    ///   until the frame is not provisional.
+    ///   of 100,000 rows, or points, raw or as a density, of 1,000,000 rows, whose pages take 4 frames to send; also points
+    ///   colored and sized by a number, whose scales have domains given (row R3d2). Drawn until the frame is not provisional.
     ///
     /// Steps:
     /// - Append 2,000 rows before every second frame, the elements past 131,072, until the layer was replaced 6 times.
     ///
     /// Expected:
-    /// - Every frame draws the layer: thousands of elements, or images, or as many resident points as the layer has rows; the
-    ///   density with every tile sent. The layer's rows never go down, and it is replaced each time by one of more rows.
+    /// - Every frame draws the layer: thousands of elements, or images, or as many resident points as the layer has rows, with
+    ///   the pages of their codes; the density with every tile sent. Points of a number are always drawn by it. The layer's
+    ///   rows never go down, and it is replaced each time by one of more rows.
     /// - The density does not guard the wait before the replacement: its few tiles at this size are all sent in the first frame
     ///   that asks for them, so it is whole without the wait too.
     /// </remarks>
     [Theory]
     [InlineData("raw point")]
     [InlineData("density")]
+    [InlineData("raw number point")]
+    [InlineData("number density")]
     [InlineData("wide rect")]
     [InlineData("segment")]
     [InlineData("number bar")]
@@ -302,9 +327,12 @@ public sealed class PlotGrowthTests
         using var pool = new PlotWorkerPool(1);
         using var table = Data.Create(stored: true);
         using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
-        var rows = geom is "raw point" or "density" ? 1_000_000 : 100_000;
+        var byNumber = geom is "raw number point" or "number density";
+        var rows = byNumber || geom is "raw point" or "density" ? 1_000_000 : 100_000;
         data.AppendTo(table, rows, stored: true);
-        engine.SetPlot(Beside(table.Table, geom));
+        var spec = Beside(table.Table, geom);
+        var domain = Scale.Linear().WithDomain(-1_000, 1_000);
+        engine.SetPlot(byNumber ? spec with { ScaleColor = Scale.Sequential(ColorMaps.Viridis, domain), ScaleSize = Scale.Size(domain) } : spec);
         Settle(engine);
         var (replaced, drawn, frames) = (0, engine.Plan!.Layers[1], 0);
         Eventually.True(
@@ -326,6 +354,7 @@ public sealed class PlotGrowthTests
                     list.Images.Length > 0 || (layer is IndexedPointPlan ? points >= length : elements > 50_000),
                     $"frame {frames}, replaced {replaced} times: {elements} elements, {points} points of {length}"
                 );
+                Assert.True(!byNumber || layer is IndexedPointPlan { Codes: not null }, "a frame drew the points in one color and one size");
                 Assert.True(geom is not "density" || layer.HasDrawing, $"frame {frames}, replaced {replaced} times: tiles are missing");
                 if (!ReferenceEquals(layer, drawn))
                 {
@@ -431,6 +460,67 @@ public sealed class PlotGrowthTests
             "five replacements"
         );
         Assert.True(rows < data.Length, "the table still grew at the last replacement");
+    }
+
+    /// <summary>
+    /// A point layer made again whose colors cannot be made fails at once, not after the time a layer waits for what it
+    /// draws, and is made again for the next rows (design §4.8 "伸びる表").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait, on a clock that stands still; a line, and beside it 200,000 points colored by a number
+    ///   through a user's transform with a domain given, settled.
+    ///
+    /// Steps:
+    /// - Have the transform throw on the workers, append 2,000 rows, and draw until a failure is told. Then have it map again,
+    ///   append 2,000 more, and draw until a frame is not provisional.
+    ///
+    /// Expected:
+    /// - WorkFailed occurs once, for layer 1, with the transform's exception, though no time passed. The line has every row at
+    ///   each step, and at last the points too, in their colors.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_ColorsOfTheNewRowsFail_FailsTheLayerAtOnce()
+    {
+        var data = new Data(204_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        var backend = new NullBackend();
+        backend.Images.Tick.Time = new ManualTime();
+        using var engine = new PlotEngine(backend, 200, 100, 1, pool);
+        List<WorkFailure> failures = [];
+        engine.WorkFailed += (in WorkFailure failure) => failures.Add(failure);
+        var transform = new FailsOffThread(Environment.CurrentManagedThreadId);
+        data.AppendTo(table, 200_000, stored: true);
+        var spec = Beside(table.Table, "raw number point");
+        var scale = Scale.Transform(transform) with { Domain = (-1_000, 1_000) };
+        engine.SetPlot(spec with { ScaleColor = Scale.Sequential(ColorMaps.Viridis, scale) });
+        Settle(engine);
+        Assert.Empty(failures);
+
+        transform.Fails = true;
+        data.AppendTo(table, 202_000, stored: true);
+        Eventually.True(
+            () =>
+            {
+                engine.RenderFrame();
+                backend.Images.Sent();
+                return failures.Count > 0;
+            },
+            "the failure"
+        );
+        var failed = Assert.Single(failures);
+        Assert.Equal(1, failed.Layer);
+        Assert.Equal("The colors' transform.", Assert.IsType<InvalidOperationException>(failed.Exception).Message);
+        Assert.Equal(202_000, Rows(engine).Line);
+
+        transform.Fails = false;
+        data.AppendTo(table, data.Length, stored: true);
+        Settle(engine);
+        Assert.Single(failures);
+        Assert.Equal((data.Length, data.Length), Rows(engine));
+        Assert.Equal(data.Length, Points(engine.Plan!.List));
+        Assert.True(engine.Plan.Layers[1] is IndexedPointPlan { Codes: not null });
     }
 
     /// <summary>
@@ -672,23 +762,24 @@ public sealed class PlotGrowthTests
     private static (long Line, long Layer) Rows(PlotEngine engine) =>
         (engine.Plan!.Layers[0].Columns[0].Length, engine.Plan.Layers[1].Columns[0].Length);
 
-    // The points of the pages that are there: a run without a slot draws nothing.
+    // The points of the pages that are there: a run without a slot, or without one for its codes, draws nothing.
     private static long Points(RenderList list)
     {
         var points = 0L;
         foreach (ref readonly var run in list.ResidentRuns)
         {
-            points += run.Slot < 0 ? 0 : run.Count;
+            points += run.Slot < 0 || run.Codes is { Drawn: true, Slot: < 0 } ? 0 : run.Count;
         }
 
         return points;
     }
 
-    private static void Settle(PlotEngine engine) =>
+    private static void Settle(PlotEngine engine, Action? after = null) =>
         Eventually.True(
             () =>
             {
                 engine.RenderFrame();
+                after?.Invoke();
                 engine.Plan!.Images.Sent();
                 return !engine.IsProvisional;
             },
@@ -726,7 +817,10 @@ public sealed class PlotGrowthTests
                 "bar" => plot.Bar(x, a),
                 "error" => plot.ErrorBar(x, a, b),
                 "point" => plot.Point(x, a),
+                "number point" => plot.Point(x, a, p => p.ColorBy(b).SizeBy(b)),
                 "raw point" => plot.Point(x, a, p => p.Draw(PointDraw.Points)),
+                "raw number point" => plot.Point(x, a, p => p.Draw(PointDraw.Points).ColorBy(b).SizeBy(b)),
+                "number density" => plot.Point(x, a, p => p.Draw(PointDraw.Density).ColorBy(b).SizeBy(b)),
                 "density" => plot.Point(x, a, p => p.Draw(PointDraw.Density).Density(map: ColorMaps.Viridis)),
                 "uniform point" => plot.Point(table.Col<double>("x"), a),
                 "rule" => plot.VRule(x),
@@ -739,6 +833,30 @@ public sealed class PlotGrowthTests
                 _ => throw new ArgumentOutOfRangeException(nameof(geom), geom, null),
             }
         ).Build();
+    }
+
+    /// <summary>The identity, which throws on every thread but one while it is told to: the workers' calls fail.</summary>
+    private sealed class FailsOffThread(int thread) : IScale
+    {
+        private volatile bool _fails;
+
+        public bool Fails
+        {
+            get => _fails;
+            set => _fails = value;
+        }
+
+        public void Forward(ReadOnlySpan<double> values, Span<double> destination)
+        {
+            if (_fails && Environment.CurrentManagedThreadId != thread)
+            {
+                throw new InvalidOperationException("The colors' transform.");
+            }
+
+            values.CopyTo(destination);
+        }
+
+        public void Inverse(ReadOnlySpan<double> values, Span<double> destination) => values.CopyTo(destination);
     }
 
     /// <summary>The rows of the tests: x evenly spaced, t with uneven steps and repeats, a and b waves of other periods.</summary>
