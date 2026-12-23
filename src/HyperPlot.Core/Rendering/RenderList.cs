@@ -8,7 +8,7 @@ namespace HyperPlot.Rendering;
 /// the order they were recorded, so a later command lies over an earlier one.
 /// </summary>
 /// <remarks>One thread at a time uses a list. After the buffers have grown to a frame's size, recording allocates nothing.</remarks>
-public sealed class RenderList
+public sealed partial class RenderList
 {
     private PolylineRecord[] _polylines = new PolylineRecord[4];
     private SegmentRecord[] _segments = new SegmentRecord[256];
@@ -126,7 +126,10 @@ public sealed class RenderList
     /// <summary>Gets the words of the lassos' masks of <see cref="Highlights"/>: bit i of a word is the pixel of its column i to the right.</summary>
     internal ReadOnlySpan<uint> HighlightMasks => _highlightMasks.AsSpan(0, _highlightMaskCount);
 
-    /// <summary>Removes every command and resets the clip to the whole target. Keeps the buffers.</summary>
+    /// <summary>
+    /// Removes every command, and resets the clip to the whole target and the transform to none (<see cref="SetTransform"/>).
+    /// Keeps the buffers.
+    /// </summary>
     public void Clear()
     {
         _polylineCount = 0;
@@ -151,6 +154,7 @@ public sealed class RenderList
         _highlightMaskCount = 0;
         _commandCount = 0;
         _clip = ClipRect.All;
+        Clear3D();
     }
 
     /// <summary>
@@ -775,30 +779,7 @@ public sealed class RenderList
         in MarkerStyle style
     )
     {
-        if (!colors.IsEmpty && colors.Length != centers.Length)
-        {
-            throw new ArgumentException("There is one color for each center, or none.", nameof(colors));
-        }
-
-        if (!sizes.IsEmpty && sizes.Length != centers.Length)
-        {
-            throw new ArgumentException("There is one size for each center, or none.", nameof(sizes));
-        }
-
-        if (!shapes.IsEmpty && shapes.Length != centers.Length)
-        {
-            throw new ArgumentException("There is one shape for each center, or none.", nameof(shapes));
-        }
-
-        // Before any marker is recorded, so that a call that throws records nothing.
-        foreach (var shape in shapes)
-        {
-            if (!MarkerStyle.IsShape(shape))
-            {
-                throw new ArgumentOutOfRangeException(nameof(shapes), shape, "A shape is a named MarkerShape value.");
-            }
-        }
-
+        ValidateMarkerSpans(centers.Length, colors, sizes, shapes);
         AddMarkers(centers, colors, sizes, shapes, style);
     }
 
@@ -1037,16 +1018,37 @@ public sealed class RenderList
             color.A / 255f
         );
 
-    /// <summary>Records the markers: an empty span of colors, sizes, or shapes takes the style's value. The shapes are named values.</summary>
-    private void AddMarkers(
-        ReadOnlySpan<Vector2> centers,
-        ReadOnlySpan<Color> colors,
-        ReadOnlySpan<float> sizes,
-        ReadOnlySpan<MarkerShape> shapes,
-        in MarkerStyle style
-    )
+    /// <summary>Throws unless each span is empty or as long as the centers, and each shape is a named value.</summary>
+    private static void ValidateMarkerSpans(int count, ReadOnlySpan<Color> colors, ReadOnlySpan<float> sizes, ReadOnlySpan<MarkerShape> shapes)
     {
-        if (sizes.IsEmpty && (!float.IsFinite(style.Size) || style.Size <= 0))
+        if (!colors.IsEmpty && colors.Length != count)
+        {
+            throw new ArgumentException("There is one color for each center, or none.", nameof(colors));
+        }
+
+        if (!sizes.IsEmpty && sizes.Length != count)
+        {
+            throw new ArgumentException("There is one size for each center, or none.", nameof(sizes));
+        }
+
+        if (!shapes.IsEmpty && shapes.Length != count)
+        {
+            throw new ArgumentException("There is one shape for each center, or none.", nameof(shapes));
+        }
+
+        foreach (var shape in shapes)
+        {
+            if (!MarkerStyle.IsShape(shape))
+            {
+                throw new ArgumentOutOfRangeException(nameof(shapes), shape, "A shape is a named MarkerShape value.");
+            }
+        }
+    }
+
+    /// <summary>Throws unless the values of a style that the markers use are in range: its size and its shape only when no span gives them.</summary>
+    private static void ValidateStyle(in MarkerStyle style, bool usesSize, bool usesShape)
+    {
+        if (usesSize && (!float.IsFinite(style.Size) || style.Size <= 0))
         {
             throw new ArgumentOutOfRangeException(nameof(style), style.Size, "The size is finite and above 0.");
         }
@@ -1056,19 +1058,28 @@ public sealed class RenderList
             throw new ArgumentOutOfRangeException(nameof(style), style.Stroke, "The stroke is finite, above 0, and at most 4,096.");
         }
 
-        if (shapes.IsEmpty && !MarkerStyle.IsShape(style.Shape))
+        if (usesShape && !MarkerStyle.IsShape(style.Shape))
         {
             throw new ArgumentOutOfRangeException(nameof(style), style.Shape, "The shape is a named MarkerShape value.");
         }
+    }
 
+    /// <summary>Records the markers: an empty span of colors, sizes, or shapes takes the style's value. The shapes are named values.</summary>
+    private void AddMarkers(
+        ReadOnlySpan<Vector2> centers,
+        ReadOnlySpan<Color> colors,
+        ReadOnlySpan<float> sizes,
+        ReadOnlySpan<MarkerShape> shapes,
+        in MarkerStyle style
+    )
+    {
+        ValidateStyle(style, sizes.IsEmpty, shapes.IsEmpty);
         if (_markerCount + centers.Length > _markers.Length)
         {
             Array.Resize(ref _markers, Math.Max(_markerCount + centers.Length, _markers.Length * 2));
         }
 
-        // The shape in the low 8 bits, and the stroke of a cross or an x above them in sixteenths of a pixel, as Markers.hlsl
-        // reads it.
-        var stroke = (uint)MathF.Round(style.Stroke * 16) << 8;
+        var stroke = MarkerInstance.StrokeBits(style.Stroke);
         var kind = (uint)style.Shape | stroke;
         var one = colors.IsEmpty ? Premultiply(style.Color) : default;
         var first = _markerCount;
@@ -1584,6 +1595,12 @@ internal enum RenderCommandKind : byte
 
     /// <summary>A resolve of the density sums: the index is into <see cref="RenderList.DensityResolves"/> (row R3d1).</summary>
     DensityResolve,
+
+    /// <summary>A polyline in three dimensions: the index is into <see cref="RenderList.Polylines3D"/> (row K1b).</summary>
+    Polyline3D,
+
+    /// <summary>One call of markers in three dimensions: the index is into <see cref="RenderList.Marker3DCalls"/> (row K1b).</summary>
+    Markers3D,
 }
 
 /// <summary>
@@ -1714,7 +1731,14 @@ public readonly record struct MarkerStyle(Color Color, float Size, MarkerShape S
 /// stroke of a cross or an x, and its premultiplied color. 32 bytes, laid out as the HLSL structure of Markers.hlsl.
 /// </summary>
 [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-internal readonly record struct MarkerInstance(Vector2 Center, float Size, uint Kind, Vector4 Color);
+internal readonly record struct MarkerInstance(Vector2 Center, float Size, uint Kind, Vector4 Color)
+{
+    /// <summary>
+    /// Returns the stroke of a cross or an x in the bits of <see cref="Kind"/>: in sixteenths of a pixel above the shape's 8
+    /// bits, as Markers.hlsl reads it.
+    /// </summary>
+    internal static uint StrokeBits(float stroke) => (uint)MathF.Round(stroke * 16) << 8;
+}
 
 /// <summary>
 /// A resident cell as the GPU reads it for one frame (design §5.5.2 "GPU での写し方と精度"): a base position in the cell,
