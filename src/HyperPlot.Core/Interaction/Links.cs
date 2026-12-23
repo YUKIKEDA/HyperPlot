@@ -16,8 +16,14 @@ public enum LinkKinds
     /// <summary>The view's primary y range; a secondary y scale moves with it by the same shares (row I1b).</summary>
     ViewY = 2,
 
-    /// <summary>The view's x and y ranges.</summary>
-    View = ViewX | ViewY,
+    /// <summary>The z range of a view in three dimensions (row K1).</summary>
+    ViewZ = 16,
+
+    /// <summary>The camera of a view in three dimensions (row K1): its angles and its projection.</summary>
+    Camera = 32,
+
+    /// <summary>The whole view: its ranges, and the camera of a panel in three dimensions.</summary>
+    View = ViewX | ViewY | ViewZ | Camera,
 
     /// <summary>The cursor: the hover's crosshair and markers at the same place of the scales (row I2b).</summary>
     Cursor = 4,
@@ -41,7 +47,8 @@ public readonly record struct LinkMember(int Plot, int? Panel);
 /// <remarks>
 /// <para>
 /// A change of a member's view, cursor, or selection is copied to the other members, as values of the scales: a member
-/// whose axis is of another kind (another scale's space, a band of other categories), and a polar panel, is passed over. A
+/// whose axis is of another kind (another scale's space, a band of other categories), and a polar panel, is passed over.
+/// Panels in two and in three dimensions share the x and the y range alone (design §13.8). A
 /// panel may be in several groups; what one kind shares goes to every panel the groups of that kind join.
 /// </para>
 /// <para>

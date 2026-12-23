@@ -5,7 +5,8 @@ namespace HyperPlot.Interaction;
 
 /// <summary>
 /// Pans by a drag (design §6.5): on a panel every scale, on an axis that axis's alone; and by a two-finger scroll. A drag is
-/// one entry of the history; the turns of a scroll group as a wheel's do.
+/// one entry of the history; the turns of a scroll group as a wheel's do. In three dimensions a pan moves the ranges alone, not
+/// the camera (design §13.8).
 /// </summary>
 public sealed class PanTool : IPlotTool
 {
@@ -64,24 +65,71 @@ public sealed class PanTool : IPlotTool
     }
 
     /// <summary>
-    /// Returns the axes a drag on a place moves: both on a panel, one on its axis, none elsewhere. A place over an annotation is
-    /// its panel too (row I4a).
+    /// Returns the axes a drag on a place moves: every one on a panel, one on its axis, none elsewhere. A place over an
+    /// annotation is its panel too (row I4a), and so is one of a panel in three dimensions (row K1).
     /// </summary>
     internal static ViewAxes Axes(HitAreaKind kind) =>
-        (kind & ~HitAreaKind.Annotation) switch
+        (kind & ~(HitAreaKind.Annotation | HitAreaKind.Panel3D)) switch
         {
             HitAreaKind.Panel => ViewAxes.All,
             HitAreaKind.AxisX => ViewAxes.X,
             HitAreaKind.AxisY => ViewAxes.Y,
             HitAreaKind.AxisX2 => ViewAxes.X2,
             HitAreaKind.AxisY2 => ViewAxes.Y2,
+            HitAreaKind.AxisZ => ViewAxes.Z,
             _ => ViewAxes.None,
         };
 }
 
 /// <summary>
+/// Turns the camera of a panel in three dimensions by a drag (design §13.8, row K1), as if the pointer held the box:
+/// <see cref="ViewOperations.Rotate"/>. A drag is one entry of the history. On another place it uses nothing.
+/// </summary>
+public sealed class OrbitTool : IPlotTool
+{
+    private PanelId _panel;
+    private Vector2 _last;
+
+    /// <inheritdoc />
+    public ToolResult OnPointer(in PointerEvent e, ToolContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        switch (e.Kind)
+        {
+            case PointerEventKind.Down:
+                if ((context.Hit.Kind & HitAreaKind.Panel3D) == 0)
+                {
+                    return ToolResult.Ignored;
+                }
+
+                (_panel, _last) = (context.Hit.Panel, e.Position);
+                context.Views.BeginGesture();
+                return ToolResult.Capture;
+            case PointerEventKind.Move:
+                context.Views.Rotate(_panel, e.Position - _last);
+                _last = e.Position;
+                return ToolResult.Handled;
+            case PointerEventKind.Up:
+                context.Views.Rotate(_panel, e.Position - _last);
+                context.Views.EndGesture();
+                return ToolResult.Release;
+            default:
+                return ToolResult.Handled;
+        }
+    }
+
+    /// <inheritdoc />
+    public void Cancel(ToolContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        context.Views.EndGesture();
+    }
+}
+
+/// <summary>
 /// Zooms to the rectangle a drag spans (design §6.5): it draws the rectangle over the plot while the drag goes on, and on
-/// release shows it, an axis whose side is under 4 DIPs keeping its range.
+/// release shows it, an axis whose side is under 4 DIPs keeping its range. It uses no drag on a panel in three dimensions, where
+/// a rectangle of the screen has no one depth (design §13.8).
 /// </summary>
 public sealed class RectangleZoomTool : IPlotTool
 {
@@ -96,7 +144,7 @@ public sealed class RectangleZoomTool : IPlotTool
         switch (e.Kind)
         {
             case PointerEventKind.Down:
-                if ((context.Hit.Kind & HitAreaKind.Panel) == 0)
+                if ((context.Hit.Kind & (HitAreaKind.Panel | HitAreaKind.Panel3D)) != HitAreaKind.Panel)
                 {
                     return ToolResult.Ignored;
                 }
@@ -151,8 +199,9 @@ public sealed class RectangleZoomTool : IPlotTool
 }
 
 /// <summary>
-/// Zooms by a wheel and by a pinch at the pointer (design §6.5): on a panel both axes, on an axis that axis alone. A wheel's
-/// notch zooms by <see cref="InteractionOptions.WheelZoomFactor"/>; the turns until a pause make one entry of the history.
+/// Zooms by a wheel and by a pinch at the pointer (design §6.5): on a panel every axis, on an axis that axis alone. A wheel's
+/// notch zooms by <see cref="InteractionOptions.WheelZoomFactor"/>; the turns until a pause make one entry of the history. A
+/// panel in three dimensions zooms about its axis box's center (design §13.8).
 /// </summary>
 public sealed class WheelZoomTool : IPlotTool
 {
@@ -187,7 +236,8 @@ public sealed class WheelZoomTool : IPlotTool
 /// <summary>
 /// Selects (design §6.4, row I3a, Issue #364): a drag makes a rectangle, an x range (on an x axis), or a lasso; a click adds
 /// the points the hit test finds within 8 DIPs, or, over a density where it finds none, selects the range of the bin drawn
-/// under it as a rectangle (row R3c). While a drag goes on, the tool draws its frame or its line over the plot.
+/// under it as a rectangle (row R3c). While a drag goes on, the tool draws its frame or its line over the plot. A panel in
+/// three dimensions, as a polar one, takes no selection (design §13.8).
 /// </summary>
 public sealed class SelectionTool : IPlotTool
 {
@@ -222,7 +272,7 @@ public sealed class SelectionTool : IPlotTool
                 // A place over an annotation is its panel too (row I4a): the panel's flag, not the whole kind.
                 var panel = (area & HitAreaKind.Panel) != 0;
                 var fits = Kind == SelectionKind.XRange ? panel || area == HitAreaKind.AxisX : panel;
-                if (!fits || context.IsPolar(context.Hit.Panel))
+                if (!fits || !context.HasPlaneValues(context.Hit.Panel))
                 {
                     return ToolResult.Ignored;
                 }
@@ -353,7 +403,7 @@ public sealed class SelectionTool : IPlotTool
     /// <summary>Adds the points a click hits to the plot's selection of points, or starts one.</summary>
     private static ToolResult AddPoints(Vector2 at, ToolContext context)
     {
-        if ((context.Hit.Kind & HitAreaKind.Panel) == 0 || context.IsPolar(context.Hit.Panel))
+        if ((context.Hit.Kind & HitAreaKind.Panel) == 0 || !context.HasPlaneValues(context.Hit.Panel))
         {
             return ToolResult.Ignored;
         }
@@ -451,7 +501,8 @@ public sealed class AnnotationTool : IPlotTool
 /// Measures with a drag (design §6.5 "計測", requirement I-6, row I4b, Issue #390): <see cref="MeasureKind.Points"/> from the
 /// press to the pointer, Δx, Δy, and the slope; <see cref="MeasureKind.Range"/> over the x range the drag spans, each series'
 /// count, mean, least, and greatest. The measurement follows the drag and stays after the release, until the next one, Escape,
-/// or a new mapping. Not in the default bindings: an application adds it. A polar panel is not measured.
+/// or a new mapping. Not in the default bindings: an application adds it. A polar panel and one in three dimensions are not
+/// measured.
 /// </summary>
 public sealed class MeasureTool : IPlotTool
 {
@@ -484,7 +535,7 @@ public sealed class MeasureTool : IPlotTool
         switch (e.Kind)
         {
             case PointerEventKind.Down:
-                if ((context.Hit.Kind & HitAreaKind.Panel) == 0 || context.IsPolar(context.Hit.Panel))
+                if ((context.Hit.Kind & HitAreaKind.Panel) == 0 || !context.HasPlaneValues(context.Hit.Panel))
                 {
                     return ToolResult.Ignored;
                 }

@@ -90,6 +90,12 @@ internal sealed class PanelGuide
     /// <summary>Gets or sets where the panel's axis box stands, or null when the panel is not three-dimensional (row K1).</summary>
     public BoxPlacement3D? Box { get; set; }
 
+    /// <summary>
+    /// Gets the labels and the titles drawn beside the panel's axis box (row K1): two axes that meet do not write over each
+    /// other's, and an axis's are its band (design §13.8). Empty until its axes are recorded.
+    /// </summary>
+    public List<BoxText3D> BoxTexts { get; } = [];
+
     /// <summary>Gets or sets the band of the angle's labels outside the circle (design §4.6); 0 when not polar.</summary>
     public int ThetaBand { get; set; }
 

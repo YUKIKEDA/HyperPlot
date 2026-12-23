@@ -34,7 +34,7 @@ public sealed class LinkTests
         using var f = new EngineFixture();
         using var other = new EngineFixture();
         _ = Assert.Throws<ArgumentOutOfRangeException>(() => new LinkGroup(LinkKinds.None));
-        _ = Assert.Throws<ArgumentOutOfRangeException>(() => new LinkGroup((LinkKinds)16));
+        _ = Assert.Throws<ArgumentOutOfRangeException>(() => new LinkGroup((LinkKinds)64));
         var group = new LinkGroup(LinkKinds.View);
         _ = Assert.Throws<ArgumentOutOfRangeException>(() => group.Add(new PanelId(-1, 0)));
         _ = Assert.Throws<ArgumentOutOfRangeException>(() => group.Add(new PanelId(0, -1)));

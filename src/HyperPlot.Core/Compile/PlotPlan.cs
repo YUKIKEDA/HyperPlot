@@ -24,6 +24,10 @@ internal sealed partial class PlotPlan : IDisposable
     /// <summary>The name of the color column of 2D bins in messages and learning (row G5c): the cells' values.</summary>
     private const string CellsName = "the cells of 2D bins";
 
+    // The flags of PanelDomains.Viewed: every axis, and the camera of a panel in three dimensions among them.
+    private const int AllFlags = 15;
+    private const int CameraFlag = 8;
+
     private readonly Dictionary<Raster, RasterPyramid> _rasters = [];
     private readonly bool _ownImages;
     private readonly PlotWorkerPool _pool;
@@ -543,16 +547,16 @@ internal sealed partial class PlotPlan : IDisposable
         return true;
     }
 
-    /// <summary>Returns the flags of the axes a view gives a range (<see cref="PanelDomains.Viewed"/>).</summary>
+    /// <summary>Returns the flags of the axes a view gives a range, and of its camera (<see cref="PanelDomains.Viewed"/>).</summary>
     private static byte Flags(in PanelDomains view) =>
         (byte)((IsNone(view.X) ? 0 : 1) | (IsNone(view.Y) ? 0 : 2) | (IsNone(view.X2) ? 0 : 4) | (IsNone(view.Y2) ? 0 : 8));
 
-    /// <summary>Returns whether any panel has a view on any axis.</summary>
-    private bool AnyView()
+    /// <summary>Returns whether any panel has a view on one of the axes given as flags.</summary>
+    private bool AnyView(int axes)
     {
         foreach (var view in _views)
         {
-            if (Flags(view) != 0)
+            if ((Flags(view) & axes) != 0)
             {
                 return true;
             }
@@ -864,7 +868,7 @@ internal sealed partial class PlotPlan : IDisposable
         PollIndexes();
         ViewsDropped = false;
         MappingChanged = scales || _views.Length != _panels.Length;
-        if (MappingChanged && AnyView())
+        if (MappingChanged && AnyView(AllFlags))
         {
             // A view over the old mapping, or of other panels, no longer means the same values: the full view (design §6.2).
             (_views, ViewsDropped) = ([], true);
@@ -978,17 +982,29 @@ internal sealed partial class PlotPlan : IDisposable
             }
 
             // The layout chooses the ticks, which nice may widen the domains to (design §4.6, §4.8).
+            var space = spec.Coord as Cartesian3DCoordSpec;
             for (var p = 0; p < _panels.Length; p++)
             {
                 var panel = _panels[p];
                 var view = p < _views.Length ? _views[p] : PanelDomains.None;
+                if (space is not null)
+                {
+                    _learned[p] = PanelDomains.OfSpace(
+                        IsNone(view.X) ? panel.LearnedX : view.X,
+                        IsNone(view.Y) ? panel.LearnedY : view.Y,
+                        IsNone(view.Z) ? panel.LearnedZ : view.Z,
+                        view.Camera ?? space.Camera,
+                        Flags(view)
+                    );
+                    continue;
+                }
+
                 _learned[p] = new PanelDomains(
                     IsNone(view.X) ? panel.LearnedX : view.X,
                     IsNone(view.Y) ? panel.LearnedY : view.Y,
                     IsNone(view.X2) ? panel.LearnedX2 : view.X2,
                     IsNone(view.Y2) ? panel.LearnedY2 : view.Y2,
-                    Flags(view),
-                    panel.LearnedZ
+                    Flags(view)
                 );
             }
 
@@ -1004,7 +1020,7 @@ internal sealed partial class PlotPlan : IDisposable
                 _yTransform2,
                 _facet?.Arrangement,
                 _learned,
-                spec.Coord is Cartesian3DCoordSpec ? SpaceAxes(spec) : default
+                space is not null ? SpaceAxes(spec) : default
             );
 
             // The full view: what the plot draws with no view (row I1a). An axis with a view keeps the last one it drew, which
@@ -1021,6 +1037,18 @@ internal sealed partial class PlotPlan : IDisposable
                 {
                     var (guide, flags) = (_guides.PanelAt(p), _learned[p].Viewed);
                     var old = _full[p];
+                    if (space is not null)
+                    {
+                        // The camera is the spec's whatever the view: nothing learns it.
+                        _full[p] = PanelDomains.OfSpace(
+                            (flags & 1) == 0 ? guide.X.FinalDomain : old.X,
+                            (flags & 2) == 0 ? guide.Y.FinalDomain : old.Y,
+                            (flags & 4) == 0 ? guide.Z.FinalDomain : old.Z,
+                            space.Camera
+                        );
+                        continue;
+                    }
+
                     _full[p] = new PanelDomains(
                         (flags & 1) == 0 ? guide.X.FinalDomain : old.X,
                         (flags & 2) == 0 ? guide.Y.FinalDomain : old.Y,
@@ -1029,7 +1057,7 @@ internal sealed partial class PlotPlan : IDisposable
                     );
                 }
 
-                FullStale = AnyView() && (FullStale || learn);
+                FullStale = AnyView(space is null ? AllFlags : AllFlags & ~CameraFlag) && (FullStale || learn);
             }
 
             Color?.CheckMiddle();
@@ -1485,7 +1513,7 @@ internal sealed partial class PlotPlan : IDisposable
         {
             CheckSpaceScale(plot, plot.ScaleX, _spec?.ScaleX, axis: 0);
             CheckSpaceScale(plot, plot.ScaleY, _spec?.ScaleY, axis: 1);
-            CheckSpaceScale(plot, plot.ScaleZ ?? DefaultZ, _spec?.ScaleZ, axis: 2);
+            CheckSpaceScale(plot, ZScale(plot), _spec?.ScaleZ, axis: 2);
         }
         else
         {
@@ -2093,10 +2121,25 @@ internal sealed partial class PlotPlan : IDisposable
     }
 
     /// <summary>
-    /// Returns the categories of the band x scale of the spec compiled last (row I3b): what a link compares, so that a band's
-    /// view, cursor, and selection go only to a band of the same categories in the same order. Null without a band x.
+    /// Returns the categories of the band scale of an axis of the spec compiled last (row I3b): what a link compares, so that
+    /// a band's view, cursor, and selection go only to a band of the same categories in the same order. Null without a band
+    /// there; in two dimensions only x can be one.
     /// </summary>
-    internal CategoricalColumn? BandCategories() => _spec is { ScaleX: BandScaleSpec } spec ? BandColumn(spec) : null;
+    /// <param name="axis">0 for x, 1 for y, and 2 for z.</param>
+    internal CategoricalColumn? BandCategories(int axis)
+    {
+        if (_spec is not { } spec)
+        {
+            return null;
+        }
+
+        if (spec.Coord is Cartesian3DCoordSpec)
+        {
+            return BandCategories(spec, axis);
+        }
+
+        return axis == 0 && spec.ScaleX is BandScaleSpec ? BandColumn(spec) : null;
+    }
 
     /// <summary>
     /// Returns the categorical column of the plot's x, the first layer's on the primary x that has one; null when no such layer

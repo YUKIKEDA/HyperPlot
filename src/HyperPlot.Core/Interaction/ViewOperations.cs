@@ -12,7 +12,8 @@ namespace HyperPlot.Interaction;
 /// Call it from the engine's thread only. Before the engine has drawn its first frame of a plot, there is no layout to read
 /// pixels against, and the operations throw <see cref="InvalidOperationException"/>. A facet's panels share the view of a
 /// shared axis; each plot of a figure has its own views and history, and the history goes back and forward on the plot last
-/// operated on. A polar plot moves its radius alone (row I1b).
+/// operated on. A polar plot moves its radius alone (row I1b). A panel in three dimensions has the ranges of x, y, and z
+/// and a camera (design §13.8, row K1): zooms and pans move the ranges, and <see cref="Rotate"/> the camera.
 /// </remarks>
 public sealed class ViewOperations
 {
@@ -26,7 +27,10 @@ public sealed class ViewOperations
     /// <summary>Gets a value indicating whether there is a view to go forward to.</summary>
     public bool CanGoForward => _engine.CanGoForward;
 
-    /// <summary>Zooms a panel's view at a pixel: the value under the pixel stays under it.</summary>
+    /// <summary>
+    /// Zooms a panel's view at a pixel: the value under the pixel stays under it. A panel in three dimensions zooms about its
+    /// axis box's center, wherever the pixel is (design §13.8).
+    /// </summary>
     /// <remarks>
     /// At the panel and pixel of the zoom before, over the view that zoom left, it zooms at that zoom's share of each range
     /// again, though the tick labels of the new view moved the panel (design §6.2, Issue #633): turns in and out at a still
@@ -34,7 +38,7 @@ public sealed class ViewOperations
     /// <see cref="PlotEngine.SetPlot"/> or <see cref="PlotEngine.SetFigure"/> reads the share from the panel drawn now.
     /// </remarks>
     /// <param name="panel">The panel.</param>
-    /// <param name="pixel">The pixel, in device pixels.</param>
+    /// <param name="pixel">The pixel, in device pixels; not read in three dimensions.</param>
     /// <param name="factor">The zoom: above 1 zooms in, below 1 out; finite and above 0.</param>
     /// <param name="axes">The axes it moves.</param>
     /// <param name="animate">Whether it animates; null for the default, which does.</param>
@@ -54,7 +58,11 @@ public sealed class ViewOperations
         _engine.ZoomAt(panel, pixel, factor, axes, animate ?? true, group);
     }
 
-    /// <summary>Moves a panel's view by pixels: the data move with the pointer, as when a pointer drags them.</summary>
+    /// <summary>
+    /// Moves a panel's view by pixels: the data move with the pointer, as when a pointer drags them. In three dimensions they
+    /// move along the screen, at the depth of the axis box's center, and each axis's range by its part of that move (design
+    /// §13.8).
+    /// </summary>
     /// <param name="panel">The panel.</param>
     /// <param name="pixels">The move, in device pixels.</param>
     /// <param name="axes">The axes it moves.</param>
@@ -71,12 +79,33 @@ public sealed class ViewOperations
         _engine.Pan(panel, pixels, axes, group);
     }
 
+    /// <summary>
+    /// Turns the camera of a panel in three dimensions by pixels, as a drag that takes hold of the box does (design §13.8, row
+    /// K1): the panel's width to the right takes π from the azimuth, and its height downward adds π to the elevation, which
+    /// stops at −π/2 and π/2.
+    /// </summary>
+    /// <param name="panel">The panel.</param>
+    /// <param name="pixels">The move, in device pixels.</param>
+    /// <exception cref="ArgumentException">The panel is not three-dimensional.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A move is not finite, or the panel is not drawn.</exception>
+    /// <exception cref="InvalidOperationException">The engine has drawn no frame.</exception>
+    public void Rotate(PanelId panel, Vector2 pixels)
+    {
+        if (!float.IsFinite(pixels.X) || !float.IsFinite(pixels.Y))
+        {
+            throw new ArgumentOutOfRangeException(nameof(pixels), pixels, "The move is finite.");
+        }
+
+        _engine.Rotate(panel, pixels);
+    }
+
     /// <summary>Shows a rectangle of a panel, in device pixels, as its view.</summary>
     /// <param name="panel">The panel.</param>
     /// <param name="corner">One corner.</param>
     /// <param name="opposite">The opposite corner.</param>
     /// <param name="axes">The axes it moves: an axis whose side of the rectangle is under 4 DIPs keeps its range.</param>
     /// <param name="animate">Whether it animates; null for the default, which does.</param>
+    /// <exception cref="ArgumentException">The panel is three-dimensional: a rectangle of the screen has no one depth (design §13.8).</exception>
     /// <exception cref="ArgumentOutOfRangeException">A corner is not finite, or the panel is not drawn.</exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame.</exception>
     public void ZoomToRect(PanelId panel, Vector2 corner, Vector2 opposite, ViewAxes axes = ViewAxes.All, bool? animate = null)
@@ -91,14 +120,15 @@ public sealed class ViewOperations
 
     /// <summary>
     /// Sets a panel's view (requirement I-9): its x and y ranges, a secondary scale following its primary by the same shares,
-    /// and a facet's shared axis on every panel that shares it (row I1b).
+    /// and a facet's shared axis on every panel that shares it (row I1b). In three dimensions, its x, y, and z ranges and its
+    /// camera, which a facet's panels share (row K1).
     /// </summary>
     /// <param name="panel">The panel.</param>
-    /// <param name="view">The view: a <see cref="PanelView2D"/>.</param>
+    /// <param name="view">The view: a <see cref="PanelView2D"/>, or a <see cref="PanelView3D"/> of a panel in three dimensions.</param>
     /// <param name="animate">Whether it animates; false by default.</param>
     /// <exception cref="ArgumentNullException"><paramref name="view"/> is null.</exception>
     /// <exception cref="ArgumentException">
-    /// The view is not two-dimensional, the panel is three-dimensional, an end is not finite, a low end is not below its high
+    /// The view has another number of dimensions than the panel, an end is not finite, a low end is not below its high
     /// end, a range's width is not a finite double (design §4.8), or the range of a polar plot's angle is not its full turn
     /// (row I1b).
     /// </exception>
@@ -107,17 +137,23 @@ public sealed class ViewOperations
     public void SetView(PanelId panel, PanelView view, bool animate = false)
     {
         ArgumentNullException.ThrowIfNull(view);
-        if (view is not PanelView2D two)
+        if (view is PanelView3D space)
         {
-            throw new ArgumentException($"A {view.GetType().Name} is not a view of a two-dimensional panel.", nameof(view));
+            _engine.SetView(panel, PanelDomains.OfSpace(Range(space.X), Range(space.Y), Range(space.Z), space.Camera), space: true, animate);
+            return;
         }
 
-        CheckRange(two.X, nameof(view));
-        CheckRange(two.Y, nameof(view));
-        _engine.SetView(panel, two.X.ToScale().Anchor(), two.Y.ToScale().Anchor(), animate);
+        var flat = (PanelView2D)view;
+        _engine.SetView(panel, new PanelDomains(Range(flat.X), Range(flat.Y), ScaleRange.None, ScaleRange.None), space: false, animate);
+
+        static ScaleRange Range(in ViewRange range)
+        {
+            CheckRange(range, nameof(view));
+            return range.ToScale().Anchor();
+        }
     }
 
-    /// <summary>Shows a panel's full view: what its spec draws with no view.</summary>
+    /// <summary>Shows a panel's full view: what its spec draws with no view, its camera included (row K1).</summary>
     /// <param name="panel">The panel.</param>
     /// <param name="animate">Whether it animates; null for the default, which does.</param>
     /// <exception cref="ArgumentOutOfRangeException">The panel is not drawn.</exception>

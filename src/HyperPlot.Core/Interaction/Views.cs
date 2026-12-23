@@ -5,8 +5,8 @@ namespace HyperPlot.Interaction;
 /// end from it. The origin keeps values past 2^53 exact, as the nanoseconds of a time axis: read <see cref="Origin"/>,
 /// <see cref="Lower"/>, and <see cref="Upper"/> and pass them back to keep a view as it is. Making a range checks neither its
 /// ends nor its width: as a range with an end not finite, one whose width is not a finite double is refused where it is
-/// used, with <see cref="ArgumentException"/> from <see cref="ViewOperations.SetView"/>, <see cref="ViewProposal.Set2D"/>, and
-/// <see cref="PlotEngine.Select"/> (design §4.8 "範囲の幅", §6.2).
+/// used, with <see cref="ArgumentException"/> from <see cref="ViewOperations.SetView"/>, <see cref="ViewProposal.Set2D"/>,
+/// <see cref="ViewProposal.Set3D"/>, and <see cref="PlotEngine.Select"/> (design §4.8 "範囲の幅", §6.2).
 /// </summary>
 /// <param name="Origin">The origin, an integer of the scale's space.</param>
 /// <param name="Lower">The low end, as a difference from <see cref="Origin"/>.</param>
@@ -49,7 +49,7 @@ public readonly record struct PanelId(int Plot, int Panel);
 
 /// <summary>
 /// A panel's view (design §6.2, invariant 12): what part of the scales the panel shows. One abstraction for every kind, so
-/// that the contract does not assume two dimensions; <see cref="PanelView2D"/> is the kind of row I1a.
+/// that the contract does not assume two dimensions: <see cref="PanelView2D"/> and <see cref="PanelView3D"/>.
 /// </summary>
 public abstract record PanelView
 {
@@ -60,6 +60,16 @@ public abstract record PanelView
 /// <param name="X">The x scale's range.</param>
 /// <param name="Y">The y scale's range.</param>
 public sealed record PanelView2D(ViewRange X, ViewRange Y) : PanelView;
+
+/// <summary>
+/// A three-dimensional panel's view (design §13.2, row K1): the ranges of the x, y, and z scales its axis box shows, and the
+/// camera that looks at the box.
+/// </summary>
+/// <param name="X">The x scale's range.</param>
+/// <param name="Y">The y scale's range.</param>
+/// <param name="Z">The z scale's range.</param>
+/// <param name="Camera">The camera.</param>
+public sealed record PanelView3D(ViewRange X, ViewRange Y, ViewRange Z, Camera3D Camera) : PanelView;
 
 /// <summary>
 /// The scales an operation moves (design §6.2, rows I1a and I1b): each flag one scale. An operation in a panel moves them all,
@@ -88,8 +98,11 @@ public enum ViewAxes
     /// <summary>The secondary y scale; with none, as <see cref="X2"/>, y.</summary>
     Y2 = 8,
 
-    /// <summary>Every scale: x, y, and the secondary x and y scales, as an operation in a panel moves them.</summary>
-    All = X | Y | X2 | Y2,
+    /// <summary>The z scale of a panel in three dimensions (row K1); a panel in two has none, and the flag moves nothing there.</summary>
+    Z = 16,
+
+    /// <summary>Every scale: x, y, the secondary x and y scales, and z, as an operation in a panel moves them.</summary>
+    All = X | Y | X2 | Y2 | Z,
 }
 
 /// <summary>What changed a view (design §6.2).</summary>
@@ -117,10 +130,16 @@ public enum ViewChangeReason
 /// </summary>
 public readonly struct ViewChange
 {
-    private readonly ScaleRange _x;
-    private readonly ScaleRange _y;
+    private readonly PanelDomains _domains;
+    private readonly bool _space;
 
-    internal ViewChange(PanelId panel, ViewChangeReason reason, in ScaleRange x, in ScaleRange y) => (Panel, Reason, _x, _y) = (panel, reason, x, y);
+    /// <summary>Initializes a new instance of the <see cref="ViewChange"/> struct.</summary>
+    /// <param name="panel">The panel.</param>
+    /// <param name="reason">What changed the view.</param>
+    /// <param name="domains">The view, with a range on every axis.</param>
+    /// <param name="space">Whether the panel is three-dimensional.</param>
+    internal ViewChange(PanelId panel, ViewChangeReason reason, in PanelDomains domains, bool space) =>
+        (Panel, Reason, _domains, _space) = (panel, reason, domains, space);
 
     /// <summary>Gets the panel.</summary>
     public PanelId Panel { get; }
@@ -129,16 +148,40 @@ public readonly struct ViewChange
     public ViewChangeReason Reason { get; }
 
     /// <summary>Gets the view the change goes to, as a new object.</summary>
-    public PanelView View => new PanelView2D(ViewRange.FromScale(_x), ViewRange.FromScale(_y));
+    public PanelView View => ViewOf(_domains, _space);
 
     /// <summary>Gets the two ranges of a two-dimensional view with no allocation.</summary>
     /// <param name="x">The x scale's range.</param>
     /// <param name="y">The y scale's range.</param>
-    /// <returns>True: the views of row I1a are two-dimensional.</returns>
+    /// <returns>Whether the view is two-dimensional; if not, the ranges are the default ones.</returns>
     public bool TryGet2D(out ViewRange x, out ViewRange y)
     {
-        (x, y) = (ViewRange.FromScale(_x), ViewRange.FromScale(_y));
-        return true;
+        (x, y) = _space ? default : (ViewRange.FromScale(_domains.X), ViewRange.FromScale(_domains.Y));
+        return !_space;
+    }
+
+    /// <summary>Gets the three ranges and the camera of a three-dimensional view with no allocation (row K1).</summary>
+    /// <param name="x">The x scale's range.</param>
+    /// <param name="y">The y scale's range.</param>
+    /// <param name="z">The z scale's range.</param>
+    /// <param name="camera">The camera.</param>
+    /// <returns>Whether the view is three-dimensional; if not, the ranges and the camera are the default ones.</returns>
+    public bool TryGet3D(out ViewRange x, out ViewRange y, out ViewRange z, out Camera3D camera) =>
+        SpaceOf(_domains, _space, out x, out y, out z, out camera);
+
+    /// <summary>Returns the view a panel's domains stand for, as a new object.</summary>
+    internal static PanelView ViewOf(in PanelDomains domains, bool space) =>
+        SpaceOf(domains, space, out var x, out var y, out var z, out var camera)
+            ? new PanelView3D(x, y, z, camera)
+            : new PanelView2D(ViewRange.FromScale(domains.X), ViewRange.FromScale(domains.Y));
+
+    /// <summary>Reads the domains of a panel in three dimensions; false, with default values, for another panel.</summary>
+    internal static bool SpaceOf(in PanelDomains domains, bool space, out ViewRange x, out ViewRange y, out ViewRange z, out Camera3D camera)
+    {
+        (x, y, z, camera) = space
+            ? (ViewRange.FromScale(domains.X), ViewRange.FromScale(domains.Y), ViewRange.FromScale(domains.Z), domains.Camera ?? default)
+            : default;
+        return space;
     }
 }
 
@@ -152,8 +195,8 @@ public delegate void ViewChangedHandler(in ViewChange change);
 /// </summary>
 public sealed class ViewProposal
 {
-    private ScaleRange _x;
-    private ScaleRange _y;
+    private PanelDomains _domains;
+    private bool _space;
 
     internal ViewProposal() { }
 
@@ -169,12 +212,21 @@ public sealed class ViewProposal
     /// <summary>Gets the two ranges of a two-dimensional view.</summary>
     /// <param name="x">The x scale's range.</param>
     /// <param name="y">The y scale's range.</param>
-    /// <returns>True: the views of row I1a are two-dimensional.</returns>
+    /// <returns>Whether the view is two-dimensional; if not, the ranges are the default ones.</returns>
     public bool TryGet2D(out ViewRange x, out ViewRange y)
     {
-        (x, y) = (ViewRange.FromScale(_x), ViewRange.FromScale(_y));
-        return true;
+        (x, y) = _space ? default : (ViewRange.FromScale(_domains.X), ViewRange.FromScale(_domains.Y));
+        return !_space;
     }
+
+    /// <summary>Gets the three ranges and the camera of a three-dimensional view (row K1).</summary>
+    /// <param name="x">The x scale's range.</param>
+    /// <param name="y">The y scale's range.</param>
+    /// <param name="z">The z scale's range.</param>
+    /// <param name="camera">The camera.</param>
+    /// <returns>Whether the view is three-dimensional; if not, the ranges and the camera are the default ones.</returns>
+    public bool TryGet3D(out ViewRange x, out ViewRange y, out ViewRange z, out Camera3D camera) =>
+        ViewChange.SpaceOf(_domains, _space, out x, out y, out z, out camera);
 
     /// <summary>Changes the two ranges of a two-dimensional view.</summary>
     /// <param name="x">The x scale's range.</param>
@@ -182,24 +234,51 @@ public sealed class ViewProposal
     /// <exception cref="ArgumentException">
     /// An end is not finite, a range's low end is not below its high end, or its width is not a finite double.
     /// </exception>
+    /// <exception cref="InvalidOperationException">The view is three-dimensional (<see cref="Set3D"/>).</exception>
     public void Set2D(ViewRange x, ViewRange y)
     {
+        if (_space)
+        {
+            throw new InvalidOperationException("The view is three-dimensional; Set3D changes it (design §13.2).");
+        }
+
         ViewOperations.CheckRange(x, nameof(x));
         ViewOperations.CheckRange(y, nameof(y));
-        (_x, _y) = (x.ToScale().Anchor(), y.ToScale().Anchor());
+        _domains = _domains with { X = x.ToScale().Anchor(), Y = y.ToScale().Anchor() };
     }
 
-    internal ScaleRange X => _x;
+    /// <summary>Changes the three ranges and the camera of a three-dimensional view (row K1).</summary>
+    /// <param name="x">The x scale's range.</param>
+    /// <param name="y">The y scale's range.</param>
+    /// <param name="z">The z scale's range.</param>
+    /// <param name="camera">The camera.</param>
+    /// <exception cref="ArgumentException">
+    /// An end is not finite, a range's low end is not below its high end, or its width is not a finite double.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">The view is two-dimensional (<see cref="Set2D"/>).</exception>
+    public void Set3D(ViewRange x, ViewRange y, ViewRange z, Camera3D camera)
+    {
+        if (!_space)
+        {
+            throw new InvalidOperationException("The view is two-dimensional; Set2D changes it (design §13.2).");
+        }
 
-    internal ScaleRange Y => _y;
+        ViewOperations.CheckRange(x, nameof(x));
+        ViewOperations.CheckRange(y, nameof(y));
+        ViewOperations.CheckRange(z, nameof(z));
+        _domains = PanelDomains.OfSpace(x.ToScale().Anchor(), y.ToScale().Anchor(), z.ToScale().Anchor(), camera);
+    }
+
+    /// <summary>Gets the view as it now is.</summary>
+    internal PanelDomains Domains => _domains;
 
     internal void Start(
         PanelId panel,
         ViewChangeReason reason,
         (int Left, int Top, int Width, int Height) rectangle,
-        in ScaleRange x,
-        in ScaleRange y
-    ) => (Panel, Reason, PanelRectangle, _x, _y) = (panel, reason, rectangle, x, y);
+        in PanelDomains domains,
+        bool space
+    ) => (Panel, Reason, PanelRectangle, _domains, _space) = (panel, reason, rectangle, domains, space);
 }
 
 /// <summary>
@@ -209,7 +288,7 @@ public sealed class ViewProposal
 public interface IViewConstraint
 {
     /// <summary>Reads a proposed view, and changes it or refuses it.</summary>
-    /// <param name="proposal">The proposal; <see cref="ViewProposal.Set2D"/> changes it.</param>
+    /// <param name="proposal">The proposal; <see cref="ViewProposal.Set2D"/> or <see cref="ViewProposal.Set3D"/> changes it.</param>
     /// <returns>True to go on with the proposal as it now is; false to refuse the change, which then is not told.</returns>
     bool Constrain(ViewProposal proposal);
 }

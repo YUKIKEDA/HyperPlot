@@ -345,6 +345,7 @@ internal sealed partial class PlotGuides
             (panel.X, panel.Y, panel.X2, panel.Y2, panel.Z) = (panel.OwnX, panel.OwnY, panel.OwnX2, panel.OwnY2, panel.OwnZ);
             (panel.Polar, panel.Box, panel.ThetaBand, panel.Strip) = (null, null, 0, null);
             (panel.X.Circular, panel.Y.Circular) = (false, false);
+            panel.BoxTexts.Clear();
             Array.Fill(panel.Draws, true);
             Array.Clear(panel.Offsets);
         }
@@ -1094,7 +1095,10 @@ internal sealed partial class PlotGuides
         // An axis drawn over a view takes the view's range as it is (row I1a, design §6.2).
         var bits = _current.Viewed;
         var viewed =
-            ((bits & 1) != 0 && axis == X) || ((bits & 2) != 0 && axis == Y) || ((bits & 4) != 0 && axis == X2) || ((bits & 8) != 0 && axis == Y2);
+            ((bits & 1) != 0 && axis == X)
+            || ((bits & 2) != 0 && axis == Y)
+            || ((bits & 4) != 0 && (axis == X2 || axis == _current.Z))
+            || ((bits & 8) != 0 && axis == Y2);
         var learned = continuous is TimeScaleSpec time ? time.Domain is null : continuous?.GivenDomain is null;
         axis.Choose(!viewed && continuous is { Nice: true } && learned);
     }

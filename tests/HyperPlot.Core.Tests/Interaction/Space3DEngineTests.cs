@@ -4,30 +4,30 @@ using HyperPlot.Interaction;
 namespace HyperPlot.Tests;
 
 /// <summary>
-/// What the engine answers over a panel in three dimensions until row K1d brings its view, tools, and hits (design §13.2, Issue
-/// #857): the calls of two dimensions refuse it or do nothing, and the plot still draws.
+/// A panel in three dimensions among the calls and the plots of two (design §13.2, §13.8, row K1): the calls that take another
+/// kind of panel refuse it, and a figure mixes both.
 /// </summary>
 public sealed class Space3DEngineTests
 {
     private static readonly PanelId Panel = new(0, 0);
 
     /// <summary>
-    /// The calls that take a panel's x and y refuse a panel in three dimensions (Issue #509 Decision 27), and the ones that act
-    /// on its axes do nothing.
+    /// The calls that take one kind of panel refuse the other (design §13.8, Issue #509 Decision 27): those of an x and a y, a
+    /// panel in three dimensions, and those of a camera, one in two.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - An engine at 640 × 480 over three points in three dimensions, drawn once.
+    /// - An engine at 640 × 480 over three points in three dimensions, and one over a line, each drawn once.
     ///
     /// Steps:
-    /// - Call ViewToPixel, SetView, and Select; zoom, pan, and reset the panel; hit at its middle and at its corner; draw.
+    /// - On the panel in three dimensions, call ViewToPixel, a tool's PixelToView, SetView with a view of two dimensions,
+    ///   ZoomToRect, and Select. On the one in two, call SetView with a view of three, and Rotate.
     ///
     /// Expected:
-    /// - ArgumentException from the first three. The view stays what it was, and no change is told. Both hits are the figure's.
-    ///   The frame draws the three points.
+    /// - ArgumentException from each. Both views stay what they were, and no change is told.
     /// </remarks>
     [Fact]
-    public void Calls_OfTwoDimensions_RefuseOrDoNothing()
+    public void Calls_OfTheOtherKindOfPanel_Throw()
     {
         using var f = new Fixture();
         var engine = f.Engine;
@@ -37,20 +37,45 @@ public sealed class Space3DEngineTests
         var range = ViewRange.FromValues(0, 1);
         _ = Assert.Throws<ArgumentException>(() => engine.ViewToPixel(Panel, range, range));
         _ = Assert.Throws<ArgumentException>(() => engine.Views.SetView(Panel, new PanelView2D(range, range)));
+        _ = Assert.Throws<ArgumentException>(() => engine.Views.ZoomToRect(Panel, new Vector2(100, 100), new Vector2(200, 200)));
         _ = Assert.Throws<ArgumentException>(() => engine.Select(Selection2D.Rectangle(Panel, range, range)));
-
-        engine.Views.ZoomAt(Panel, new Vector2(320, 240), 2, animate: false);
-        engine.Views.Pan(Panel, new Vector2(20, 10));
-        engine.Views.ZoomToRect(Panel, new Vector2(100, 100), new Vector2(200, 200), animate: false);
-        engine.Views.Reset(Panel, animate: false);
+        _ = Assert.Throws<ArgumentException>(() => new ToolContext(engine).PixelToView(Panel, new Vector2(320, 240)));
         engine.RenderFrame();
         Assert.Equal(before, engine.CurrentView(Panel));
         Assert.Equal(0, changes);
-        Assert.Equal(3, engine.Plan!.List.Markers3D.Length);
-        foreach (var pixel in (Vector2[])[new(320, 240), new(12, 470)])
-        {
-            Assert.Equal(new HitArea(HitAreaKind.Figure, Panel), engine.HitArea(pixel));
-        }
+
+        using var flat = new EngineFixture();
+        var shown = flat.View();
+        _ = Assert.Throws<ArgumentException>(() =>
+            flat.Engine.Views.SetView(EngineFixture.Panel, new PanelView3D(range, range, range, Camera3D.Default))
+        );
+        _ = Assert.Throws<ArgumentException>(() => flat.Engine.Views.Rotate(EngineFixture.Panel, new Vector2(10, 10)));
+        flat.Settle();
+        Assert.Equal(shown, flat.View());
+        Assert.Empty(flat.Changes);
+    }
+
+    /// <summary>A panel in three dimensions answers no hit, and a move over it asks for no frame (design §13.8, provisional).</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine over 1,000 points in three dimensions with the default bindings.
+    ///
+    /// Steps:
+    /// - Test a hit over the whole panel in both modes; move the pointer over it.
+    ///
+    /// Expected:
+    /// - No hit, and no frame asked for.
+    /// </remarks>
+    [Fact]
+    public void Hover_AnswersNothing()
+    {
+        using var f = Space3DViewTests.Space();
+        Assert.Equal(0, f.Engine.HitTest(f.Middle, 500, HitMode.X, new SeriesHit[4]));
+        Assert.Equal(0, f.Engine.HitTest(f.Middle, 500, HitMode.XY, new SeriesHit[4]));
+        f.Requests = 0;
+        _ = f.Engine.OnPointer(f.Pointer(PointerEventKind.Move, f.Middle));
+        _ = f.Engine.OnPointer(f.Pointer(PointerEventKind.Move, f.Middle + new Vector2(20, 5)));
+        Assert.Equal(0, f.Requests);
     }
 
     /// <summary>The summary for the accessibility API names the z axis, its title, and its range (requirement N-10).</summary>
@@ -83,7 +108,7 @@ public sealed class Space3DEngineTests
     /// - Draw the figure; hit both cells' middles; zoom the plot of two dimensions; draw.
     ///
     /// Expected:
-    /// - Three markers in three dimensions and a line each time; the hit is Figure in the first and Panel in the other; the
+    /// - Three markers in three dimensions and a line each time; the hit is Panel3D in the first and Panel in the other; the
     ///   zoom changes the view of the plot of two dimensions.
     /// </remarks>
     [Fact]
@@ -100,7 +125,10 @@ public sealed class Space3DEngineTests
             var spaceAt = 1 - flatAt;
             Assert.Equal(3, engine.Figure!.Plans[spaceAt].List.Markers3D.Length);
             Assert.NotEqual(0, engine.Figure!.Plans[flatAt].List.Polylines.Length);
-            Assert.Equal(new HitArea(HitAreaKind.Figure, new PanelId(spaceAt, 0)), engine.HitArea(new Vector2(200 + (400 * spaceAt), 200)));
+            Assert.Equal(
+                new HitArea(HitAreaKind.Panel | HitAreaKind.Panel3D, new PanelId(spaceAt, 0)),
+                engine.HitArea(new Vector2(200 + (400 * spaceAt), 200))
+            );
             Assert.Equal(new HitArea(HitAreaKind.Panel, new PanelId(flatAt, 0)), engine.HitArea(new Vector2(200 + (400 * flatAt), 200)));
             var before = engine.CurrentView(new PanelId(flatAt, 0));
             engine.Views.ZoomAt(new PanelId(flatAt, 0), new Vector2(200 + (400 * flatAt), 200), 2, animate: false);

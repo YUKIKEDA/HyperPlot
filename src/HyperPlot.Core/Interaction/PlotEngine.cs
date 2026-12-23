@@ -700,7 +700,7 @@ public sealed partial class PlotEngine : IDisposable
     {
         CheckPanel(panel);
         var shown = Resolve(panel.Plot, panel.Panel, _states[panel.Plot].Shown[panel.Panel]);
-        return new PanelView2D(ViewRange.FromScale(shown.X), ViewRange.FromScale(shown.Y));
+        return ViewChange.ViewOf(shown, IsSpace(panel));
     }
 
     /// <summary>
@@ -949,13 +949,7 @@ public sealed partial class PlotEngine : IDisposable
     internal bool TryVisibleY(PanelId panel, in ViewRange x, out ViewRange y)
     {
         y = default;
-        if (
-            panel.Plot < 0
-            || panel.Plot >= PlotCount
-            || PlanOf(panel.Plot) is not { Facet: null } plan
-            || panel.Panel != 0
-            || SpecOf(panel.Plot).Coord is Cartesian3DCoordSpec
-        )
+        if (panel.Plot < 0 || panel.Plot >= PlotCount || PlanOf(panel.Plot) is not { Facet: null } plan || panel.Panel != 0)
         {
             return false;
         }
@@ -971,13 +965,18 @@ public sealed partial class PlotEngine : IDisposable
 
     internal bool IsPolar(PanelId panel) => PanelOf(panel).Polar is not null;
 
+    /// <summary>Returns whether a panel is three-dimensional (row K1): its view holds a z range and a camera.</summary>
+    internal bool IsSpace(PanelId panel) => IsSpace(panel.Plot);
+
+    private bool IsSpace(int plot) => SpecOf(plot).Coord is Cartesian3DCoordSpec;
+
     /// <summary>
-    /// Throws when a panel is three-dimensional (row K1): its pixels do not stand for one x and one y (Issue #509 Decision
-    /// 27). Row K1d gives such a panel its own view, tools, and hits.
+    /// Throws when a panel is three-dimensional (row K1): its pixels do not stand for one x and one y (design §13.8, Issue #509
+    /// Decision 27).
     /// </summary>
     private void ThrowIfSpace(PanelId panel, string what, string parameter)
     {
-        if (PanelOf(panel).Box is not null)
+        if (IsSpace(panel))
         {
             throw new ArgumentException($"A three-dimensional panel takes no {what} of two dimensions (design §13.2).", parameter);
         }
@@ -1027,6 +1026,18 @@ public sealed partial class PlotEngine : IDisposable
         _active = panel;
         var moves = Movable(panel.Plot, axes);
         var next = Resolve(panel.Plot, panel.Panel, _states[panel.Plot].Target[panel.Panel]);
+        if (IsSpace(panel))
+        {
+            // About the box's center, whatever the pixel (design §13.8): no depth stands under a pixel alone.
+            next = PanelDomains.OfSpace(
+                (moves & ViewAxes.X) != 0 ? Zoom(next.X, 0.5, factor) : next.X,
+                (moves & ViewAxes.Y) != 0 ? Zoom(next.Y, 0.5, factor) : next.Y,
+                (moves & ViewAxes.Z) != 0 ? Zoom(next.Z, 0.5, factor) : next.Z,
+                next.Camera
+            );
+            Commit(panel, next, moves, animate, grouped ? HistoryMode.Group : HistoryMode.Push);
+            return;
+        }
 
         // At the pixel of the zoom before, over the view it left, the zoom keeps that zoom's shares (design §6.2, Issue
         // #633): the panel the view's tick labels laid out since may have moved under the still pointer.
@@ -1046,12 +1057,64 @@ public sealed partial class PlotEngine : IDisposable
         _zoomView = Resolve(panel.Plot, panel.Panel, _states[panel.Plot].Target[panel.Panel]);
     }
 
+    /// <summary>
+    /// Turns a panel's camera by pixels (design §13.8 "行 K1 の操作", row K1): by π over the panel's width and over its height,
+    /// the way a pointer turns a box it holds.
+    /// </summary>
+    internal void Rotate(PanelId panel, Vector2 pixels)
+    {
+        CheckPanel(panel);
+        if (!IsSpace(panel))
+        {
+            throw new ArgumentException("A panel that is not three-dimensional has no camera to turn (design §13.8).", nameof(panel));
+        }
+
+        _active = panel;
+        var guide = PanelOf(panel);
+        var next = Resolve(panel.Plot, panel.Panel, _states[panel.Plot].Target[panel.Panel]);
+        var camera = next.Camera!.Value;
+        var elevation = camera.Elevation + (Math.PI * pixels.Y / Math.Max(guide.Height, 1));
+        var turned = new Camera3D(
+            camera.Azimuth - (Math.PI * pixels.X / Math.Max(guide.Width, 1)),
+            Math.Clamp(elevation, -Math.PI / 2, Math.PI / 2),
+            camera.Projection
+        );
+        Drag(panel, PanelDomains.OfSpace(next.X, next.Y, next.Z, turned), ViewAxes.None, grouped: false);
+    }
+
+    /// <summary>Turns a panel's camera to a preset view (design §13.8, row K1), the short way; false on a panel with no camera.</summary>
+    private bool Look(PanelId panel, PresetView3D view)
+    {
+        if (!IsSpace(panel))
+        {
+            return false;
+        }
+
+        var next = Resolve(panel.Plot, panel.Panel, _states[panel.Plot].Target[panel.Panel]);
+        var camera = CameraMotion3D.Preset(view, next.Camera!.Value);
+        Commit(panel, PanelDomains.OfSpace(next.X, next.Y, next.Z, camera), ViewAxes.None, animate: true, HistoryMode.Push);
+        return true;
+    }
+
     internal void Pan(PanelId panel, Vector2 pixels, ViewAxes axes, bool grouped)
     {
         CheckPanel(panel);
         _active = panel;
         var moves = Movable(panel.Plot, axes);
         var next = Resolve(panel.Plot, panel.Panel, _states[panel.Plot].Target[panel.Panel]);
+        if (IsSpace(panel))
+        {
+            var shares = SpaceShares(panel, pixels, next.Camera!.Value);
+            next = PanelDomains.OfSpace(
+                (moves & ViewAxes.X) != 0 ? Shift(next.X, shares.X) : next.X,
+                (moves & ViewAxes.Y) != 0 ? Shift(next.Y, shares.Y) : next.Y,
+                (moves & ViewAxes.Z) != 0 ? Shift(next.Z, shares.Z) : next.Z,
+                next.Camera
+            );
+            Drag(panel, next, moves, grouped);
+            return;
+        }
+
         var (sx, sy) = PanShares(panel, pixels, secondary: false);
         var (sx2, sy2) = PanShares(panel, pixels, secondary: true);
         next = new PanelDomains(
@@ -1060,6 +1123,15 @@ public sealed partial class PlotEngine : IDisposable
             (moves & ViewAxes.X2) != 0 ? Shift(next.X2, sx2) : next.X2,
             (moves & ViewAxes.Y2) != 0 ? Shift(next.Y2, sy2) : next.Y2
         );
+        Drag(panel, next, moves, grouped);
+    }
+
+    /// <summary>
+    /// Takes the view a move of the pointer gives, at once: into the gesture's one entry of the history, into the group's, or
+    /// as an entry of its own.
+    /// </summary>
+    private void Drag(PanelId panel, in PanelDomains next, ViewAxes moves, bool grouped)
+    {
         if (_inGesture)
         {
             _states[panel.Plot].Touched = true;
@@ -1075,6 +1147,7 @@ public sealed partial class PlotEngine : IDisposable
     internal void ZoomToRect(PanelId panel, Vector2 corner, Vector2 opposite, ViewAxes axes, bool animate)
     {
         CheckPanel(panel);
+        ThrowIfSpace(panel, "zoom to a rectangle", nameof(panel));
         _active = panel;
         var guide = PanelOf(panel);
         var flipped = PlanOf(panel.Plot).Guides.Flipped;
@@ -1109,16 +1182,30 @@ public sealed partial class PlotEngine : IDisposable
         Commit(panel, next, moves, animate, HistoryMode.Push);
     }
 
-    internal void SetView(PanelId panel, in ScaleRange x, in ScaleRange y, bool animate)
+    internal void SetView(PanelId panel, in PanelDomains view, bool space, bool animate)
     {
         CheckPanel(panel);
-        ThrowIfSpace(panel, "view", nameof(panel));
+        if (space != IsSpace(panel))
+        {
+            throw new ArgumentException(
+                $"The view has {(space ? "three" : "two")} dimensions, and the panel {(space ? "two" : "three")} (design §13.2).",
+                nameof(view)
+            );
+        }
+
         _active = panel;
+        if (space)
+        {
+            Commit(panel, view, ViewAxes.All, animate, HistoryMode.Push);
+            return;
+        }
+
+        var (x, y) = (view.X, view.Y);
         var spec = SpecOf(panel.Plot);
         var full = Full(panel.Plot, panel.Panel);
         if (spec.Coord is PolarCoordSpec { Theta: var theta } && !SameRange(theta == PolarTheta.X ? x : y, theta == PolarTheta.X ? full.X : full.Y))
         {
-            throw new ArgumentException("The angle of polar coordinates keeps its full turn (design §6.2, row I1b).", nameof(x));
+            throw new ArgumentException("The angle of polar coordinates keeps its full turn (design §6.2, row I1b).", nameof(view));
         }
 
         // The secondary scales follow their primaries by the same shares, so that the lines over both keep their overlap.
@@ -1367,6 +1454,28 @@ public sealed partial class PlotEngine : IDisposable
         : axis == guide.Y2 ? HitAreaKind.AxisY2
         : HitAreaKind.Figure;
 
+    /// <summary>
+    /// Returns the axis of a panel in three dimensions whose band holds a pixel (design §13.8): the rectangles of the labels
+    /// and the title it draws. Null where there is none.
+    /// </summary>
+    private static HitAreaKind? SpaceKind(PanelGuide guide, float x, float y)
+    {
+        foreach (var text in guide.BoxTexts)
+        {
+            if (text.Contains(new Vector2(x, y)))
+            {
+                return text.Axis switch
+                {
+                    0 => HitAreaKind.AxisX,
+                    1 => HitAreaKind.AxisY,
+                    _ => HitAreaKind.AxisZ,
+                };
+            }
+        }
+
+        return null;
+    }
+
     private static bool Matches(InputBinding binding, ModifierKeys modifiers, HitAreaKind area) =>
         binding.Modifiers == modifiers && (binding.Areas & area) != 0;
 
@@ -1424,9 +1533,8 @@ public sealed partial class PlotEngine : IDisposable
             var g = guides.PanelAt(p);
             if (x >= g.Left && x < g.Left + g.Width && y >= g.Top && y < g.Top + g.Height)
             {
-                // A panel in three dimensions is the figure's space until row K1d brings its tools: those of two dimensions
-                // act on a panel alone.
-                return new HitArea(g.Box is null ? HitAreaKind.Panel : HitAreaKind.Figure, new PanelId(plot, p));
+                var kind = g.Box is null ? HitAreaKind.Panel : SpaceKind(g, x, y) ?? (HitAreaKind.Panel | HitAreaKind.Panel3D);
+                return new HitArea(kind, new PanelId(plot, p));
             }
         }
 
@@ -1442,9 +1550,17 @@ public sealed partial class PlotEngine : IDisposable
             return new HitArea(HitAreaKind.Legend, new PanelId(plot, 0));
         }
 
-        // The axes of three dimensions lie inside their panels.
         if (guides.PanelAt(0).Box is not null)
         {
+            // The axes of three dimensions lie inside their panels, but for a long text of one at the edge.
+            for (var p = 0; p < panels; p++)
+            {
+                if (SpaceKind(guides.PanelAt(p), x, y) is { } kind)
+                {
+                    return new HitArea(kind, new PanelId(plot, p));
+                }
+            }
+
             return new HitArea(HitAreaKind.Figure, new PanelId(plot, 0));
         }
 
@@ -1798,6 +1914,12 @@ public sealed partial class PlotEngine : IDisposable
     /// <summary>Hovers at a pixel with a tool's settings (design §6.5, row I2b): called by the tool on a move.</summary>
     internal void HoverAt(HoverTool tool, Vector2 pixel)
     {
+        // A panel in three dimensions draws no crosshair (design §13.8), and answers no hits yet: nothing is hovered.
+        if ((_context.Hit.Kind & HitAreaKind.Panel3D) != 0)
+        {
+            return;
+        }
+
         _hovered = true;
         (_hoverTool, _hoverPixel) = (tool, pixel);
         HitAgain();
@@ -2433,6 +2555,14 @@ public sealed partial class PlotEngine : IDisposable
                 };
                 Pan(panel, new Vector2(dx, dy), ViewAxes.All, grouped: false);
                 return true;
+            case ViewCommand.ViewTop:
+                return Look(panel, PresetView3D.Top);
+            case ViewCommand.ViewFront:
+                return Look(panel, PresetView3D.Front);
+            case ViewCommand.ViewSide:
+                return Look(panel, PresetView3D.Side);
+            case ViewCommand.ViewIsometric:
+                return Look(panel, PresetView3D.Isometric);
             default:
                 return false;
         }
@@ -2450,7 +2580,8 @@ public sealed partial class PlotEngine : IDisposable
         var spec = SpecOf(plot);
         var guide = PanelOf(panel);
         var now = Resolve(plot, p, state.Target[p]);
-        _proposal.Start(panel, _reason, (guide.Left, guide.Top, guide.Width, guide.Height), next.X, next.Y);
+        var space = IsSpace(panel);
+        _proposal.Start(panel, _reason, (guide.Left, guide.Top, guide.Width, guide.Height), next, space);
         foreach (var constraint in Constraints)
         {
             if (!constraint.Constrain(_proposal))
@@ -2460,14 +2591,15 @@ public sealed partial class PlotEngine : IDisposable
         }
 
         // A secondary scale that moved with its primary follows what the constraints did to the primary.
-        var (x, y) = (_proposal.X, _proposal.Y);
-        var (x2, y2) = (next.X2, next.Y2);
-        if ((moves & ViewAxes.X2) != 0 && (moves & ViewAxes.X) != 0)
+        var proposed = _proposal.Domains;
+        var (x, y) = (proposed.X, proposed.Y);
+        var (x2, y2) = space ? (proposed.X2, proposed.Y2) : (next.X2, next.Y2);
+        if (!space && (moves & ViewAxes.X2) != 0 && (moves & ViewAxes.X) != 0)
         {
             x2 = Follow(next.X, x, x2, Reversed(spec.ScaleX) == Reversed(spec.ScaleX2));
         }
 
-        if ((moves & ViewAxes.Y2) != 0 && (moves & ViewAxes.Y) != 0)
+        if (!space && (moves & ViewAxes.Y2) != 0 && (moves & ViewAxes.Y) != 0)
         {
             y2 = Follow(next.Y, y, y2, Reversed(spec.ScaleY) == Reversed(spec.ScaleY2));
         }
@@ -2475,12 +2607,19 @@ public sealed partial class PlotEngine : IDisposable
         // The limits come last, so that no constraint takes a view past them.
         var flipped = PlanOf(plot).Guides.Flipped;
         var (alongX, alongY) = flipped ? (guide.Height, guide.Width) : (guide.Width, guide.Height);
-        if (!ZoomLimits.Wide(x, alongX) || !ZoomLimits.Wide(y, alongY) || !ZoomLimits.Wide(x2, alongX) || !ZoomLimits.Wide(y2, alongY))
+        if (guide.Box is { } box)
+        {
+            // The box spans the shorter side of its rectangle, whichever way an axis runs. The camera, in y2, has no width.
+            (alongX, alongY) = (Math.Min(box.Width, box.Height), Math.Min(box.Width, box.Height));
+        }
+
+        if (!ZoomLimits.Wide(x, alongX) || !ZoomLimits.Wide(y, alongY) || !ZoomLimits.Wide(x2, alongX) || (!space && !ZoomLimits.Wide(y2, alongY)))
         {
             return;
         }
 
-        // An axis the proposal leaves where it was keeps its target: a full view stays the spec's, which follows the data.
+        // An axis or a camera the proposal leaves where it was keeps its target: a full view stays the spec's, which follows
+        // the data.
         var current = state.Target[p];
         var view = new PanelDomains(
             SameRange(x, now.X) ? current.X : x,
@@ -2497,13 +2636,16 @@ public sealed partial class PlotEngine : IDisposable
     /// <summary>Gives a panel's shared axes to every panel of a facet that shares them (design §6.2, row I1b).</summary>
     private void Share(int plot, int panel, PanelDomains[] views)
     {
-        if (views.Length < 2 || PlanOf(plot).Facet is not { } facet)
+        var shared = SharedViews(plot);
+        if (shared == LinkKinds.None)
         {
             return;
         }
 
-        var spec = SpecOf(plot);
-        var (shareX, shareY) = (!facet.Arrangement.FreeXOf(spec.ScaleX), !facet.Arrangement.FreeY);
+        var (shareX, shareY) = ((shared & LinkKinds.ViewX) != 0, (shared & LinkKinds.ViewY) != 0);
+
+        // The z and the camera of three dimensions stand in the places of the secondary scales.
+        var (shareX2, shareY2) = IsSpace(plot) ? ((shared & LinkKinds.ViewZ) != 0, (shared & LinkKinds.Camera) != 0) : (shareX, shareY);
         var source = views[panel];
         for (var q = 0; q < views.Length; q++)
         {
@@ -2511,8 +2653,8 @@ public sealed partial class PlotEngine : IDisposable
             views[q] = new PanelDomains(
                 shareX ? source.X : view.X,
                 shareY ? source.Y : view.Y,
-                shareX ? source.X2 : view.X2,
-                shareY ? source.Y2 : view.Y2
+                shareX2 ? source.X2 : view.X2,
+                shareY2 ? source.Y2 : view.Y2
             );
         }
     }
@@ -2603,8 +2745,15 @@ public sealed partial class PlotEngine : IDisposable
             var (before, after) = (state.Work[p], state.Target[p]);
 
             // A link copies the primary scales (Issue #373 Decision 2): a change of a secondary scale alone copies nothing.
-            var axes = (SameRange(before.X, after.X) ? ViewAxes.None : ViewAxes.X) | (SameRange(before.Y, after.Y) ? ViewAxes.None : ViewAxes.Y);
-            QueueView(plot, p, axes, animate);
+            var kinds =
+                (SameRange(before.X, after.X) ? LinkKinds.None : LinkKinds.ViewX) | (SameRange(before.Y, after.Y) ? LinkKinds.None : LinkKinds.ViewY);
+            if (IsSpace(plot))
+            {
+                kinds |= SameRange(before.Z, after.Z) ? LinkKinds.None : LinkKinds.ViewZ;
+                kinds |= before.Camera == after.Camera ? LinkKinds.None : LinkKinds.Camera;
+            }
+
+            QueueView(plot, p, kinds, animate);
         }
 
         var outer = !_draining;
@@ -2648,7 +2797,7 @@ public sealed partial class PlotEngine : IDisposable
         if (ViewChanged is { } handler)
         {
             var view = Resolve(plot, panel, _states[plot].Target[panel]);
-            handler(new ViewChange(new PanelId(plot, panel), reason, view.X, view.Y));
+            handler(new ViewChange(new PanelId(plot, panel), reason, view, IsSpace(plot)));
         }
     }
 
@@ -2673,6 +2822,17 @@ public sealed partial class PlotEngine : IDisposable
         for (var p = 0; p < state.Panels; p++)
         {
             var (from, to, full) = (state.From[p], state.Target[p], Full(plot, p));
+            if (IsSpace(plot))
+            {
+                state.Shown[p] = PanelDomains.OfSpace(
+                    Lerp(from.X, to.X, full.X, eased),
+                    Lerp(from.Y, to.Y, full.Y, eased),
+                    Lerp(from.Z, to.Z, full.Z, eased),
+                    Between(from.Camera, to.Camera, full.Camera, eased)
+                );
+                continue;
+            }
+
             state.Shown[p] = new PanelDomains(
                 Lerp(from.X, to.X, full.X, eased),
                 Lerp(from.Y, to.Y, full.Y, eased),
@@ -2680,6 +2840,12 @@ public sealed partial class PlotEngine : IDisposable
                 Lerp(from.Y2, to.Y2, full.Y2, eased)
             );
         }
+
+        // Two cameras of the spec's stay the spec's, as two ranges of no view do.
+        static Camera3D? Between(Camera3D? from, Camera3D? to, Camera3D? full, double share) =>
+            (from ?? full, to ?? full) is ({ } start, { } end) && (from is not null || to is not null)
+                ? CameraMotion3D.Interpolate(start, end, share)
+                : to;
     }
 
     private void NewStates(int count)
@@ -2713,7 +2879,15 @@ public sealed partial class PlotEngine : IDisposable
     private PanelDomains Full(int plot, int panel)
     {
         var full = PlanOf(plot).Full;
-        return panel < full.Length ? full[panel] : PanelDomains.None;
+        if (panel < full.Length)
+        {
+            return full[panel];
+        }
+
+        // Nothing is laid out yet, as in a target too small: a camera needs no layout.
+        return SpecOf(plot).Coord is Cartesian3DCoordSpec space
+            ? PanelDomains.OfSpace(ScaleRange.None, ScaleRange.None, ScaleRange.None, space.Camera)
+            : PanelDomains.None;
     }
 
     /// <summary>Returns a view with each axis that has none at the full view's range.</summary>
@@ -2730,8 +2904,8 @@ public sealed partial class PlotEngine : IDisposable
 
     /// <summary>
     /// Returns the axes an operation may move on a plot (design §6.2, row I1b): of those asked, a cartesian plot's x, y, and
-    /// secondary scales, a polar plot's radius alone, and none of a plot in three dimensions until row K1d. A second axis with no secondary scale is a transform's, which follows
-    /// its primary: asking for it moves the primary.
+    /// secondary scales, a polar plot's radius alone, and x, y, and z of a plot in three dimensions. A second axis with no
+    /// secondary scale is a transform's, which follows its primary: asking for it moves the primary.
     /// </summary>
     private ViewAxes Movable(int plot, ViewAxes axes)
     {
@@ -2749,8 +2923,8 @@ public sealed partial class PlotEngine : IDisposable
         return spec.Coord switch
         {
             PolarCoordSpec { Theta: var theta } => axes & (theta == PolarTheta.X ? ViewAxes.Y : ViewAxes.X),
-            Cartesian3DCoordSpec => ViewAxes.None,
-            _ => axes,
+            Cartesian3DCoordSpec => axes,
+            _ => axes & ~ViewAxes.Z,
         };
     }
 
@@ -2803,6 +2977,34 @@ public sealed partial class PlotEngine : IDisposable
         }
 
         return (Reversed(scaleX) ? x : -x, Reversed(scaleY) ? y : -y);
+    }
+
+    /// <summary>
+    /// Returns the shares of the x, the y, and the z range a move of pixels shifts the view of a panel in three dimensions by
+    /// (design §13.8): the move along the screen's right and up, taken into the box's coordinates at the depth of its center,
+    /// where the data follow the pointer; each scale's direction taken.
+    /// </summary>
+    private Double3 SpaceShares(PanelId panel, Vector2 pixels, in Camera3D camera)
+    {
+        if (PanelOf(panel).Box is not { IsEmpty: false } box)
+        {
+            return default;
+        }
+
+        var spec = SpecOf(panel.Plot);
+        var basis = CameraBasis3D.Of(camera);
+
+        // The bounding sphere's plane through the center: 2√3 of the box over the shorter side, less the field of view's part
+        // (BoxTransform3D.WriteBoxToClip).
+        var perPixel = 2 * BoxExtent3D.Radius / (Math.Cos(camera.Projection.FieldOfView / 2) * Math.Min(box.Width, box.Height));
+        var (across, up) = (pixels.X * perPixel, -pixels.Y * perPixel);
+        return new Double3(Share(0, Reversed(spec.ScaleX)), Share(1, Reversed(spec.ScaleY)), Share(2, Reversed(spec.ScaleZ)));
+
+        double Share(int axis, bool reversed)
+        {
+            var share = ((basis.Right[axis] * across) + (basis.Up[axis] * up)) / (2 * box.Extent.Half[axis]);
+            return reversed ? share : -share;
+        }
     }
 
     private void CheckPanel(PanelId panel)
