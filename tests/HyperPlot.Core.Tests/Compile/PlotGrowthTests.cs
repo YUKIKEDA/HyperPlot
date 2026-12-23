@@ -688,6 +688,84 @@ public sealed class PlotGrowthTests
     }
 
     /// <summary>
+    /// A split layer has its encodings only when each of its parts does: what a layer that stands by is asked for the scales it
+    /// will be drawn with (design §4.8 "伸びる表", §5.5.2 "行 R3d2 のエンコードの列").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait and a pool of 2 threads; raw points of 200,000 rows, split by a category of 2 and sized by a
+    ///   number, settled. A growing table has no column of categories yet (row C5), and a split layer of a whole table takes
+    ///   changed columns in place, so the layer is asked itself. The size scale's transform blocks a worker at one value of the
+    ///   first part while it is told to.
+    ///
+    /// Steps:
+    /// - Block, and ask the layer for its encodings with a size domain twice as wide until the second part has them; let the worker
+    ///   go, and ask until it answers yes.
+    ///
+    /// Expected:
+    /// - The answer is no as long as the first part has none, with the second part's there too. After it, both parts' codes are of
+    ///   the wide domain.
+    /// </remarks>
+    [Fact]
+    public void PollEncodings_SplitLayer_IsReadyWithTheLastOfItsParts()
+    {
+        const int Rows = 200_000;
+        const float Held = 500;
+        var sizes = Enumerable.Range(0, Rows).Select(i => (float)(i % 100)).ToArray();
+        sizes[150_000] = Held;
+        var table = DataTable
+            .Create()
+            .Add("x", Column.Wrap([.. Enumerable.Range(0, Rows).Select(i => (double)i)]))
+            .Add("y", Column.Wrap([.. Enumerable.Range(0, Rows).Select(i => MathF.Sin(i * 0.001f))]))
+            .Add("s", Column.Wrap(sizes))
+            .Add("c", Column.Categorical([.. Enumerable.Range(0, Rows).Select(i => i % 2 == 0 ? "even" : "odd")]))
+            .Build();
+        using var gate = new ManualResetEventSlim(true);
+        using var pool = new PlotWorkerPool(2);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        var points = new PointLayerSpec
+        {
+            X = table.Col<double>("x"),
+            Y = table.Col<float>("y"),
+            ColorBy = table.Cat("c").ToColumnRef(),
+            SizeBy = table.Col<float>("s"),
+            Draw = PointDraw.Points,
+        };
+        var spec = Plot.Create(table).Theme(TestPlans.Bare).Line(table.Col<double>("x"), table.Col<float>("y")).Build();
+        var scale = Scale.Size(Scale.Transform(new WaitsOffThread(Environment.CurrentManagedThreadId, gate, Held)));
+        engine.SetPlot(spec with { Layers = [points], ScaleSize = scale });
+        Settle(engine);
+        var plan = engine.Plan!;
+        var layer = Assert.IsType<SplitPlan>(plan.Layers[0]);
+        var parts = layer.Parts.Cast<IndexedPointPlan>().ToArray();
+        Assert.Equal(2, parts.Length);
+        var wide = new SizeScale();
+        wide.Take(plan.Size!);
+        wide.Domain = new ScaleRange(0, 0, 2 * Held);
+        Assert.True(layer.PollEncodings(plan.Color, plan.Size));
+        gate.Reset();
+        try
+        {
+            Eventually.True(
+                () =>
+                {
+                    Assert.False(layer.PollEncodings(plan.Color, wide));
+                    return parts[1].Codes?.Map.Size == wide.Axis;
+                },
+                "the second part's codes"
+            );
+            Assert.False(layer.PollEncodings(plan.Color, wide));
+        }
+        finally
+        {
+            gate.Set();
+        }
+
+        Eventually.True(() => layer.PollEncodings(plan.Color, wide), "the first part's codes");
+        Assert.All(parts, part => Assert.Equal(wide.Axis, part.Codes!.Map.Size));
+    }
+
+    /// <summary>
     /// A layer that has the newest rows already is made again with one that shares its scale and does not: the other's rows
     /// change its codes (Issue #499 decision 44).
     /// </summary>
