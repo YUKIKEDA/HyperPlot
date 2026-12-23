@@ -5,8 +5,8 @@
 .DESCRIPTION
     Every agent's machine-bound run (a gate, a GPU test, a measurement, a NativeAOT publish) goes through this script, so
     that all of them wait by the same rule:
-    - It writes "<Prefix> <Label> wait HH:mm:ss" first ("wait check" with -Check), and checks every 0.3 s whether it may
-      start. It reads the last 400 lines: a start line with no later exit line for the same prefix and label is an open
+    - It writes "<Prefix> <Label> wait [check ]pid=<id>/<process start time> HH:mm:ss" first ("check" with -Check), and
+      checks every 0.3 s whether it may start. It reads the last 400 lines: a start line with no later exit line for the same prefix and label is an open
       run, and a wait line with no start after it is a waiting run.
     - A run without -Check (a measurement) starts only when no run is open and its wait line is the oldest.
     - A run with -Check (a build, a test run, a publish that is not timed) starts beside at most one other check: no
@@ -14,7 +14,8 @@
       So a measurement waits only for the runs that came before it.
     - Its start line names its process: "<Prefix> <Label> start pid=<id>/<process start time> [check ]HH:mm:ss". A waiter closes
       an open run whose process is gone with "exit stale", and an open run whose start names no process with
-      "exit stale-no-pid": such a start was not written by this script, and only this script writes starts.
+      "exit stale-no-pid": such a start was not written by this script, and only this script writes starts. It closes a
+      wait whose process is gone with "exit stale" too, so that a waiter stopped by force does not hold up the others.
     - After it writes its start, it reads the log again, and backs off and waits again when a run is open that it may not
       run beside.
     - It writes "<Prefix> <Label> exit <code> HH:mm:ss" on every path, a failure and a stop included. A run that is
@@ -56,8 +57,9 @@ $Log = [IO.Path]::GetFullPath($Log)
 $key = "$Prefix $Label"
 $pattern = '^(?<key>\S+ \S+) (?<kind>wait|start|exit)( |$)'
 $self = Get-Process -Id $PID
-$kind = if ($Check) { 'check' } else { '' }
-$owner = "pid=$PID/$($self.StartTime.ToFileTimeUtc())$(if ($Check) { ' check' })"
+$process = "pid=$PID/$($self.StartTime.ToFileTimeUtc())"
+$owner = "$process$(if ($Check) { ' check' })"
+$waiter = "$(if ($Check) { 'check ' })$process"
 $maxChecks = 2
 
 # Opens the log. A writer lets others read but not write: an append seeks to the end when it opens the file, so of two
@@ -91,10 +93,10 @@ function Write-Line([string] $lineKey, [string] $kind, [string] $rest = '') {
     }
 }
 
-# Whether the process that a start line names still runs: the same id with the same start time, so that a reused id
-# does not keep a dead run open.
+# Whether the process that a wait or a start line names still runs: the same id with the same start time, so that a reused
+# id does not keep a dead run open. Null when the line names none.
 function Test-Owner([string] $line) {
-    if ($line -notmatch ' start pid=(?<id>\d+)/(?<started>\d+) ') {
+    if ($line -notmatch '^\S+ \S+ (wait|wait check|start) pid=(?<id>\d+)/(?<started>\d+) ') {
         return $null
     }
 
@@ -108,7 +110,7 @@ function Test-CheckLine([string] $line) {
 }
 
 # The runs open, and the runs waiting in the order written, over the last 400 lines; Checks holds the keys of the waiting
-# runs that are checks.
+# runs that are checks, and WaitLines the last wait line of each key.
 function Read-Queue {
     $stream = Open-Log Open Read
     try {
@@ -123,12 +125,14 @@ function Read-Queue {
     $open = [Collections.Generic.Dictionary[string, string]]::new()
     $waiting = [Collections.Generic.List[string]]::new()
     $checks = [Collections.Generic.HashSet[string]]::new()
+    $waitLines = [Collections.Generic.Dictionary[string, string]]::new()
     foreach ($line in $lines) {
         if ($line -notmatch $pattern) { continue }
         $k = $Matches.key
         switch ($Matches.kind) {
             'wait' {
                 if (-not $waiting.Contains($k)) { $waiting.Add($k) }
+                $waitLines[$k] = $line
                 if (Test-CheckLine $line) { [void] $checks.Add($k) } else { [void] $checks.Remove($k) }
             }
             'start' { $open[$k] = $line; [void] $waiting.Remove($k) }
@@ -137,7 +141,7 @@ function Read-Queue {
         }
     }
 
-    [pscustomobject] @{ Open = $open; Waiting = $waiting; Checks = $checks }
+    [pscustomobject] @{ Open = $open; Waiting = $waiting; Checks = $checks; WaitLines = $waitLines }
 }
 
 # Whether this run may be open beside the other open runs: a measurement beside none, a check beside fewer than the
@@ -168,7 +172,8 @@ function Test-Turn($queue) {
     Test-Beside $queue $ahead
 }
 
-# Closes the open runs of others whose process is gone or whose start names none, and returns the queue without them.
+# Closes the open runs of others whose process is gone or whose start names none, and the waits of others whose process is
+# gone, and returns the queue without them.
 function Close-Stale($queue) {
     foreach ($k in @($queue.Open.Keys)) {
         if ($k -eq $key) { continue }
@@ -183,6 +188,13 @@ function Close-Stale($queue) {
         }
     }
 
+    foreach ($k in @($queue.Waiting)) {
+        if ($k -ne $key -and $false -eq (Test-Owner $queue.WaitLines[$k])) {
+            Write-Line $k 'exit' "stale closed-by=$key"
+            [void] $queue.Waiting.Remove($k)
+        }
+    }
+
     $queue
 }
 
@@ -193,7 +205,7 @@ $started = $false
 $timedOut = $false
 $code = $null
 try {
-    Write-Line $key 'wait' $kind
+    Write-Line $key 'wait' $waiter
     while (-not $started) {
         $queue = Close-Stale (Read-Queue)
         if (Test-Turn $queue) {
@@ -202,7 +214,7 @@ try {
             if (-not (Test-Beside (Read-Queue))) {
                 # A run that this one may not run beside started at the same instant: back off and wait again.
                 Write-Line $key 'exit' 'backoff'
-                Write-Line $key 'wait' $kind
+                Write-Line $key 'wait' $waiter
                 continue
             }
 
@@ -212,7 +224,7 @@ try {
 
         if (-not $queue.Waiting.Contains($key)) {
             # The wait line is no longer among the lines read: without a new one, this run would never have its turn.
-            Write-Line $key 'wait' $kind
+            Write-Line $key 'wait' $waiter
         }
 
         Start-Sleep -Milliseconds 300
