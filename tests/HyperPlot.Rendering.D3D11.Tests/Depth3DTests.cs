@@ -435,29 +435,291 @@ public sealed class Depth3DTests
     }
 
     /// <summary>
-    /// A line seen from its end shows its nearer end's depth (design §5.3 "深度").
+    /// Where a part of a line is seen from its end, the line shows the depth of that part's nearer end, whatever the cap, the
+    /// join, and the direction (design §5.3 "深度").
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - A 64 × 64 WARP target, positions in pixels and depth; a disc at depth 0.5 that wrote its depth.
+    /// - A 64 × 64 WARP target, positions in pixels and depth; a red disc at depth 0.5 that wrote its depth.
+    /// - Blue lines of width 10 in three shapes: two points at one pixel, at depths 0.9 and 0.1; those two and a third point to
+    ///   their right at 0.9; and those two between a point to their left and one below, both at 0.9. Each also with the two depths
+    ///   swapped, and each of these from its last point to its first.
     ///
     /// Steps:
-    /// - Draw a line of width 6 over the disc's center whose ends are the same pixel at depths 0.9 and 0.1; read.
+    /// - Draw the disc and one line with TestWrite; read a pixel that only the piece at the shared pixel covers: the dot, the cap
+    ///   beside the line, or the outside of the corner.
     ///
     /// Expected:
-    /// - The center shows the line's color.
+    /// - The line's color, and the depth 0.1.
     /// </remarks>
-    [Fact]
-    public void Line_SeenFromItsEnd_HasTheDepthOfItsNearerEnd()
+    /// <param name="join">The line's join.</param>
+    /// <param name="cap">The line's cap.</param>
+    [Theory]
+    [InlineData(LineJoin.Round, LineCap.Round)]
+    [InlineData(LineJoin.Round, LineCap.Square)]
+    [InlineData(LineJoin.Miter, LineCap.Round)]
+    [InlineData(LineJoin.Miter, LineCap.Square)]
+    public void Line_SeenFromItsEnd_HasTheDepthOfItsNearerEnd(LineJoin join, LineCap cap)
+    {
+        var style = new LineStyle(Blue, 10) { Join = join, Cap = cap };
+        foreach (var (first, second) in ((float, float)[])[(0.9f, 0.1f), (0.1f, 0.9f)])
+        {
+            Vector3[] end = [new(32.5f, 32.5f, first), new(32.5f, 32.5f, second)];
+            Check("dot", end, 32, 32);
+            Check("cap", [.. end, new(54, 32.5f, 0.9f)], 30, 32);
+            Check("corner", [new(10, 32.5f, 0.9f), .. end, new(32.5f, 54, 0.9f)], 34, 30);
+        }
+
+        void Check(string shape, Vector3[] points, int x, int y)
+        {
+            foreach (var line in (Vector3[][])[points, [.. points.Reverse()]])
+            {
+                var list = new RenderList();
+                list.SetTransform(Pixels());
+                list.DrawMarkers3D([new(32.5f, 32.5f, 0.5f)], new MarkerStyle(Red, 30), DepthMode.TestWrite);
+                list.DrawPolyline3D(line, style, DepthMode.TestWrite);
+
+                var (pixels, depths) = DrawWithDepth(list);
+
+                var at = (y * Size) + x;
+                var text = $"{shape} through depths {string.Join(", ", line.Select(p => p.Z))}: red {pixels[at * 4]}, depth {depths[at]}.";
+                Assert.True(pixels[at * 4] == Blue.R && pixels[(at * 4) + 2] == Blue.B && depths[at] == 0.1f, text);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A dashed line that is not round hides what is drawn later behind its dashes, and not in its gaps (design §5.3 "丸でない線").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A 64 × 64 WARP target, positions in pixels and depth. A red line with butt caps, 6 pixels wide, at depth 0.3 from x 4 to 60
+    ///   in two segments, with a dash of 6 and a gap of 4, or dashes of 6 and 2 and gaps of 3: every dash ends between two pixels.
+    ///
+    /// Steps:
+    /// - Draw the line with TestWrite, then a blue square over the whole target at depth 0.6; read the row through the line.
+    ///
+    /// Expected:
+    /// - Red at the pixels of the dashes, counted from the pattern, and blue at those of the gaps.
+    /// </remarks>
+    /// <param name="intervals">The pattern: a dash and a gap in turn.</param>
+    [Theory]
+    [InlineData(new[] { 6f, 4f })]
+    [InlineData(new[] { 6f, 3f, 2f, 3f })]
+    public void DashedLine_ThatIsNotRound_HidesBehindItsDashesOnly(float[] intervals)
     {
         var list = new RenderList();
         list.SetTransform(Pixels());
-        list.DrawMarkers3D([new(32.5f, 32.5f, 0.5f)], new MarkerStyle(Red, 20), DepthMode.TestWrite);
-        list.DrawPolyline3D([new(32.5f, 32.5f, 0.9f), new(32.5f, 32.5f, 0.1f)], new LineStyle(Blue, 6), DepthMode.TestWrite);
+        list.DrawPolyline3D(
+            [new(4, 32.5f, 0.3f), new(24, 32.5f, 0.3f), new(60, 32.5f, 0.3f)],
+            new LineStyle(Red, 6, LineDash.Of(intervals)) { Cap = LineCap.Butt },
+            DepthMode.TestWrite
+        );
+        list.DrawMarkers3D([new(32, 32, 0.6f)], new MarkerStyle(Blue, 200, MarkerShape.Square), DepthMode.TestWrite);
 
         var pixels = Draw(list, Size, Size);
 
-        Assert.Equal([Blue.R, Blue.G, Blue.B, 255], pixels.AsSpan(((32 * Size) + 32) * 4, 4).ToArray());
+        // Whether the pattern is on at each whole pixel of its period, written out.
+        bool[] on = [.. intervals.SelectMany((length, i) => Enumerable.Repeat(i % 2 == 0, (int)length))];
+        for (var x = 0; x < Size; x++)
+        {
+            var expected = x is >= 4 and < 60 && on[(x - 4) % on.Length] ? Red : Blue;
+            var at = ((32 * Size) + x) * 4;
+            Assert.True(
+                (pixels[at], pixels[at + 1], pixels[at + 2]) == (expected.R, expected.G, expected.B),
+                $"x {x}: {pixels[at]}, {pixels[at + 1]}, {pixels[at + 2]}."
+            );
+        }
+    }
+
+    /// <summary>
+    /// A line narrower than half a pixel writes no depth, and one a little wider does (the contract of
+    /// <see cref="RenderList.DrawPolyline3D"/>, design §5.3 "深度").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A 64 × 64 WARP target, positions in pixels and depth; a line with a corner through pixel centers at depth 0.3, of width
+    ///   0.49 or 0.51: round, dashed, with square caps, with a miter join and round caps, and dashed with butt caps.
+    ///
+    /// Steps:
+    /// - Draw it with TestWrite and read the depth; then the same with a blue square over the whole target behind it, at 0.8.
+    ///
+    /// Expected:
+    /// - At 0.49, every depth is 1 and the square covers every pixel. At 0.51, some depth is 0.3 and the line shows through.
+    /// </remarks>
+    [Fact]
+    public void Line_NarrowerThanHalfAPixel_HidesNothing()
+    {
+        LineStyle[] styles =
+        [
+            new(Red, 1),
+            new(Red, 1, new LineDash(7, 4)),
+            new(Red, 1) { Cap = LineCap.Square },
+            new(Red, 1) { Join = LineJoin.Miter },
+            new(Red, 1, new LineDash(7, 4)) { Cap = LineCap.Butt },
+        ];
+        Vector3[] points = [new(8.5f, 20.5f, 0.3f), new(40.5f, 20.5f, 0.3f), new(40.5f, 52.5f, 0.3f)];
+        for (var i = 0; i < styles.Length; i++)
+        {
+            foreach (var width in (float[])[0.49f, 0.51f])
+            {
+                var list = new RenderList();
+                list.SetTransform(Pixels());
+                list.DrawPolyline3D(points, styles[i] with { Width = width }, DepthMode.TestWrite);
+                var depths = DrawWithDepth(list).Depths;
+                list.DrawMarkers3D([new(32, 32, 0.8f)], new MarkerStyle(Blue, 200, MarkerShape.Square), DepthMode.TestWrite);
+                var pixels = Draw(list, Size, Size);
+
+                var wrote = depths.Count(d => d == 0.3f);
+                var shown = Enumerable.Range(0, Size * Size).Count(p => pixels[p * 4] != Blue.R);
+                Assert.Equal(depths.Length - wrote, depths.Count(d => d == 1));
+                Assert.True(
+                    width < 0.5f ? wrote + shown == 0 : wrote > 20 && shown == wrote,
+                    $"Style {i}, width {width}: {wrote} wrote, {shown} show."
+                );
+            }
+        }
+    }
+
+    /// <summary>
+    /// The dash pattern goes on over the part that a face cuts away, without that part's length (design §5.3 "面での切り方").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A 64 × 64 WARP target, positions in pixels and depth. A line of width 2 along y 8 from (0, 8, −1) to (30, 8, 2) and on to
+    ///   (60, 8, 0.5), inside the faces from x 10 to 20 and from x 50 to 60; a dash of 6 and a gap of 8; round, and with butt caps.
+    ///
+    /// Steps:
+    /// - Draw it with TestWrite; read the row under y 8.
+    ///
+    /// Expected:
+    /// - The dash from x 10 to 16; then, 10 pixels drawn, a gap to x 54 and a dash to 60. A pattern that counted the cut part, or
+    ///   began again, would be on at x 52 or off at x 54.
+    /// </remarks>
+    /// <param name="cap">The line's cap.</param>
+    [Theory]
+    [InlineData(LineCap.Round)]
+    [InlineData(LineCap.Butt)]
+    public void DashedLine_CutByTheFaces_GoesOnWithoutTheCutPart(LineCap cap)
+    {
+        var list = new RenderList();
+        list.SetTransform(Pixels());
+        list.DrawPolyline3D(
+            [new(0, 8, -1), new(30, 8, 2), new(60, 8, 0.5f)],
+            new LineStyle(Red, 2, new LineDash(6, 8)) { Cap = cap },
+            DepthMode.TestWrite
+        );
+
+        var pixels = Draw(list, Size, Size);
+
+        // A round cap reaches 1 pixel past each end: those pixels are left out.
+        int[] on = [.. Enumerable.Range(10, 6), .. Enumerable.Range(54, 6)];
+        int[] off = [5, 8, 18, 25, 40, 48, 50, 51, 52, 62];
+        Assert.All(on, x => Assert.Equal((x, Red.G), (x, pixels[(((8 * Size) + x) * 4) + 1])));
+        Assert.All(off, x => Assert.Equal((x, White.G), (x, pixels[(((8 * Size) + x) * 4) + 1])));
+    }
+
+    /// <summary>
+    /// The buffers of the records grow when a list has more than they hold, and the list then draws as on a backend that starts
+    /// with it (design §5.3 "3 成分のコマンド").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A WARP backend and a 480 × 360 target; a list with one segment, one mitered corner, and one marker; and one with a round and a
+    ///   mitered line of 400 segments each and 300 markers.
+    ///
+    /// Steps:
+    /// - Draw the small list, the large one, and the small one again on one backend, reading the capacities after each; draw each
+    ///   list on a backend of its own.
+    ///
+    /// Expected:
+    /// - The capacities hold the small list, then the large one, and stay. Each image is that of the list's own backend.
+    /// </remarks>
+    [Fact]
+    public void Buffers_GrowWithTheList_AndDrawTheSame()
+    {
+        using var backend = D3D11Backend.Create(useWarp: true);
+        using var target = backend.CreateRenderTarget(new RenderTargetDescription(Width, Height, DepthFormat.Float32));
+        var small = Marks(1, 1);
+        var large = Marks(400, 300);
+        var pixels = new byte[Width * Height * 4];
+
+        DrawAndCompare(small);
+        var before = (backend.Lines3D.SegmentCapacity, backend.Markers3D.InstanceCapacity);
+        Assert.True(before is (>= 3 and < 800, >= 1 and < 300), $"Capacities {before}.");
+        DrawAndCompare(large);
+        var after = (backend.Lines3D.SegmentCapacity, backend.Markers3D.InstanceCapacity);
+        Assert.True(after is (>= 800, >= 300), $"Capacities {after}.");
+        DrawAndCompare(small);
+        Assert.Equal(after, (backend.Lines3D.SegmentCapacity, backend.Markers3D.InstanceCapacity));
+
+        void DrawAndCompare(RenderList list)
+        {
+            target.Clear(White);
+            backend.Draw(target, list);
+            target.ReadPixels(pixels);
+            Assert.Equal(Draw(list, Width, Height), pixels);
+        }
+
+        static RenderList Marks(int segments, int markers)
+        {
+            var list = new RenderList();
+            list.SetTransform(Panel(Camera(Width, Height, 0.7), Width, Height));
+            var knot = Knots(1, 400)[0];
+            list.DrawPolyline3D(knot.AsSpan(0, segments + 1), new LineStyle(Blue, 2), DepthMode.TestWrite);
+            list.DrawPolyline3D(
+                [.. knot.AsSpan(0, Math.Max(segments, 2) + 1).ToArray().Select(p => -p)],
+                new LineStyle(Red, 5) { Join = LineJoin.Miter, Cap = LineCap.Square },
+                DepthMode.TestWrite
+            );
+            list.DrawMarkers3D(Uniform(markers), new MarkerStyle(Palette[2], 6), DepthMode.TestWrite);
+            return list;
+        }
+    }
+
+    /// <summary>
+    /// <see cref="IGpuBackend.Copy"/> copies the color and not the depth (design §5.3 "深度").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Two 64 × 64 WARP targets with depth: a red marker wrote 0.2 on the first; the second is cleared.
+    ///
+    /// Steps:
+    /// - Copy the first to the second; read the second; draw a blue marker at 0.8 there; read again.
+    ///
+    /// Expected:
+    /// - Red, then blue: the second's depth is still the farthest.
+    /// </remarks>
+    [Fact]
+    public void Copy_LeavesTheDepth()
+    {
+        using var backend = D3D11Backend.Create(useWarp: true);
+        using var source = backend.CreateRenderTarget(new RenderTargetDescription(Size, Size, DepthFormat.Float32));
+        using var destination = backend.CreateRenderTarget(new RenderTargetDescription(Size, Size, DepthFormat.Float32));
+        source.Clear(White);
+        destination.Clear(White);
+        Mark(source, Red, 0.2f);
+
+        backend.Copy(source, destination);
+
+        Assert.Equal(Red.R, Center());
+        Mark(destination, Blue, 0.8f);
+        Assert.Equal(Blue.R, Center());
+
+        void Mark(IRenderTarget target, Color color, float depth)
+        {
+            var list = new RenderList();
+            list.SetTransform(Pixels());
+            list.DrawMarkers3D([new(32.5f, 32.5f, depth)], new MarkerStyle(color, 12), DepthMode.TestWrite);
+            backend.Draw(target, list);
+        }
+
+        byte Center()
+        {
+            var pixels = new byte[Size * Size * 4];
+            destination.ReadPixels(pixels);
+            return pixels[((32 * Size) + 32) * 4];
+        }
     }
 
     /// <summary>
@@ -802,6 +1064,20 @@ public sealed class Depth3DTests
         var pixels = new byte[width * height * 4];
         target.ReadPixels(pixels);
         return pixels;
+    }
+
+    /// <summary>Draws a list on a 64 × 64 target of its own; returns the pixels and the depths.</summary>
+    private static (byte[] Pixels, float[] Depths) DrawWithDepth(RenderList list)
+    {
+        using var backend = D3D11Backend.Create(useWarp: true);
+        using var target = (D3D11RenderTarget)backend.CreateRenderTarget(new RenderTargetDescription(Size, Size, DepthFormat.Float32));
+        target.Clear(White);
+        backend.Draw(target, list);
+        var pixels = new byte[Size * Size * 4];
+        var depths = new float[Size * Size];
+        target.ReadPixels(pixels);
+        target.ReadDepth(depths);
+        return (pixels, depths);
     }
 
     /// <summary>A transform whose positions are pixels of a 64 × 64 target in x and y and the depth in z.</summary>
