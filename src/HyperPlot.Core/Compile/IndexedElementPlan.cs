@@ -59,8 +59,7 @@ internal sealed class IndexedElementPlan : LayerPlan
             RuleLayerSpec rule => rule.X.IsDefault ? ElementForm.RuleAtY : ElementForm.RuleAtX,
             _ => ElementForm.Line,
         };
-        _indexing.EnterElements(build.Layer);
-        _panel = _indexing.ElementsOf(build, build.Layer);
+        _panel = _indexing.EnterElements(build, build.Layer);
         _number = _panel.Add(this);
     }
 
@@ -75,6 +74,9 @@ internal sealed class IndexedElementPlan : LayerPlan
 
     /// <inheritdoc />
     public override bool RecordedProvisional => _panel.IsProvisional;
+
+    /// <inheritdoc />
+    internal override bool HasDrawing => _panel.HasDrawing;
 
     /// <inheritdoc />
     internal override bool Scans => true;
@@ -151,15 +153,15 @@ internal sealed class IndexedElementPlan : LayerPlan
         _waits = indexes.Waits;
         if (!TryInput(indexes, out var input))
         {
-            return LayerReadiness.Pending;
+            // What a new index is made of is not there yet: a layer that has drawn stays as it is meanwhile.
+            return _input == default ? LayerReadiness.Pending : LayerReadiness.Previous;
         }
 
         if (_index is null || input != _input)
         {
             // A new width or baseline of the bars is a new index: the answers of the old one stay until it is there.
             _input = input;
-            _index?.Dispose();
-            _index = null;
+            GiveUpIndex();
             if (_indexing.BuildingElements is { IsComplete: false, Fault: null } other)
             {
                 if (!indexes.Waits)
@@ -232,8 +234,7 @@ internal sealed class IndexedElementPlan : LayerPlan
         _panel.Release();
         _snapshot?.Release();
         _snapshot = null;
-        _index?.Dispose();
-        _index = null;
+        GiveUpIndex();
     }
 
     /// <summary>
@@ -354,6 +355,19 @@ internal sealed class IndexedElementPlan : LayerPlan
         };
 
     private static double StrokeOf(LayerSpec spec) => spec is RectLayerSpec or BarLayerSpec ? 0 : StyleOf(spec).Width;
+
+    // Disposes the index. A disposed one never completes, so that nothing is left waiting for it: the next series to build
+    // would wait without an end (design §5.5.3).
+    private void GiveUpIndex()
+    {
+        if (_index is not null && ReferenceEquals(_indexing.BuildingElements, _index))
+        {
+            _indexing.BuildingElements = null;
+        }
+
+        _index?.Dispose();
+        _index = null;
+    }
 
     private bool IsLast(in SeriesHit hit) => hit.Row < 0 && hit.X == _last.X && hit.Y == _last.Y;
 
@@ -565,6 +579,13 @@ internal sealed class IndexedElementPlan : LayerPlan
         {
             var (x0, y0) = ((lines.SlopeX * elements.X0[i]) + lines.OffsetX, (lines.SlopeY * elements.Y0[i]) + lines.OffsetY);
             var (x1, y1) = ((lines.SlopeX * elements.X1[i]) + lines.OffsetX, (lines.SlopeY * elements.Y1[i]) + lines.OffsetY);
+            if (Spec is ErrorBarLayerSpec && !Touches(context, x0, y0, x1, y1))
+            {
+                // Neither its line nor a cap that reaches into the panel, as a layer of few error bars draws: else the cap would
+                // come and go with how much wider than the panel the set is.
+                continue;
+            }
+
             var (a, b) = (new Vector2((float)x0, (float)y0), new Vector2((float)x1, (float)y1));
             if (_form == ElementForm.RuleAtX)
             {
@@ -582,7 +603,7 @@ internal sealed class IndexedElementPlan : LayerPlan
             else if (!double.IsNaN(elements.Values[i]))
             {
                 space[count++] = new ElementLineRecord(a, b, cap, RenderList.PackPremultiplied(colors.Of(elements.Values[i])));
-                if (Spec is ErrorBarLayerSpec && Touches(context, x0, y0, x1, y1))
+                if (Spec is ErrorBarLayerSpec)
                 {
                     _errorBars.Set(i, x0, y0, y1);
                 }

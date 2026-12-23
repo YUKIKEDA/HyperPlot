@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace HyperPlot.DataPath;
 
@@ -33,13 +34,14 @@ internal static class ElementScenes
         };
         for (var run = 1; run <= Builds; run++)
         {
-            var stages = new Stages();
+            var stages = new Stages<ElementJob>();
             var began = Stopwatch.GetTimestamp();
             stages.Start = began;
             using var index = pool.BuildElementIndex(input, tuning with { JobEnded = stages.Add }, SpatialCopyAllocator.Default);
             index.Completion.Wait();
             var seconds = Stopwatch.GetElapsedTime(began).TotalSeconds;
             var snapshot = index.Acquire();
+            var tableBytes = snapshot.Nodes.Length * (long)Unsafe.SizeOf<ElementNode>();
             Scenes.Report(
                 options,
                 run,
@@ -53,6 +55,8 @@ internal static class ElementScenes
                     ("gb_per_s", bytes / seconds / 1e9),
                     ("source_bytes", bytes),
                     ("index_bytes", snapshot.ByteCount),
+                    ("table_bytes", tableBytes),
+                    ("copy_bytes", snapshot.ByteCount - tableBytes),
                     ("cells", snapshot.Nodes.Length),
                     .. stages.Lines(),
                 ]
@@ -201,38 +205,4 @@ internal static class ElementScenes
                 make(i, random);
             }
         });
-
-    // When each stage ended, from the last of its jobs.
-    private sealed class Stages
-    {
-        private readonly long[] _ends = new long[Enum.GetValues<ElementJob>().Length];
-        private readonly long[] _ticks = new long[Enum.GetValues<ElementJob>().Length];
-
-        public long Start { get; set; }
-
-        public void Add(ElementJob job, long ticks)
-        {
-            var now = Stopwatch.GetTimestamp();
-            Interlocked.Add(ref _ticks[(int)job], ticks);
-            var seen = Volatile.Read(ref _ends[(int)job]);
-            while (now > seen)
-            {
-                seen = Interlocked.CompareExchange(ref _ends[(int)job], now, seen);
-            }
-        }
-
-        // The time of each stage in ms, from the end of the one before it, and the sum of its jobs' times.
-        public IEnumerable<(string Key, object Value)> Lines()
-        {
-            var last = Start;
-            foreach (var job in Enum.GetValues<ElementJob>())
-            {
-                var end = _ends[(int)job];
-                var name = job.ToString().ToLowerInvariant();
-                yield return ($"{name}_ms", Stopwatch.GetElapsedTime(last, end).TotalMilliseconds);
-                yield return ($"{name}_busy_ms", Stopwatch.GetElapsedTime(0, _ticks[(int)job]).TotalMilliseconds);
-                last = end;
-            }
-        }
-    }
 }

@@ -44,7 +44,7 @@ public sealed class PlotGrowthTests
     /// Preconditions:
     /// - A layer of the geom over an evenly spaced or a stored x, and y values with NaN, or with none; a render that waits.
     ///   The rows end at, before, and past the edges of the buckets and of a chunk, from 0 rows; segments and rects end at
-    ///   their limit of 131,072.
+    ///   131,072, past which they are on the index path.
     ///
     /// Steps:
     /// - After each append, render the same spec with the plan; render a spec of the same layer over a DataTable of the rows
@@ -202,7 +202,8 @@ public sealed class PlotGrowthTests
     ///   100,000 or 200,000 rows, drawn until the frame is not provisional.
     ///
     /// Steps:
-    /// - Append 50,000 rows; draw one frame; append 1,000 more; draw until a frame is not provisional.
+    /// - Append 50,000 rows; draw one frame; append 1,000 more; draw until a frame is not provisional. The clock of the cache
+    ///   moves 10 s a frame for points of a number, past the 5 s after which a layer is replaced without all it draws.
     ///
     /// Expected:
     /// - The first frame is provisional, its line has the new rows, and the other layer the old. The last has all the rows in
@@ -227,7 +228,9 @@ public sealed class PlotGrowthTests
         var data = new Data(start + 51_000, nan: false);
         using var pool = new PlotWorkerPool(1);
         using var table = Data.Create(stored: true);
-        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        var (backend, time) = (new NullBackend(), new ManualTime());
+        backend.Images.Tick.Time = time;
+        using var engine = new PlotEngine(backend, 200, 100, 1, pool);
         data.AppendTo(table, start, stored: true);
         engine.SetPlot(Beside(table.Table, geom));
         Settle(engine);
@@ -240,11 +243,13 @@ public sealed class PlotGrowthTests
 
         data.AppendTo(table, data.Length, stored: true);
         Settle(engine, () =>
+        {
+            time.Advance(TimeSpan.FromSeconds(geom == "number point" ? 10 : 0));
             Assert.True(
                 geom != "number point" || engine.Plan!.Layers[1] is not IndexedPointPlan { Codes: null },
                 "a frame drew the points in one color and one size"
-            )
-        );
+            );
+        });
         Assert.Equal((data.Length, data.Length), Rows(engine));
         if (geom == "number point")
         {
@@ -285,6 +290,131 @@ public sealed class PlotGrowthTests
             using var whole = TestPlans.Create(pool, 200, 100);
             whole.Waits = true;
             GeomTesting.AssertSameList(whole.Render(Beside(data.Whole(data.Length, stored: true), geom)), engine.Plan!.List);
+        }
+    }
+
+    /// <summary>
+    /// A layer on the index path that is made again for more rows is replaced once the new one has something to draw: no frame
+    /// is without it, while its index, its elements, its picture, and its pages or tiles are made (design §4.8 "伸びる表").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait and a pool of 1 thread; a line, and beside it rects, segments, or bars colored by a number,
+    ///   of 100,000 rows, or points, raw or as a density, of 1,000,000 rows, whose pages take 4 frames to send; also points
+    ///   colored and sized by a number, whose scales have domains given (row R3d2). Drawn until the frame is not provisional.
+    ///
+    /// Steps:
+    /// - Append 2,000 rows before every second frame, the elements past 131,072, until the layer was replaced 6 times.
+    ///
+    /// Expected:
+    /// - Every frame draws the layer: thousands of elements, or images, or as many resident points as the layer has rows, with
+    ///   the pages of their codes. Points of a number are always drawn by it. The layer's rows never go down, and it is replaced
+    ///   each time by one of more rows.
+    /// </remarks>
+    [Theory]
+    [InlineData("raw point")]
+    [InlineData("density")]
+    [InlineData("raw number point")]
+    [InlineData("number density")]
+    [InlineData("wide rect")]
+    [InlineData("segment")]
+    [InlineData("number bar")]
+    public void RenderFrame_RowsBeforeEveryOtherFrame_NeverLacksTheLayer(string geom)
+    {
+        var data = new Data(6_000_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        var byNumber = geom is "raw number point" or "number density";
+        var rows = byNumber || geom is "raw point" or "density" ? 1_000_000 : 100_000;
+        data.AppendTo(table, rows, stored: true);
+        var spec = Beside(table.Table, geom);
+        var domain = Scale.Linear().WithDomain(-1_000, 1_000);
+        engine.SetPlot(byNumber ? spec with { ScaleColor = Scale.Sequential(ColorMaps.Viridis, domain), ScaleSize = Scale.Size(domain) } : spec);
+        Settle(engine);
+        var (replaced, drawn, frames) = (0, engine.Plan!.Layers[1], 0);
+        Eventually.True(
+            () =>
+            {
+                if (frames++ % 2 == 0)
+                {
+                    rows = Math.Min(rows + 2_000, data.Length);
+                    data.AppendTo(table, rows, stored: true);
+                }
+
+                engine.RenderFrame();
+                engine.Plan!.Images.Sent();
+                var (list, layer) = (engine.Plan.List, engine.Plan.Layers[1]);
+                var length = layer.Columns[0].Length;
+                var elements = list.Rects.Length + list.Segments.Length + list.Markers.Length + list.ElementLines.Length;
+                var points = Points(list);
+                Assert.True(
+                    list.Images.Length > 0 || (layer is IndexedPointPlan ? points >= length : elements > 50_000),
+                    $"frame {frames}, replaced {replaced} times: {elements} elements, {points} points of {length}"
+                );
+                Assert.True(!byNumber || layer is IndexedPointPlan { Codes: not null }, "a frame drew the points in one color and one size");
+                if (!ReferenceEquals(layer, drawn))
+                {
+                    Assert.True(length > drawn.Columns[0].Length || replaced == 0);
+                    (replaced, drawn) = (replaced + 1, layer);
+                }
+
+                return replaced == 6;
+            },
+            "six replacements"
+        );
+    }
+
+    /// <summary>
+    /// A point layer made again under a budget too small for it asks for what the drawn one draws, and is replaced though the
+    /// cache has no room for both (design §4.8 "伸びる表").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait, on a clock that stands still, over a line and points, settled. Auto over 1,500,000
+    ///   points with a budget of 64 tiles, the least that holds any and 17,040,384 bytes, under the 18,000,000 of the points,
+    ///   so that the budget alone makes it a density. Points over 200,000 with a budget of 4 pages of 65,536 points, which
+    ///   holds the 4 of the drawn layer and none of the new one.
+    ///
+    /// Steps:
+    /// - Append 5,000 rows and draw until the layer was replaced; 3 times.
+    ///
+    /// Expected:
+    /// - The layer is replaced each time, and settles after it. Every frame of Auto draws images and holds no page. Points,
+    ///   whose old pages leave only once they are not drawn, are drawn from pages again when they settle.
+    /// </remarks>
+    [Theory]
+    [InlineData(PointDraw.Auto, 1_500_000, ResidencyCache.PageSlots * ResidencyCache.FaceBytes)]
+    [InlineData(PointDraw.Points, 200_000, 4 * PointPages.PagePoints * PointPages.PointBytes)]
+    public void RenderFrame_UnderASmallBudget_ReplacesPointsAsTheyAreDrawn(PointDraw draw, int start, long budget)
+    {
+        var data = new Data(start + 15_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        var backend = new NullBackend { Images = new ResidencyCache(budget) };
+        backend.Images.Tick.Time = new ManualTime();
+        using var engine = new PlotEngine(backend, 200, 100, 1, pool);
+        data.AppendTo(table, start, stored: true);
+        var spec = Beside(table.Table, "point");
+        engine.SetPlot(spec with { Layers = [spec.Layers[0], (PointLayerSpec)spec.Layers[1] with { Draw = draw }] });
+        Settle(engine);
+        for (var rows = start + 5_000; rows <= data.Length; rows += 5_000)
+        {
+            data.AppendTo(table, rows, stored: true);
+            Eventually.True(
+                () =>
+                {
+                    engine.RenderFrame();
+                    backend.Images.Sent();
+                    var list = engine.Plan!.List;
+                    Assert.Equal(draw == PointDraw.Auto, list.Images.Length > 0);
+                    Assert.True(draw == PointDraw.Points || (backend.Images.Points.PagesInUse == 0 && backend.Images.Points.ReadsInUse == 0));
+                    return engine.Plan.Layers[1].Columns[0].Length == rows;
+                },
+                "the replacement"
+            );
+            Settle(engine);
+            Assert.Equal(draw == PointDraw.Points ? rows : 0, Points(engine.Plan!.List));
         }
     }
 
@@ -568,12 +698,25 @@ public sealed class PlotGrowthTests
     private static (long Line, long Layer) Rows(PlotEngine engine) =>
         (engine.Plan!.Layers[0].Columns[0].Length, engine.Plan.Layers[1].Columns[0].Length);
 
+    // The points of the pages that are there: a run without a slot, or without one for its codes, draws nothing.
+    private static long Points(RenderList list)
+    {
+        var points = 0L;
+        foreach (ref readonly var run in list.ResidentRuns)
+        {
+            points += run.Slot < 0 || run.Codes is { Drawn: true, Slot: < 0 } ? 0 : run.Count;
+        }
+
+        return points;
+    }
+
     private static void Settle(PlotEngine engine, Action? after = null) =>
         Eventually.True(
             () =>
             {
                 engine.RenderFrame();
                 after?.Invoke();
+                engine.Plan!.Images.Sent();
                 return !engine.IsProvisional;
             },
             "a frame that is not provisional"
@@ -611,10 +754,14 @@ public sealed class PlotGrowthTests
                 "error" => plot.ErrorBar(x, a, b),
                 "point" => plot.Point(x, a),
                 "number point" => plot.Point(x, a, p => p.ColorBy(b).SizeBy(b)),
+                "raw point" => plot.Point(x, a, p => p.Draw(PointDraw.Points)),
+                "raw number point" => plot.Point(x, a, p => p.Draw(PointDraw.Points).ColorBy(b).SizeBy(b)),
+                "number density" => plot.Point(x, a, p => p.Draw(PointDraw.Density).ColorBy(b).SizeBy(b)),
                 "density" => plot.Point(x, a, p => p.Draw(PointDraw.Density).Density(map: ColorMaps.Viridis)),
                 "uniform point" => plot.Point(table.Col<double>("x"), a),
                 "rule" => plot.VRule(x),
                 "rect" or "polar rect" => plot.Rect(x, x, a, b),
+                "wide rect" => plot.Rect(x, table.Col<double>("x"), a, b),
                 "number bar" => plot.Bar(x, a, configure: s => s.ColorBy(b)),
                 "segment" => plot.Segment(x, a, x, b),
                 "histogram" => plot.Histogram(a),

@@ -368,6 +368,76 @@ public sealed class PlotWorkerPool : IDisposable
     }
 
     /// <summary>
+    /// Starts building an octree over the points of a three-dimensional scatter and returns it at once (design §13.3). Until
+    /// the first build ends, <see cref="WorkerIndex{TSnapshot, TBuild, TJob}.Acquire"/> lends a snapshot that holds nothing.
+    /// </summary>
+    /// <param name="input">The columns, the rows, and the transforms. Dispose the index before the columns.</param>
+    /// <returns>The index, which the pool builds in the background. A build that throws sets <see cref="WorkerIndex{TSnapshot, TBuild, TJob}.Fault"/>.</returns>
+    /// <exception cref="ArgumentException">
+    /// The columns differ in length; the first row is negative or after the row past the last; or there are more than 2^32 − 1 rows.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">The pool was disposed before the call.</exception>
+    internal OctreeIndex BuildOctree(in OctreeInput input) => BuildOctree(input, OctreeTuning.Default, SpatialCopyAllocator.Default);
+
+    /// <summary>Starts building an octree with the constants and the allocator that the caller passes: the tests and the benchmarks only.</summary>
+    /// <param name="input">The columns, the rows, and the transforms.</param>
+    /// <param name="tuning">The constants of the build.</param>
+    /// <param name="allocator">What makes the copy.</param>
+    /// <returns>The index.</returns>
+    /// <exception cref="ArgumentException">As the other overload; or a constant is out of its range.</exception>
+    internal OctreeIndex BuildOctree(in OctreeInput input, OctreeTuning tuning, SpatialCopyAllocator allocator)
+    {
+        var columns = new List<Column>();
+        foreach (var column in (ReadOnlySpan<Column>)[input.X, input.Y, input.Z])
+        {
+            if (column.Length != input.X.Length)
+            {
+                ThrowHelper.ThrowOctreeColumnsDiffer(input.X.Length, column.Length);
+            }
+
+            if (!columns.Contains(column))
+            {
+                columns.Add(column);
+            }
+        }
+
+        if (input.Rows.Start < 0 || input.Rows.Start > input.Rows.End)
+        {
+            ThrowHelper.ThrowSpatialRowsInvalid(input.Rows.Start, input.Rows.End);
+        }
+
+        if (input.Rows.EndIn(input.X.Length) - input.Rows.Start > OctreeInput.MostRows)
+        {
+            ThrowHelper.ThrowOctreeRowsTooMany(input.Rows.EndIn(input.X.Length) - input.Rows.Start);
+        }
+
+        if (!int.IsPow2(tuning.RowsPerUnit) || tuning.RowsPerUnit > Column.ChunkLength)
+        {
+            ThrowHelper.ThrowSpatialUnitInvalid(tuning.RowsPerUnit);
+        }
+
+        if (
+            tuning.LeafCapacity < 1
+            || tuning.ThinningBits is < 1 or > OctreeTuning.MostThinningBits
+            || tuning.BucketTarget < tuning.LeastBucketTarget
+        )
+        {
+            ThrowHelper.ThrowOctreeTuningInvalid(tuning);
+        }
+
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var index = new OctreeIndex(this, input, [.. columns], tuning, allocator);
+        if (!Register(index.Work))
+        {
+            // The pool was disposed while the index was made: no worker is left to build it.
+            index.Dispose();
+            throw new ObjectDisposedException(nameof(PlotWorkerPool));
+        }
+
+        return index;
+    }
+
+    /// <summary>
     /// Computes the chunk statistics of a column in the background (design §3.2). Do this for a stored X column before M4
     /// extraction reads it: until every chunk's statistics are computed, an extraction over it is provisional and does not
     /// check that the column is non-decreasing (design §5.5.1).

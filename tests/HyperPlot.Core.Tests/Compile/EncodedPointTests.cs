@@ -35,7 +35,7 @@ public sealed class EncodedPointTests
     /// - Plain: 5 pages of 786,432 B, then 1.
     /// - Colored: a frame with runs before the codes has none that name codes, and is provisional. Each frame from then on sends
     ///   the pages of the codes and of the points missing yet, at most 4 MB; the last frame has 6 runs with a slot for each of
-    ///   the two, and 12 pages are in use.
+    ///   the two, and 12 pages are in use. The layer has no drawing before its codes.
     /// </remarks>
     [Theory]
     [InlineData(false)]
@@ -60,6 +60,7 @@ public sealed class EncodedPointTests
             var plan = engine.Plan!.Layers[0] as IndexedPointPlan;
             Assert.All(drawn, run => Assert.Equal(plan!.Codes is not null, run.Codes.Drawn));
             Assert.True(!encoded || drawn.Length == 0 || plan!.Codes is not null || engine.IsProvisional);
+            Assert.True(!encoded || plan is null || plan.Codes is not null || !plan.HasDrawing);
         });
 
         var runs = backend.LastList!.ResidentRuns.ToArray();
@@ -76,6 +77,66 @@ public sealed class EncodedPointTests
         else
         {
             Assert.Equal([5L * Page * 12, Page * 12L], sent);
+        }
+    }
+
+    /// <summary>
+    /// A layer whose encodings are there has a drawing only once the pages of its points and their codes, or the faces of its
+    /// means, are sent, those of a new domain too: what a layer of a growing table waits for (design §4.8 "伸びる表").
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The layer of the first test, colored and sized, as Points or as a density; an engine that does not wait, and
+    ///   another over a line on the same backend.
+    ///
+    /// Steps:
+    /// - Draw the line, count a whole frame's upload as staged in the tick, and draw the layer in the same tick, until its
+    ///   codes are there. Draw until the frame is not provisional. Then the same with another domain of the color.
+    ///
+    /// Expected:
+    /// - In the tick with no room the layer has no drawing, though after the new domain the
+    ///   6 pages of its points are still there, recorded with no slot as their codes have none; once settled it has one.
+    /// </remarks>
+    [Theory]
+    [InlineData(PointDraw.Points)]
+    [InlineData(PointDraw.Density)]
+    public void HasDrawing_IsFalseUntilThePagesOrTheFacesAreSent(PointDraw draw)
+    {
+        using var scene = new Scene(Count);
+        var backend = new NullBackend();
+        using var engine = new PlotEngine(backend, 640, 360);
+        using var other = new PlotEngine(backend, 640, 360);
+        var line = DataTable.Create().Add("x", Column.Uniform(0, 1, 10)).Add("y", Column.Wrap(new double[10])).Build();
+        other.SetPlot(Plot.Create(line).Line(line.Col<double>("x"), line.Col<double>("y")).Build());
+        var (before, frames) = (default(PointEncodingSnapshot), 0);
+        foreach (var end in (double[])[1, 0.5])
+        {
+            var color = Scale.Sequential(ColorMaps.Viridis, Scale.Linear().WithDomain(0, end));
+            engine.SetPlot(scene.Spec(p => p with { Draw = draw }) with { ScaleColor = color });
+            Eventually.True(
+                () =>
+                {
+                    var mark = TimeSpan.FromSeconds(++frames);
+                    backend.Images.Sent();
+                    other.RenderFrame(mark);
+                    backend.Images.Count(ResidencyCache.FrameUpload);
+                    engine.RenderFrame(mark);
+                    return engine.Plan!.Layers[0] is IndexedPointPlan { Codes: { } codes } && !ReferenceEquals(codes, before);
+                },
+                "the codes"
+            );
+            var plan = (IndexedPointPlan)engine.Plan!.Layers[0];
+            Assert.Equal(draw == PointDraw.Density, plan.DrewDensity);
+            Assert.False(plan.HasDrawing);
+            if (before is not null && draw == PointDraw.Points)
+            {
+                Assert.All(backend.LastList!.ResidentRuns.ToArray(), run => Assert.True(run.Slot < 0 && run.Codes.Slot < 0));
+                Assert.Equal(6, backend.Images.Points.PagesInUse);
+            }
+
+            Settle(engine, backend);
+            Assert.True(plan.HasDrawing);
+            before = plan.Codes;
         }
     }
 

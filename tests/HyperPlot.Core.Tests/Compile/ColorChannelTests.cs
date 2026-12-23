@@ -589,11 +589,12 @@ public sealed class ColorChannelTests
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - 3,000 seeded rows over an evenly spaced X, and the run [1,000, 2,000) copied into a column of its own; 100
-    ///   boundaries over the middle of the run, and over a span past both its ends.
+    /// - 3,000 seeded rows, some NaN, over an evenly spaced X and over the same values stored; the runs of 1,000, 150, 3, and
+    ///   1 rows from row 1,000, copied into columns of their own; 100 boundaries over the middle of each run, over a span past
+    ///   both its ends, and wholly before and after it.
     ///
     /// Steps:
-    /// - Extract M4 over the run and over the copy.
+    /// - Extract M4 over the run, into room for as many points as it has rows or 402, and over the copy.
     ///
     /// Expected:
     /// - The same points, roles, and breaks, the indices shifted by 1,000.
@@ -605,25 +606,44 @@ public sealed class ColorChannelTests
         var random = new Random(4);
         var values = Enumerable.Range(0, 3000).Select(i => i % 97 == 0 ? double.NaN : random.NextDouble()).ToArray();
         using var y = Column.Wrap(values);
-        using var own = Column.Wrap(values[1000..2000]);
         var x = Column.Uniform(0, 1, 3000);
-        var ownX = Column.Uniform(1000, 1, 1000);
+        using var stored = Column.Wrap(Enumerable.Range(0, 3000).Select(i => (double)i).ToArray());
         using var pyramid = pool.BuildPyramid(y);
-        using var ownPyramid = pool.BuildPyramid(own);
         await pyramid.WhenComplete();
-        await ownPyramid.WhenComplete();
-        foreach (var (low, high) in new[] { (1200.0, 1800.0), (500.0, 2500.0) })
+        foreach (var length in new[] { 1000, 150, 3, 1 })
         {
-            var boundaries = Enumerable.Range(0, 101).Select(k => low + ((high - low) * k / 100)).ToArray();
-            var run = new M4Point[M4.MaxPointCount(100)];
-            var alone = new M4Point[M4.MaxPointCount(100)];
-            var a = M4.Extract(x, pyramid, default, boundaries, run, default, new RowRange(1000, 2000));
-            var b = M4.Extract(ownX, ownPyramid, default, boundaries, alone, default);
-            Assert.Equal(b.Count, a.Count);
-            Assert.Equal(
-                alone[..b.Count].Select(p => (p.Index + 1000, p.X, p.Y, p.Roles, p.BreakBefore)),
-                run[..a.Count].Select(p => (p.Index, p.X, p.Y, p.Roles, p.BreakBefore))
-            );
+            using var own = Column.Wrap(values[1000..(1000 + length)]);
+            var ownX = Column.Uniform(1000, 1, length);
+            using var ownPyramid = pool.BuildPyramid(own);
+            await ownPyramid.WhenComplete();
+            var middle = 1000 + (length / 2.0);
+            foreach (
+                var (low, high) in new[]
+                {
+                    (middle - (0.3 * length), middle + (0.3 * length)),
+                    (middle - length, middle + length),
+                    (middle - (3 * length), middle - length),
+                    (middle + length, middle + (3 * length)),
+                }
+            )
+            {
+                var boundaries = Enumerable.Range(0, 101).Select(k => low + ((high - low) * k / 100)).ToArray();
+                var alone = new M4Point[M4.MaxPointCount(100)];
+                var b = M4.Extract(ownX, ownPyramid, default, boundaries, alone, default);
+                var rows = new RowRange(1000, 1000 + length);
+                var run = new M4Point[Math.Min(length, alone.Length)];
+                Same(M4.Extract(x, pyramid, default, boundaries, run, default, rows));
+                Same(M4.Extract(stored, pyramid, default, boundaries, run, default, rows, runNonDecreasing: true));
+
+                void Same(M4Result a)
+                {
+                    Assert.Equal(b.Count, a.Count);
+                    Assert.Equal(
+                        alone[..b.Count].Select(p => (p.Index + 1000, p.X, p.Y, p.Roles, p.BreakBefore)),
+                        run[..a.Count].Select(p => (p.Index, p.X, p.Y, p.Roles, p.BreakBefore))
+                    );
+                }
+            }
         }
     }
 
