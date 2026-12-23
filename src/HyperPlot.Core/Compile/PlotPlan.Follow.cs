@@ -162,7 +162,7 @@ internal sealed partial class PlotPlan
         }
 
         // A panel with an x of its own whose rows end before the table's last ones shows its own last ones (Issue #835 decision 31).
-        if (_follows.X.Rows > 0 && _facet is { } facet && facet.FreeXOf(scale))
+        if (_follows.X.Rows > 0 && _facet is { } facet && facet.Arrangement.FreeXOf(scale))
         {
             low = FirstOfLatest(spec, panel, _follows.X.Rows, learned, out high);
             return Shows(low, high, out latest);
