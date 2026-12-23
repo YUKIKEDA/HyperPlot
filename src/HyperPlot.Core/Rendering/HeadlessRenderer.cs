@@ -289,13 +289,18 @@ public sealed class HeadlessRenderer : IDisposable
         {
             plan.Check(plot);
         }
-        finally
+        catch
         {
             if (plan != _plan)
             {
                 plan.Dispose();
             }
+
+            throw;
         }
+
+        // The one that checked is the one drawn: a plan's number in the cache is of its making.
+        _plan = plan;
     }
 
     /// <summary>
@@ -312,13 +317,18 @@ public sealed class HeadlessRenderer : IDisposable
         {
             _ = plan.Check(figure);
         }
-        finally
+        catch
         {
             if (plan != _figure)
             {
                 plan.Dispose();
             }
+
+            throw;
         }
+
+        // The one that checked is the one drawn: a plan's number in the cache is of its making.
+        _figure = plan;
     }
 
     /// <summary>Takes the plans of a figure, releasing the plan of a plot alone.</summary>
