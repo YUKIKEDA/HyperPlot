@@ -24,7 +24,7 @@ public sealed class GroupHoverTests
     /// - A line, or a step of each mode, of 9 groups of 14 seeded rows, their rows in runs, which the layer reads in place, or
     ///   mixed, which it gathers; with a color category of its own a row, or none; every sixth y NaN, or none. The points lie
     ///   about 50 pixels apart, some past each side of the panel. 640 × 360; the radius 6 DIPs. x linear, or a power of ten on a
-    ///   log scale.
+    ///   log scale; y in [−10, 50) linear, or on a log scale, where a sixth of them does not map.
     ///
     /// Steps:
     /// - Move to 150 seeded pixels of the panel, and onto each point in the panel with no neighbor.
@@ -33,19 +33,22 @@ public sealed class GroupHoverTests
     /// - The hover holds one hit where a loop over the pieces drawn between neighboring rows finds one nearer than 6 pixels,
     ///   and none elsewhere: the distance to that piece, the row of its nearer end with its x and y, and its series' number
     ///   (the color times 9 plus the group).
-    /// - The cases include no hit, a hit with no point within the radius, and an answered row past the panel; with NaN, a
+    /// - The cases include no hit, a hit with no point within the radius, and, with y linear, an answered row past the panel; with rows that
+    ///   break the line, a
     ///   pointer on a point with no neighbor, and a straight line across the gap within the radius of a pointer with no hit.
     /// </remarks>
     [Theory]
-    [InlineData("line", false, false, false, false)]
-    [InlineData("line", true, true, true, false)]
-    [InlineData("line", false, false, true, true)]
-    [InlineData("After", false, true, false, false)]
-    [InlineData("After", true, false, true, true)]
-    [InlineData("Before", true, false, true, false)]
-    [InlineData("Middle", false, false, true, false)]
-    [InlineData("Middle", true, true, false, true)]
-    public void Default_AnswersTheNearestLineOfAGroupedLayer(string geom, bool mixed, bool colored, bool gaps, bool log)
+    [InlineData("line", false, false, false, false, false)]
+    [InlineData("line", true, true, true, false, false)]
+    [InlineData("line", false, false, true, true, false)]
+    [InlineData("After", false, true, false, false, false)]
+    [InlineData("After", true, false, true, true, false)]
+    [InlineData("Before", true, false, true, false, false)]
+    [InlineData("Middle", false, false, true, false, false)]
+    [InlineData("Middle", true, true, false, true, false)]
+    [InlineData("line", false, false, false, false, true)]
+    [InlineData("After", true, false, true, true, true)]
+    public void Default_AnswersTheNearestLineOfAGroupedLayer(string geom, bool mixed, bool colored, bool gaps, bool log, bool logY)
     {
         const int Groups = 9;
         const int Rows = 14;
@@ -71,27 +74,28 @@ public sealed class GroupHoverTests
         var mode = geom == "line" ? (StepMode?)null : Enum.Parse<StepMode>(geom);
         layer = layer is StepLayerSpec step ? step with { Mode = mode!.Value } : layer;
         ScaleSpec scale = log ? Scale.Log().WithDomain(Math.Pow(10, 0.5), Math.Pow(10, 2.8)) : Scale.Linear().WithDomain(2, 11.2);
-        using var hover = new Hovering(Spec(table, layer) with { ScaleX = scale });
+        ScaleSpec scaleY = logY ? Scale.Log().WithDomain(1, 50) : Scale.Linear().WithDomain(0, 40);
+        using var hover = new Hovering(Spec(table, layer) with { ScaleX = scale, ScaleY = scaleY });
         hover.Tool.Radius = Radius;
         var engine = hover.Engine;
         var guide = engine.Plan!.Guides.PanelAt(0);
-        var pixels = Enumerable.Range(0, N).Select(i => hover.PixelOf(OnScale(xs[i]), ys[i])).ToArray();
+        var pixels = Enumerable.Range(0, N).Select(i => Drawn(i) ? hover.PixelOf(OnScale(xs[i]), OnScaleY(ys[i])) : new Vector2(float.NaN)).ToArray();
 
         // The rows of each series in their order, joined to the one before; a piece is the corners drawn between the two.
         var joined = Enumerable
             .Range(0, Groups)
             .Select(g => Enumerable.Range(0, N).Where(i => group[i] == g).ToArray())
             .SelectMany(rows => rows.Zip(rows.Skip(1)))
-            .Where(ends => !double.IsNaN(ys[ends.First]) && !double.IsNaN(ys[ends.Second]))
+            .Where(ends => Drawn(ends.First) && Drawn(ends.Second))
             .Select(ends => (ends.First, ends.Second, Corners: Corners(ends.First, ends.Second)))
             .ToArray();
         var across = Enumerable
             .Range(0, Groups)
-            .Select(g => Enumerable.Range(0, N).Where(i => group[i] == g && !double.IsNaN(ys[i])).ToArray())
+            .Select(g => Enumerable.Range(0, N).Where(i => group[i] == g && Drawn(i)).ToArray())
             .SelectMany(rows => rows.Zip(rows.Skip(1)))
             .Where(ends => !joined.Any(j => (j.First, j.Second) == ends))
             .ToArray();
-        var alone = Enumerable.Range(0, N).Where(i => !double.IsNaN(ys[i]) && !joined.Any(j => j.First == i || j.Second == i)).ToArray();
+        var alone = Enumerable.Range(0, N).Where(i => Drawn(i) && !joined.Any(j => j.First == i || j.Second == i)).ToArray();
         var panel = new Vector4(guide.Left + 1, guide.Top + 1, guide.Left + guide.Width - 1, guide.Top + guide.Height - 1);
         var pointers = Enumerable
             .Range(0, 150)
@@ -121,18 +125,26 @@ public sealed class GroupHoverTests
             outside += Inside(pixels[row]) ? 0 : 1;
         }
 
-        Assert.True(none > 0 && noPoint > 0 && outside > 0, $"none {none}, no point in the radius {noPoint}, rows past the panel {outside}");
-        Assert.True(!gaps || (gap > 0 && pointers.Length > 150), $"pointers on a gap {gap}, points alone {pointers.Length - 150}");
+        Assert.True(
+            none > 0 && noPoint > 0 && (outside > 0 || logY),
+            $"none {none}, no point in the radius {noPoint}, rows past the panel {outside}"
+        );
+        Assert.True(!(gaps || logY) || (gap > 0 && pointers.Length > 150), $"pointers on a gap {gap}, points alone {pointers.Length - 150}");
 
         // A view's values are the scale's: the exponent on a log scale.
         double OnScale(double value) => log ? Math.Log10(value) : value;
+
+        double OnScaleY(double value) => logY ? Math.Log10(value) : value;
+
+        // A log scale maps no value of 0 or less: its row breaks the line as a NaN does.
+        bool Drawn(int row) => !double.IsNaN(ys[row]) && (!logY || ys[row] > 0);
 
         bool Inside(Vector2 p) => p.X >= panel.X && p.Y >= panel.Y && p.X <= panel.Z && p.Y <= panel.W;
 
         Vector2[] Corners(int a, int b)
         {
             var (from, to) = (pixels[a], pixels[b]);
-            var middle = hover.PixelOf(OnScale((xs[a] + xs[b]) / 2), 0).X;
+            var middle = hover.PixelOf(OnScale((xs[a] + xs[b]) / 2), 1).X;
             return mode switch
             {
                 StepMode.After => [from, new(to.X, from.Y), to],
@@ -217,6 +229,154 @@ public sealed class GroupHoverTests
         }
 
         Assert.True(hits > 0);
+    }
+
+    /// <summary>
+    /// A range of rows with a value the y scale does not map is searched no deeper than its largest value asks (design §6.3): a
+    /// pointer well above the data reads a bounded number of values, not the rows of its columns, and a series with no value
+    /// that maps answers nothing.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - One group of 200,000 rows over about 600 pixels, y in [1, 2) and every thousandth −1, on a scale whose transform is a
+    ///   logarithm that counts the values it takes, over [1, 100]; the default hover, and the mode XY. Then every y −1 on
+    ///   Scale.Log. 640 × 360.
+    ///
+    /// Steps:
+    /// - Move to y = 50 in the middle; move onto y = 1.5 there. With every y −1, move to the middle.
+    ///
+    /// Expected:
+    /// - Above the data no hit, and fewer than 500 values taken; the window of the radius holds over 5,000 rows. On the data one
+    ///   hit. With no value that maps, none.
+    /// </remarks>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(HitMode.XY)]
+    public void ValuesThatDoNotMap_DoNotOpenTheRowsAboveThem(HitMode? mode)
+    {
+        const int Rows = 200_000;
+        var random = new Random(8);
+        using var x = Column.Wrap(Enumerable.Range(0, Rows).Select(i => (double)i).ToArray());
+        using var y = Column.Wrap(Enumerable.Range(0, Rows).Select(i => i % 1000 == 500 ? -1 : 1 + random.NextDouble()).ToArray());
+        using var none = Column.Wrap(Enumerable.Repeat(-1.0, Rows).ToArray());
+        var table = DataTable.Create().Add("x", x).Add("y", y).Add("none", none).Add("g", Categories(new int[Rows], "g", 1)).Build();
+        var counting = new CountingLog();
+        var scale = Scale.Transform(counting).WithDomain(1, 100);
+        using var hover = new Hovering(
+            Spec(table, Layer("line", table.Col<double>("x"), table.Col<double>("y"), table.Cat("g").ToColumnRef(), null)) with
+            {
+                ScaleY = scale,
+            }
+        );
+        hover.Tool.Mode = mode;
+        var (above, on) = (hover.PixelOf(Rows / 2, Math.Log10(50)), hover.PixelOf(Rows / 2, Math.Log10(1.5)));
+        counting.Values = 0;
+        hover.MoveTo(above);
+        Assert.Equal(0, hover.Engine.Hover.Length);
+        Assert.InRange(counting.Values, 1, 499);
+        hover.MoveTo(on);
+        Assert.Equal(1, hover.Engine.Hover.Length);
+
+        using var empty = new Hovering(
+            Spec(table, Layer("line", table.Col<double>("x"), table.Col<double>("none"), table.Cat("g").ToColumnRef(), null)) with
+            {
+                ScaleY = Scale.Log().WithDomain(1, 100),
+            }
+        );
+        empty.Tool.Mode = mode;
+        empty.MoveTo(on);
+        Assert.Equal(0, empty.Engine.Hover.Length);
+    }
+
+    /// <summary>Of two ends as near the pointer the earlier row answers (design §6.5).</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A line of two rows, (2, 20) and (6, 20), in one group; x in [0, 8], y in [0, 40], with no guides, on 640 × 360: the ends
+    ///   lie at whole pixels, 160 and 480.
+    ///
+    /// Steps:
+    /// - Move to their middle, then a pixel to each side.
+    ///
+    /// Expected:
+    /// - Row 0 in the middle and a pixel before it, row 1 a pixel after it.
+    /// </remarks>
+    [Fact]
+    public void Default_OfEndsAsNear_AnswersTheEarlierRow()
+    {
+        using var x = Column.Wrap(new double[] { 2, 6 });
+        using var y = Column.Wrap(new double[] { 20, 20 });
+        var table = DataTable.Create().Add("x", x).Add("y", y).Add("g", Categories(new int[2], "g", 1)).Build();
+        var layer = Layer("line", table.Col<double>("x"), table.Col<double>("y"), table.Cat("g").ToColumnRef(), null);
+        using var hover = new Hovering(Spec(table, layer) with { ScaleX = Scale.Linear().WithDomain(0, 8), Theme = TestPlans.Bare });
+        Assert.Equal((160, 480), (hover.PixelOf(2, 20).X, hover.PixelOf(6, 20).X));
+        foreach (var (at, row) in new[] { (320, 0), (319, 0), (321, 1) })
+        {
+            hover.MoveTo(new Vector2(at, hover.PixelOf(2, 20).Y));
+            Assert.Equal(row, Assert.Single(hover.Engine.Hover.ToArray()).Row);
+        }
+    }
+
+    /// <summary>The nearest line of a series whose pyramid is still being built is marked provisional (Issue #337 Decision 5).</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A pool of 1 thread (`testing.mdc`) whose worker takes no frame job; a line of one group over a Y of two chunks whose
+    ///   chunk 1 is held on the worker; the domains given, so that the pyramid's build is the first to read the Y, after the
+    ///   rows of the group are found; the default hover with a radius as large as the panel.
+    ///
+    /// Steps:
+    /// - Draw, wait for the worker to reach chunk 1, and draw again; move to the panel's middle. Release the chunk; draw until the frame is not provisional; move again.
+    ///
+    /// Expected:
+    /// - One hit each time, the first provisional and the second not.
+    /// </remarks>
+    [Fact]
+    public void Default_OverABuildingPyramid_IsProvisional()
+    {
+        const int Rows = 2 * Column.ChunkLength;
+        using var pool = new PlotWorkerPool(1) { WorkersTakeJobs = false };
+        using var y = TestStorage<float>.MakeColumn([.. Enumerable.Range(0, Rows).Select(i => MathF.Sin(i * 0.001f))], out var storage);
+        storage.Hold(1);
+        try
+        {
+            var table = DataTable.Create().Add("x", Column.Uniform(0, 1, Rows)).Add("y", y).Add("g", Categories(new int[Rows], "g", 1)).Build();
+            using var engine = new PlotEngine(new NullBackend(), 640, 360, 1, pool);
+            var tool = (HoverTool)engine.Bindings.Single(b => b.Tool is HoverTool).Tool!;
+            tool.Radius = 400;
+            engine.SetPlot(
+                Spec(table, Layer("line", table.Col<double>("x"), table.Col<float>("y"), table.Cat("g").ToColumnRef(), null)) with
+                {
+                    ScaleX = Scale.Linear().WithDomain(0, Rows - 1),
+                    ScaleY = Scale.Linear().WithDomain(-1, 1),
+                }
+            );
+            engine.RenderFrame();
+            storage.WaitForWorker(1);
+            engine.RenderFrame();
+            Assert.True(engine.IsProvisional);
+            Assert.True(HitAt(new Vector2(320, 180)).Provisional);
+            storage.Release(1);
+            Eventually.True(
+                () =>
+                {
+                    engine.RenderFrame();
+                    return !engine.IsProvisional;
+                },
+                "a frame that is not provisional"
+            );
+            Assert.False(HitAt(new Vector2(321, 180)).Provisional);
+
+            SeriesHit HitAt(Vector2 at)
+            {
+                _ = engine.OnPointer(
+                    new PointerEvent(PointerEventKind.Move, at, PointerButtons.None, PointerButtons.None, ModifierKeys.None, PointerKind.Mouse, 0)
+                );
+                return Assert.Single(engine.Hover.ToArray());
+            }
+        }
+        finally
+        {
+            storage.Release(1);
+        }
     }
 
     /// <summary>Of two series at the same distance the default hover answers for the later one, which is drawn over the other.</summary>
@@ -952,6 +1112,29 @@ public sealed class GroupHoverTests
             _x.Dispose();
             _y.Dispose();
             _first.Dispose();
+        }
+    }
+
+    /// <summary>The logarithm to 10, which counts the values it maps.</summary>
+    private sealed class CountingLog : IScale
+    {
+        public long Values { get; set; }
+
+        public void Forward(ReadOnlySpan<double> values, Span<double> destination)
+        {
+            Values += values.Length;
+            for (var i = 0; i < values.Length; i++)
+            {
+                destination[i] = Math.Log10(values[i]);
+            }
+        }
+
+        public void Inverse(ReadOnlySpan<double> values, Span<double> destination)
+        {
+            for (var i = 0; i < values.Length; i++)
+            {
+                destination[i] = Math.Pow(10, values[i]);
+            }
         }
     }
 

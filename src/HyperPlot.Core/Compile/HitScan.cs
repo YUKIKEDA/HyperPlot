@@ -1075,6 +1075,24 @@ internal ref struct HitScan
     }
 
     /// <summary>
+    /// Gets the pixels across that hold every value of a range from its extremes, or false when none of them maps. An extreme
+    /// that does not map, as a value of 0 or less on a log scale, leaves the rest anywhere on its side: a transform increases,
+    /// so the box goes on without end there, and still ends at the other extreme.
+    /// </summary>
+    private readonly bool TryAcross(double min, double max, out double low, out double high)
+    {
+        (low, high) = (PixelOfValue(Y, min), PixelOfValue(Y, max));
+        if (double.IsNaN(low) && double.IsNaN(high) && Y.Transform is LogTransform)
+        {
+            return false;
+        }
+
+        var below = Y.Descending ? double.PositiveInfinity : double.NegativeInfinity;
+        (low, high) = (double.IsNaN(low) ? below : low, double.IsNaN(high) ? -below : high);
+        return true;
+    }
+
+    /// <summary>
     /// Finds the point of [start, end) nearest the cursor, closer than <paramref name="best"/> (design §6.3: the buckets of the
     /// pyramid that hold the cursor's y are descended). A range whose extremes on the screen, with the column's gap along,
     /// cannot come closer by more than half a pixel is skipped, so the point found is within half a pixel of the nearest; a
@@ -1105,7 +1123,11 @@ internal ref struct HitScan
         // extremes. A box that cannot come nearer than the best by more than the tolerance is skipped.
         var (x0, x1) = (PixelOfRow(X, x, start), PixelOfRow(X, x, end - 1));
         var (left, right) = (Math.Min(x0, x1), Math.Max(x0, x1));
-        var (p0, p1) = (PixelOfValue(Y, min), PixelOfValue(Y, max));
+        if (!TryAcross(min, max, out var p0, out var p1))
+        {
+            return;
+        }
+
         var (low, high) = (Math.Min(p0, p1), Math.Max(p0, p1));
         var inside =
             Along < left ? left - Along
@@ -1187,8 +1209,12 @@ internal ref struct HitScan
             return;
         }
 
+        if (!TryAcross(min, max, out var p0, out var p1))
+        {
+            return;
+        }
+
         var (x0, x1) = (PixelOfRow(X, x, first), PixelOfRow(X, x, last));
-        var (p0, p1) = (PixelOfValue(Y, min), PixelOfValue(Y, max));
         if (Box(x0, x1, p0, p1) >= (bestRow >= 0 ? best - Tolerance : best))
         {
             return;
