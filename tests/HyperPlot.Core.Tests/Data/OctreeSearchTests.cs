@@ -191,7 +191,7 @@ public sealed class OctreeSearchTests
     ///
     /// Expected:
     /// - Row 100 answers both times, as in a search over all rows. The search takes the points of the cube to be at one
-    ///   place, for the least distance and, at the point beside, for the least row.
+    ///   place, for the least distance and, at the point beside, for the least row, where it tests fewer than the 200.
     /// </remarks>
     [Theory]
     [InlineData("low face", false)]
@@ -239,7 +239,14 @@ public sealed class OctreeSearchTests
             Assert.Equal(Nearest(shown, x, y, 4).Row, hit?.Row);
             Assert.Equal(100, hit?.Row);
             Assert.Equal(0, hit!.Value.LeastDistance, 1e-3);
-            Assert.True(row == Count ? search.TestedCounts.LeastRow > 0 : search.OnePlaceCount > 0);
+            if (row == Count)
+            {
+                Assert.InRange(search.TestedCounts.LeastRow, 1, 150);
+            }
+            else
+            {
+                Assert.True(search.OnePlaceCount > 0);
+            }
         }
     }
 
