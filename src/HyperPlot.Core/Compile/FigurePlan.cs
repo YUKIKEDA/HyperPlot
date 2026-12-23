@@ -114,8 +114,9 @@ internal sealed class FigurePlan : IDisposable
     /// <exception cref="InvalidOperationException">A plot's compile fails as <see cref="PlotPlan.Render(PlotSpec, bool)"/> does.</exception>
     /// <param name="figure">The figure.</param>
     /// <param name="views">Each plot's views, or null for none.</param>
+    /// <param name="follows">What each plot's axes with no view show (row C4b), or null for their full ranges.</param>
     /// <param name="again">Whether this is a later round of the same render, as <see cref="PlotPlan.Render(PlotSpec, bool)"/>'s.</param>
-    internal void Render(FigureSpec figure, PanelDomains[][]? views = null, bool again = false)
+    internal void Render(FigureSpec figure, PanelDomains[][]? views = null, FollowRule[]? follows = null, bool again = false)
     {
         // The figure's frame opens before the checks and the compiles, as one plan's: the cache's budget holds for all the
         // plots (design §4.5, §5.5.2 "キャッシュを分け合う計画", §8.4 "計画のフレーム"), and its plots open none. The plots take
@@ -146,6 +147,7 @@ internal sealed class FigurePlan : IDisposable
         {
             _plans[i].Compile(PlotAt(figure, i), again ? _plans[i].RowsRead : RowsBefore(figure, i));
             _plans[i].SetViews(views is not null && i < views.Length ? views[i] : []);
+            _plans[i].SetFollows(follows is not null && i < follows.Length ? follows[i] : default);
             panels += _plans[i].PanelCount;
         }
 
