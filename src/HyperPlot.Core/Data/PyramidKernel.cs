@@ -247,7 +247,7 @@ internal static class PyramidKernel
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddSum<T>(Vector<T> x, ref Vector<double> low, ref Vector<double> high)
+    internal static void AddSum<T>(Vector<T> x, ref Vector<double> low, ref Vector<double> high)
         where T : unmanaged, INumber<T>
     {
         if (typeof(T) == typeof(float))
