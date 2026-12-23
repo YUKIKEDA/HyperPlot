@@ -473,7 +473,8 @@ public sealed class PlotGrowthTests
     ///   with every append. Settled.
     ///
     /// Steps:
-    /// - Append 2,000 rows before every second frame, until the layers were replaced 5 times.
+    /// - Append 2,000 rows before every second frame, until the layers were replaced 5 times; none while the table has
+    ///   40,000 rows more than the layers drawn.
     ///
     /// Expected:
     /// - Every frame draws as many resident points as the point layers have rows, codes too, and all the layers have the same
@@ -501,7 +502,8 @@ public sealed class PlotGrowthTests
         Eventually.True(
             () =>
             {
-                if (frames++ % 2 == 0)
+                // Bounded past the layers' rows: frames with no pace add rows faster than one worker makes the layers of them.
+                if (frames++ % 2 == 0 && rows < plan.Layers[1].Columns[0].Length + 40_000)
                 {
                     rows = Math.Min(rows + 2_000, data.Length);
                     data.AppendTo(table, rows, stored: true);
