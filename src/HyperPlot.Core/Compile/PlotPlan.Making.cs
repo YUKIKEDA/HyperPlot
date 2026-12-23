@@ -245,27 +245,35 @@ internal sealed partial class PlotPlan
                 choice.Follow(drawn, images.Stage);
             }
 
-            // Every panel is scanned before one records, as the frame's own are.
-            var panels = Math.Min(_panels.Length, standby.Length);
-            for (var p = 0; p < panels; p++)
+            var whole = false;
+            try
             {
-                _context.PanelNumber = p;
-                BeginAside(spec, p, standby[p], flipped);
-                SetLooks(standby[p], i, spec.Theme.Palette);
-                standby[p].Scan(_context);
+                // Every panel is scanned before one records, as the frame's own are.
+                var panels = Math.Min(_panels.Length, standby.Length);
+                for (var p = 0; p < panels; p++)
+                {
+                    _context.PanelNumber = p;
+                    BeginAside(spec, p, standby[p], flipped);
+                    SetLooks(standby[p], i, spec.Theme.Palette);
+                    standby[p].Scan(_context);
+                }
+
+                whole = true;
+                for (var p = 0; p < panels; p++)
+                {
+                    BeginAside(spec, p, standby[p], flipped);
+                    _context.ClipToPanel();
+                    standby[p].Record(_context);
+                    _context.Flush();
+                    whole &= standby[p].HasDrawing;
+                }
+            }
+            finally
+            {
+                // A layer that throws leaves the next frame its own list.
+                _context.List = list;
             }
 
-            var whole = true;
-            for (var p = 0; p < panels; p++)
-            {
-                BeginAside(spec, p, standby[p], flipped);
-                _context.ClipToPanel();
-                standby[p].Record(_context);
-                _context.Flush();
-                whole &= standby[p].HasDrawing;
-            }
-
-            _context.List = list;
             var isFull = images.IsFull(PointPages.PagePoints * PointPages.PointBytes);
             _trials[i] = trial with { Shows = whole || isFull || images.Tick.Time.GetElapsedTime(trial.Since, images.Tick.Now) > Trial.Longest };
         }
