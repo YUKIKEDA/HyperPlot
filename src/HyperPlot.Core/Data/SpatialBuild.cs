@@ -110,22 +110,6 @@ internal sealed class SpatialBuild : IndexBuild<SpatialJob>
     }
 
     /// <summary>
-    /// Cuts the units of one level of density tiles into the groups: each group has whole tiles (design §3.4
-    /// "密度タイル"). The caller is the one job that runs in the build, and no unit is left to take.
-    /// </summary>
-    /// <param name="density">The builder, after it began a level.</param>
-    public void LayDensity(DensityBuilder density)
-    {
-        Span<long> starts = stackalloc long[Groups + 1];
-        for (var group = 0; group <= Groups; group++)
-        {
-            starts[group] = density.GroupStart(group);
-        }
-
-        LayGroups(density.UnitCount, starts);
-    }
-
-    /// <summary>
     /// Frees the builder, the copy, and the density tiles that no snapshot has taken, and gives the borrowed snapshot
     /// back.
     /// </summary>
