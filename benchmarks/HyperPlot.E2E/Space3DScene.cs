@@ -78,6 +78,13 @@ internal static class Space3DScene
         var step = 2f * guides.Width / Turn;
         double azimuth = 0;
         engine.ViewChanged += (in ViewChange change) => azimuth = change.TryGet3D(out _, out _, out _, out var camera) ? camera.Azimuth : azimuth;
+
+        // One drag before the frames: its release makes the first entry of the history, which takes the room of all of them
+        // once (design §6.2), about 10 KB.
+        Send(PointerEventKind.Down, 0, PointerButtons.Left);
+        Send(PointerEventKind.Move, Turn, PointerButtons.Left);
+        Send(PointerEventKind.Up, Turn, PointerButtons.None);
+        engine.RenderFrame();
         var first = backend.FramesBegun;
         backend.Timer.TestTimed = time =>
         {
