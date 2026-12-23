@@ -241,10 +241,10 @@ public sealed class ElementBudgetTests
     ///   slower than the reference one.
     ///
     /// Steps:
-    /// - Draw a view of 0.45 of x, about 90,000 rects, until it settles; then the same on one 100 times faster.
+    /// - Draw a view of 0.45 of x, about 90,000 rects, until it settles; the same at 0.9 times the threshold; and on a machine of 0.01 times the time.
     ///
     /// Expected:
-    /// - A density for its time, then the elements. The engine that does not wait ends as the one that does.
+    /// - A density for its time, still one within the band of the way back, then the elements. The engine that does not wait ends as the one that does.
     /// </remarks>
     [Theory]
     [InlineData(ElementDraw.Auto, true)]
@@ -266,6 +266,11 @@ public sealed class ElementBudgetTests
         Assert.Equal(BudgetLayer.Reason.Time, layer.Why);
         Assert.True(layer.LastTime > PredictedTime.Threshold);
 
+        backend.Tick.GpuTimeScale = ((0.9 * PredictedTime.Threshold) - layer.CpuTime) / (PredictedTime.Fixed + layer.Terms);
+        Settle(engine, backend);
+        Assert.False(PanelOf(engine).ShowsElements);
+        Assert.InRange(layer.LastTime, 0.85 * PredictedTime.Threshold, 0.95 * PredictedTime.Threshold);
+
         backend.Tick.GpuTimeScale = 0.01;
         Settle(engine, backend);
         Assert.True(PanelOf(engine).ShowsElements);
@@ -281,10 +286,11 @@ public sealed class ElementBudgetTests
     /// - 65,536 rects over the whole panel, 140 ms of the GPU, and 1,024 of them; an engine that does not wait.
     ///
     /// Steps:
+    /// - Draw the first on a machine of 0.01 times the time, then on the reference machine.
     /// - Draw frames of each until they settle, then 20 more, the view moved by a pixel to and fro for the 1,024.
     ///
     /// Expected:
-    /// - No frame of the first holds a rect of the layer. The 20 frames allocate nothing.
+    /// - The first is its elements, and from the first frame on the reference machine on, no frame holds a rect of the layer. The 20 frames allocate nothing.
     /// </remarks>
     [Fact]
     public void Frames_NeverDrawTwiceTheTime_AndAllocateNothing()
@@ -293,7 +299,11 @@ public sealed class ElementBudgetTests
         using var light = new Wide(1024);
         var (engine, backend) = Engine(waits: false);
         using var owned = engine;
+        backend.Tick.GpuTimeScale = 0.01;
         engine.SetPlot(heavy.Spec());
+        Settle(engine, backend);
+        Assert.True(PanelOf(engine).ShowsElements);
+        backend.Tick.GpuTimeScale = 1;
         Settle(engine, backend, () => Assert.Equal(0, Records(engine, backend)));
         Assert.True(backend.LastList!.Images.Length > 0);
         Steady(static (_, _) => { });
@@ -395,21 +405,21 @@ public sealed class ElementBudgetTests
     /// - An appendable table of rects over the whole panel, 10 of them at first; an engine that waits.
     ///
     /// Steps:
-    /// - Draw; append 1,000; draw; append 8,000; draw.
+    /// - Draw; append 1,000; draw; append 8,000; draw; append 9,010 of the value 1 to those of 0.5; draw.
     ///
     /// Expected:
-    /// - Elements, 10 and 1,010 of them, then a density.
+    /// - Elements, 10 and 1,010 of them, then a density of the mean 0.5, and one of 0.75.
     /// </remarks>
     [Fact]
     public void GrowingTable_IsCountedAtEveryLength()
     {
         using var table = AppendableTable.Create().Add<double>("x0").Add<double>("x1").Add<double>("v").Build();
-        void Append(int count)
+        void Append(int count, double value = 0.5)
         {
             using var batch = table.BeginAppend(count);
             batch.Write(table.Table.Col<double>("x0"), Enumerable.Repeat(-10.0, count).ToArray());
             batch.Write(table.Table.Col<double>("x1"), Enumerable.Repeat(110.0, count).ToArray());
-            batch.Write(table.Table.Col<double>("v"), Enumerable.Repeat(0.5, count).ToArray());
+            batch.Write(table.Table.Col<double>("v"), Enumerable.Repeat(value, count).ToArray());
             batch.Commit();
         }
 
@@ -441,6 +451,11 @@ public sealed class ElementBudgetTests
         Append(8000);
         engine.RenderFrame();
         Assert.False(PanelOf(engine).ShowsElements);
+        Assert.Equal(0.5f, PanelOf(engine).Pictures.Shown!.Values[0], 1e-5f);
+        Append(9010, value: 1);
+        engine.RenderFrame();
+        Assert.False(PanelOf(engine).ShowsElements);
+        Assert.Equal(0.75f, PanelOf(engine).Pictures.Shown!.Values[0], 1e-5f);
     }
 
     /// <summary>The plots of a figure share the frame: together over the time, a layer of one of them is a density.</summary>

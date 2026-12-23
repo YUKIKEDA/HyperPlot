@@ -32,6 +32,7 @@ internal sealed class ElementPainter : PicturePainter
     private readonly PlotWorkerPool _pool;
     private readonly ElementPart[] _parts;
     private readonly ElementSample?[] _samples;
+    private readonly ElementSample?[]? _held;
     private readonly ColorScale? _colors;
     private readonly ConcurrentBag<AmountStrip> _strips;
 
@@ -40,9 +41,16 @@ internal sealed class ElementPainter : PicturePainter
     /// <param name="parts">The series, in the order they are drawn.</param>
     /// <param name="colors">The scale that colors the values, which nothing else reads, or <see langword="null"/> for the series' own colors.</param>
     /// <param name="strips">The work areas, which the next picture takes again.</param>
-    public ElementPainter(PlotWorkerPool pool, ElementPart[] parts, ColorScale? colors, ConcurrentBag<AmountStrip> strips)
+    /// <param name="held">Where the samples of the series stay for the next picture of the same rows, or <see langword="null"/> to hold none.</param>
+    public ElementPainter(
+        PlotWorkerPool pool,
+        ElementPart[] parts,
+        ColorScale? colors,
+        ConcurrentBag<AmountStrip> strips,
+        ElementSample?[]? held = null
+    )
     {
-        (_pool, _parts, _colors, _strips) = (pool, parts, colors, strips);
+        (_pool, _parts, _colors, _strips, _held) = (pool, parts, colors, strips, held);
         _samples = new ElementSample?[parts.Length];
         foreach (ref readonly var part in parts.AsSpan())
         {
@@ -126,9 +134,18 @@ internal sealed class ElementPainter : PicturePainter
                 {
                     if (_parts[at] is { Snapshot: null } part && !IsCanceled)
                     {
-                        var sample = new ElementSample(part.Input, RowsOf(part.Input) / all);
-                        var (x, y) = OriginsOf(at, view);
-                        sample.Read(part.Input, x, y);
+                        var origins = OriginsOf(at, view);
+                        var sample = _held?[at];
+                        if (sample is null || !sample.Holds(part, origins))
+                        {
+                            sample = new ElementSample(part, RowsOf(part.Input) / all, origins);
+                            sample.Read();
+                            if (_held is not null)
+                            {
+                                _held[at] = sample;
+                            }
+                        }
+
                         _samples[at] = sample;
                     }
                 },

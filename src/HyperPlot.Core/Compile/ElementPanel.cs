@@ -19,6 +19,9 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     private readonly List<ElementPlan> _plans = [];
     private readonly ViewPictures _pictures = new();
     private ElementPart[] _parts = [];
+
+    // The elements of the series without an index, as the last picture read them; empty while the elements are drawn.
+    private ElementSample?[] _samples = [];
     private Task<ElementSet?>? _reading;
     private ElementSet? _set;
     private PictureView _view;
@@ -215,6 +218,7 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     {
         _pictures.Release();
         (_set, ShowsElements, _reading) = (null, false, null);
+        Array.Clear(_samples);
     }
 
     private void Begin(RecordContext context, bool waits)
@@ -224,6 +228,7 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
         if (!layer.ShowsDensity)
         {
             ShowsElements |= ReadsColumns || IsFresh();
+            Array.Clear(_samples);
         }
         else if (waits || !StandsIn())
         {
@@ -319,7 +324,7 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     {
         if (_parts.Length != _plans.Count)
         {
-            _parts = new ElementPart[_plans.Count];
+            (_parts, _samples) = (new ElementPart[_plans.Count], new ElementSample?[_plans.Count]);
             _data++;
         }
 
@@ -374,7 +379,7 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
         }
     }
 
-    private ElementPainter Painter() => new(pool, [.. _parts], _plans[0].NumberColors?.Copy(), strips);
+    private ElementPainter Painter() => new(pool, [.. _parts], _plans[0].NumberColors?.Copy(), strips, ReadsColumns ? _samples : null);
 
     // The picture of the whole data beside the elements held, which cover a part of the panel.
     private void DrawAroundSet(RecordContext context)
