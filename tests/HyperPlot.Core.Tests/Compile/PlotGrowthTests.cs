@@ -1,0 +1,664 @@
+using HyperPlot.Interaction;
+using HyperPlot.Rendering;
+using HyperPlot.Testing;
+
+namespace HyperPlot.Tests;
+
+/// <summary>
+/// A plot of a table that grows (design §3.5, §4.8 "伸びる表", §10 "追記（C4a）"): a frame's picture is the picture of a table
+/// built whole of the rows the frame read, in the frame itself for the layers that follow and once their work is done for the
+/// others; and what the frames ask for and allocate. The reference is a new plan over such a table, which appends nothing.
+/// </summary>
+[Collection("Large data")]
+public sealed class PlotGrowthTests
+{
+    private const int Limit = 131_072;
+
+    public static TheoryData<string, bool, bool> Layers
+    {
+        get
+        {
+            var data = new TheoryData<string, bool, bool>();
+            foreach (var geom in (string[])["line", "step", "area", "band", "bar", "error", "point", "rule", "smooth", "histogram"])
+            {
+                if (geom != "point")
+                {
+                    // More than 131,072 points are drawn over stored columns only.
+                    data.Add(geom, false, false);
+                }
+
+                data.Add(geom, true, false);
+                data.Add(geom, true, true);
+            }
+
+            data.Add("rect", true, false);
+            data.Add("segment", true, false);
+            return data;
+        }
+    }
+
+    /// <summary>
+    /// One plan that draws a table as it grows records, at each count, what a new plan records of a table of those rows.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A layer of the geom over an evenly spaced or a stored x, and y values with NaN, or with none; a render that waits.
+    ///   The rows end at, before, and past the edges of the buckets and of a chunk, from 0 rows; segments and rects end at
+    ///   their limit of 131,072.
+    ///
+    /// Steps:
+    /// - After each append, render the same spec with the plan; render a spec of the same layer over a DataTable of the rows
+    ///   so far with a new plan.
+    ///
+    /// Expected:
+    /// - The same x and y domains, and the same commands and records, entry for entry.
+    /// </remarks>
+    [Theory]
+    [MemberData(nameof(Layers))]
+    public void Render_AsTheTableGrows_EqualsATableBuiltWhole(string geom, bool stored, bool nan)
+    {
+        var bounded = geom is "rect" or "segment";
+        var data = new Data(bounded ? Limit : Column.ChunkLength + 5_000, nan);
+        using var pool = new PlotWorkerPool(2);
+        using var table = Data.Create(stored);
+        using var plan = TestPlans.Create(pool, 200, 100);
+        plan.Waits = true;
+        var spec = Spec(table.Table, geom, stored);
+        foreach (var rows in AppendableTableTests.Edges(data.Length, 9))
+        {
+            data.AppendTo(table, rows, stored);
+            var grown = plan.Render(spec);
+
+            using var whole = TestPlans.Create(pool, 200, 100);
+            whole.Waits = true;
+            var expected = whole.Render(Spec(data.Whole(rows, stored), geom, stored));
+            Assert.Equal((whole.XDomain, whole.YDomain), (plan.XDomain, plan.YDomain));
+            GeomTesting.AssertSameList(expected, grown);
+        }
+
+        // Rows alone compile nothing again: a layer that follows keeps its pyramid's plan.
+        if (geom is "line" or "step" or "area")
+        {
+            Assert.Equal(1, plan.PyramidsBuilt);
+        }
+    }
+
+    /// <summary>
+    /// An engine's frame, which does not wait, draws the rows committed before it in the frame itself for lines, steps, and
+    /// areas, and is not provisional.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait, over a line, a step, and an area of one table, 1,000 rows drawn.
+    ///
+    /// Steps:
+    /// - 20 times: append 7,001 rows; check the rows; draw one frame.
+    ///
+    /// Expected:
+    /// - Each time a frame is asked for, the frame is not provisional, and its list equals the one of a table built whole.
+    ///   With no rows appended, no frame is asked for.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_AfterAnAppend_DrawsItsRowsInThatFrame()
+    {
+        var data = new Data(150_000, nan: true);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        data.AppendTo(table, 1_000, stored: true);
+        engine.SetPlot(Lines(table.Table));
+        Assert.True(engine.DrawsAppendableTable);
+        engine.RenderFrame();
+        Assert.False(engine.CheckRows());
+        for (var rows = 8_001; rows < data.Length; rows += 7_001)
+        {
+            data.AppendTo(table, rows, stored: true);
+            Assert.True(engine.CheckRows());
+            engine.RenderFrame();
+            Assert.False(engine.IsProvisional);
+            Assert.False(engine.CheckRows());
+
+            using var whole = TestPlans.Create(pool, 200, 100);
+            whole.Waits = true;
+            GeomTesting.AssertSameList(whole.Render(Lines(data.Whole(rows, stored: true))), engine.Plan!.List);
+        }
+    }
+
+    /// <summary>
+    /// A frame draws one count of rows in every layer and every pass of the workers, whatever another thread commits while it
+    /// is drawn, in a figure too.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait, over a figure of two plots of a line, a step, and an area each, of one table; a thread
+    ///   that appends 1,500,000 rows in batches of 1 to 1,000 as fast as it can.
+    ///
+    /// Steps:
+    /// - Draw frames until every row is drawn.
+    ///
+    /// Expected:
+    /// - In each frame, the count both plots read is the same and is the length of every column of every layer; it never goes
+    ///   down. Every 50th frame's learned domains equal those of a table built
+    ///   whole of that count. No layer fails.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_WhileAnotherThreadAppends_DrawsTheRowsReadAtItsStart()
+    {
+        var data = new Data(1_500_000, nan: false);
+        using var pool = new PlotWorkerPool(2);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 400, 200, 1, pool);
+        var failures = 0;
+        engine.WorkFailed += (in WorkFailure _) => failures++;
+        engine.SetFigure(Figure.HConcat(Lines(table.Table), Lines(table.Table)));
+        Exception? thrown = null;
+        var writer = new Thread(() =>
+            thrown = Record.Exception(() =>
+            {
+                var random = new Random(3);
+                for (var rows = 0; rows < data.Length; )
+                {
+                    rows = Math.Min(rows + random.Next(1, 1_000), data.Length);
+                    data.AppendTo(table, rows, stored: true);
+                }
+            })
+        );
+        writer.Start();
+        var (last, frames) = (0L, 0);
+        Eventually.True(
+            () =>
+            {
+                engine.RenderFrame();
+                var plans = engine.Figure!.Plans;
+                var rows = plans[0].RowsRead;
+                Assert.Equal(rows, plans[1].RowsRead);
+                Assert.True(rows >= last, "the count went down");
+                Assert.All(plans.SelectMany(p => p.Layers), l => Assert.All(l.Columns.ToArray(), c => Assert.Equal(rows, c.Length)));
+                last = rows;
+                if (frames++ % 50 == 0 && rows > 0)
+                {
+                    AssertWhole(plans[0], data, (int)rows, pool);
+                }
+
+                return rows == data.Length;
+            },
+            "every row drawn"
+        );
+        writer.Join();
+        Assert.Null(thrown);
+        Assert.Equal(0, failures);
+        AssertWhole(engine.Figure!.Plans[1], data, data.Length, pool);
+    }
+
+    /// <summary>
+    /// Layers that compute over all their rows, and points, rects, segments, and bars of a numeric color past 131,072 rows,
+    /// draw what they drew, marked provisional, until their work over the new rows is done, and then draw those; a line beside
+    /// them follows meanwhile.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait and a pool of 1 thread; a line, and beside it points, points drawn as a density in a
+    ///   color map, rects, segments, bars colored by a number, or a moving average, of 100,000 or 200,000 rows, drawn until the
+    ///   frame is not provisional.
+    ///
+    /// Steps:
+    /// - Append 50,000 rows; draw one frame; append 1,000 more; draw until a frame is not provisional.
+    ///
+    /// Expected:
+    /// - The first frame is provisional, its line has the new rows, and the other layer the old. The last has all the rows in
+    ///   both layers, on the index path for points and elements past the limit. It equals a table built whole where the layer
+    ///   is not on the index path; a density of points has the rows and the top of the scale of one built whole, and elements
+    ///   the same commands and the same choice between elements and a density.
+    /// </remarks>
+    [Theory]
+    [InlineData("point", 100_000)]
+    [InlineData("point", 200_000)]
+    [InlineData("density", 200_000)]
+    [InlineData("rect", 100_000)]
+    [InlineData("rect", 200_000)]
+    [InlineData("segment", 100_000)]
+    [InlineData("number bar", 100_000)]
+    [InlineData("smooth", 100_000)]
+    public void RenderFrame_LayerOverAllRows_DrawsTheOldOnesUntilTheNewAreReady(string geom, int start)
+    {
+        var data = new Data(start + 51_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        data.AppendTo(table, start, stored: true);
+        engine.SetPlot(Beside(table.Table, geom));
+        Settle(engine);
+        Assert.Equal((start, start), Rows(engine));
+
+        data.AppendTo(table, start + 50_000, stored: true);
+        engine.RenderFrame();
+        Assert.True(engine.IsProvisional);
+        Assert.Equal((start + 50_000, start), Rows(engine));
+
+        data.AppendTo(table, data.Length, stored: true);
+        Settle(engine);
+        Assert.Equal((data.Length, data.Length), Rows(engine));
+        if (geom == "point")
+        {
+            Assert.True(engine.Plan!.Layers[1] is IndexedPointPlan, "points past the limit are on the index path");
+        }
+        else if (geom == "density")
+        {
+            using var whole = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+            whole.SetPlot(Beside(data.Whole(data.Length, stored: true), geom));
+            Settle(whole);
+            var (grown, expected) = ((IndexedPointPlan)engine.Plan!.Layers[1], (IndexedPointPlan)whole.Plan!.Layers[1]);
+            Assert.Equal(data.Length, grown.Panel.Rows);
+            Assert.True(grown.Panel.Top > 0, "the density is drawn");
+            Assert.Equal(expected.Panel.Top, grown.Panel.Top);
+            Assert.Equal(whole.Plan.List.Images.Length, engine.Plan.List.Images.Length);
+        }
+        else if (geom is not "smooth")
+        {
+            using var whole = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+            whole.SetPlot(Beside(data.Whole(data.Length, stored: true), geom));
+            Settle(whole);
+            var (grown, expected) = ((IndexedElementPlan)engine.Plan!.Layers[1], (IndexedElementPlan)whole.Plan!.Layers[1]);
+            Assert.Equal(expected.Panel.ShowsElements, grown.Panel.ShowsElements);
+            Assert.Equal(whole.Plan.List.Images.Length, engine.Plan.List.Images.Length);
+            GeomTesting.AssertSameList(whole.Plan.List, engine.Plan.List);
+        }
+        else
+        {
+            using var whole = TestPlans.Create(pool, 200, 100);
+            whole.Waits = true;
+            GeomTesting.AssertSameList(whole.Render(Beside(data.Whole(data.Length, stored: true), geom)), engine.Plan!.List);
+        }
+    }
+
+    /// <summary>
+    /// A table that never stops growing does not keep a slow layer from being replaced: one making runs to its end, and the
+    /// next takes the rows that came meanwhile.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait; a moving average of 1,000 rows, drawn.
+    ///
+    /// Steps:
+    /// - Append 10 rows before every frame, for 5 replacements of the layer.
+    ///
+    /// Expected:
+    /// - The layer's rows rise 5 times within the watchdog, though every frame found new rows.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_RowsBeforeEveryFrame_StillReplacesALayerOverAllRows()
+    {
+        var data = new Data(1_000_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        data.AppendTo(table, 1_000, stored: true);
+        engine.SetPlot(Beside(table.Table, "smooth"));
+        Settle(engine);
+        var (replaced, rows, drawn) = (0, 1_000, 1_000L);
+        Eventually.True(
+            () =>
+            {
+                rows = Math.Min(rows + 10, data.Length);
+                data.AppendTo(table, rows, stored: true);
+                engine.RenderFrame();
+                var now = Rows(engine).Layer;
+                Assert.True(now >= drawn, "the layer's rows went down");
+                (replaced, drawn) = (now > drawn ? replaced + 1 : replaced, now);
+                return replaced == 5;
+            },
+            "five replacements"
+        );
+        Assert.True(rows < data.Length, "the table still grew at the last replacement");
+    }
+
+    /// <summary>
+    /// A layer whose rows pass its geom's limit as the table grows fails alone, once, and the others go on; a render that waits
+    /// throws.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait, over a line and rects in polar coordinates, or points over an evenly spaced x, of 131,072
+    ///   rows; a render that waits over the same spec.
+    ///
+    /// Steps:
+    /// - Append 1 row, twice, drawing a frame after each; render with the plan that waits.
+    ///
+    /// Expected:
+    /// - WorkFailed occurs once, for layer 1, with the exception the spec's check gives; the line has every row. The render
+    ///   that waits throws the same type.
+    /// </remarks>
+    [Theory]
+    [InlineData("polar rect", typeof(InvalidOperationException))]
+    [InlineData("uniform point", typeof(ArgumentException))]
+    public void RenderFrame_RowsPassALayersLimit_FailsTheLayerAlone(string geom, Type error)
+    {
+        var data = new Data(Limit + 2, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        List<WorkFailure> failures = [];
+        engine.WorkFailed += (in WorkFailure failure) => failures.Add(failure);
+        data.AppendTo(table, Limit, stored: true);
+        var spec = Beside(table.Table, geom);
+        engine.SetPlot(spec);
+        Settle(engine);
+        Assert.Empty(failures);
+
+        for (var more = 1; more <= 2; more++)
+        {
+            data.AppendTo(table, Limit + more, stored: true);
+            Assert.True(engine.CheckRows());
+            engine.RenderFrame();
+            Assert.Equal(Limit + more, Rows(engine).Line);
+        }
+
+        var failure = Assert.Single(failures);
+        Assert.Equal(1, failure.Layer);
+        Assert.IsType(error, failure.Exception);
+        using var plan = TestPlans.Create(pool, 200, 100);
+        plan.Waits = true;
+        Assert.IsType(error, Record.Exception(() => plan.Render(spec)));
+    }
+
+    /// <summary>
+    /// A new spec of the same columns with other looks keeps what the plot built, and the table goes on growing under it.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait, over a line and a moving average, settled.
+    ///
+    /// Steps:
+    /// - Set the same layers with a title and another color; draw; append; draw until settled. Then set the same plot over
+    ///   another table that grows.
+    ///
+    /// Expected:
+    /// - The first frame of the new looks is not provisional and has the color. The rows are drawn after. The other table's
+    ///   rows are drawn, and the first table's no longer ask for a frame.
+    /// </remarks>
+    [Fact]
+    public void SetPlot_OtherLooksOverTheSameTable_KeepsTheLayers()
+    {
+        var data = new Data(20_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        data.AppendTo(table, 10_000, stored: true);
+        var spec = Beside(table.Table, "smooth");
+        engine.SetPlot(spec);
+        Settle(engine);
+        var layer = engine.Plan!.Layers[1];
+
+        var red = new StrokeSpec(new Color(255, 0, 0, 255));
+        engine.SetPlot(spec with { Title = "t", Layers = [(LineLayerSpec)spec.Layers[0] with { Style = red }, spec.Layers[1]] });
+        engine.RenderFrame();
+        Assert.False(engine.IsProvisional);
+        Assert.Same(layer, engine.Plan.Layers[1]);
+        Assert.Equal(red, ((LineLayerSpec)engine.Plan.Layers[0].Spec).Style);
+
+        data.AppendTo(table, data.Length, stored: true);
+        Settle(engine);
+        Assert.Equal((data.Length, data.Length), Rows(engine));
+
+        using var other = Data.Create(stored: true);
+        engine.SetPlot(Beside(other.Table, "smooth"));
+        Settle(engine);
+        Assert.Equal((0, 0), Rows(engine));
+        using (var batch = table.BeginAppend(1))
+        {
+            batch.Write(table.Table.Col<double>("t"), [1e9]);
+            foreach (var name in Data.Names)
+            {
+                batch.Write(table.Table.Col<float>(name), [0]);
+            }
+
+            batch.Commit();
+        }
+
+        Assert.False(engine.CheckRows());
+    }
+
+    /// <summary>
+    /// Rows committed after a frame that kept its plot for the hover are drawn by the next one, which does not copy the kept
+    /// plot; with none, it does.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that waits, over a line of a table that grows, with the hover on the line, drawn twice.
+    ///
+    /// Steps:
+    /// - Move the pointer and draw; append, move it back, and draw.
+    ///
+    /// Expected:
+    /// - The first of the two copies the kept plot and extracts nothing; the second extracts, and the line has the rows.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_KeptPlot_IsNotCopiedOnceRowsCame()
+    {
+        var data = new Data(3_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: false);
+        var backend = new NullBackend();
+        var time = new ManualTime();
+        using var engine = new PlotEngine(backend, 640, 360, 1, pool, time) { WaitsForIndexes = true };
+        data.AppendTo(table, 1_000, stored: false);
+        engine.SetPlot(Plot.Create(table.Table).Line(table.Table.Col<double>("x"), table.Table.Col<float>("a")).Build());
+        engine.RenderFrame();
+        Hover(300);
+        engine.RenderFrame();
+        engine.RenderFrame();
+        var extractions = engine.Plan!.Extractions;
+        Hover(310);
+        engine.RenderFrame();
+        Assert.Equal((extractions, 1), (engine.Plan.Extractions, backend.CopiesInFrame));
+
+        data.AppendTo(table, data.Length, stored: false);
+        Hover(300);
+        engine.RenderFrame();
+        Assert.Equal(extractions + 1, engine.Plan.Extractions);
+        Assert.Equal(data.Length, engine.Plan.Layers[0].Columns[0].Length);
+
+        void Hover(float x) =>
+            engine.OnPointer(
+                new PointerEvent(
+                    PointerEventKind.Move,
+                    new(x, 180),
+                    PointerButtons.None,
+                    PointerButtons.None,
+                    ModifierKeys.None,
+                    PointerKind.Mouse,
+                    time.GetTimestamp()
+                )
+            );
+    }
+
+    /// <summary>
+    /// A frame of new rows allocates nothing when no tick label changes (requirement P-9), the look at the rows included.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A line, a step, and an area over a stored x of 200,000 rows, both axes' domains given, so that no label changes; an
+    ///   engine that waits, warmed with 10 frames of new rows. Appends of 500 rows stay inside a chunk.
+    ///
+    /// Steps:
+    /// - Append, check the rows, and draw, measured.
+    ///
+    /// Expected:
+    /// - 0 bytes on the drawing thread, and the frame extracted the rows.
+    /// </remarks>
+    [Fact]
+    public void RenderFrame_FollowingWithTheSameLabels_AllocatesNothing()
+    {
+        var data = new Data(300_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true);
+        using var engine = new PlotEngine(new NullBackend(), 640, 360, 1, pool) { WaitsForIndexes = true };
+        var rows = 200_000;
+        data.AppendTo(table, rows, stored: true);
+        engine.SetPlot(Lines(table.Table) with { ScaleX = Scale.Linear().WithDomain(0, 1_000), ScaleY = Scale.Linear().WithDomain(-10, 10) });
+        engine.RenderFrame();
+        Assert.False(engine.IsProvisional);
+        var extractions = engine.Plan!.Extractions;
+        PerformanceAssert.DoesNotAllocate(
+            () =>
+            {
+                rows += 500;
+                data.AppendTo(table, rows, stored: true);
+                Assert.True(engine.CheckRows());
+                engine.RenderFrame();
+            },
+            warmUps: 10
+        );
+        Assert.Equal(extractions + 11, engine.Plan.Extractions);
+        Assert.Equal(rows, engine.Plan.Layers[0].Columns[0].Length);
+    }
+
+    /// <summary>
+    /// A plot of a table that does not grow is compiled as the application gave it, and its host has nothing to look at.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine over a DataTable.
+    ///
+    /// Steps:
+    /// - Set it, draw, and check the rows.
+    ///
+    /// Expected:
+    /// - DrawsAppendableTable is false, no frame is asked for, and the layer's node is the spec's.
+    /// </remarks>
+    [Fact]
+    public void CheckRows_TableOfAFixedLength_AsksForNothing()
+    {
+        var data = new Data(1_000, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool) { WaitsForIndexes = true };
+        var spec = Lines(data.Whole(1_000, stored: true));
+        engine.SetPlot(spec);
+        engine.RenderFrame();
+        Assert.False(engine.DrawsAppendableTable);
+        Assert.False(engine.CheckRows());
+        Assert.Same(spec.Layers[0], engine.Plan!.Layers[0].Spec);
+    }
+
+    private static void AssertWhole(PlotPlan drawn, Data data, int rows, PlotWorkerPool pool)
+    {
+        using var whole = TestPlans.Create(pool, 200, 100);
+        whole.Waits = true;
+        _ = whole.Render(Lines(data.Whole(rows, stored: true)));
+        Assert.Equal((whole.Panels[0].LearnedX, whole.Panels[0].LearnedY), (drawn.Panels[0].LearnedX, drawn.Panels[0].LearnedY));
+    }
+
+    private static (long Line, long Layer) Rows(PlotEngine engine) =>
+        (engine.Plan!.Layers[0].Columns[0].Length, engine.Plan.Layers[1].Columns[0].Length);
+
+    private static void Settle(PlotEngine engine) =>
+        Eventually.True(
+            () =>
+            {
+                engine.RenderFrame();
+                return !engine.IsProvisional;
+            },
+            "a frame that is not provisional"
+        );
+
+    private static PlotSpec Lines(DataTable table)
+    {
+        var (t, a, b) = (table.Col<double>("t"), table.Col<float>("a"), table.Col<float>("b"));
+        return Plot.Create(table).Theme(TestPlans.Bare).Line(t, a).Step(t, b).Area(t, a).Build();
+    }
+
+    private static PlotSpec Beside(DataTable table, string geom)
+    {
+        var line = Plot.Create(table).Theme(TestPlans.Bare).Line(table.Col<double>("t"), table.Col<float>("a")).Build();
+        return line with
+        {
+            Layers = [line.Layers[0], Spec(table, geom, stored: true).Layers[0]],
+            Coord = geom == "polar rect" ? new PolarCoordSpec() : line.Coord,
+        };
+    }
+
+    private static PlotSpec Spec(DataTable table, string geom, bool stored)
+    {
+        var x = table.Col<double>(stored ? "t" : "x");
+        var (a, b) = (table.Col<float>("a"), table.Col<float>("b"));
+        var plot = Plot.Create(table).Theme(TestPlans.Bare);
+        return (
+            geom switch
+            {
+                "line" => plot.Line(x, a),
+                "step" => plot.Step(x, a, StepMode.Middle),
+                "area" => plot.Area(x, a),
+                "band" => plot.Band(x, a, b),
+                "bar" => plot.Bar(x, a),
+                "error" => plot.ErrorBar(x, a, b),
+                "point" => plot.Point(x, a),
+                "density" => plot.Point(x, a, p => p.Draw(PointDraw.Density).Density(map: ColorMaps.Viridis)),
+                "uniform point" => plot.Point(table.Col<double>("x"), a),
+                "rule" => plot.VRule(x),
+                "rect" or "polar rect" => plot.Rect(x, x, a, b),
+                "number bar" => plot.Bar(x, a, configure: s => s.ColorBy(b)),
+                "segment" => plot.Segment(x, a, x, b),
+                "histogram" => plot.Histogram(a),
+                "smooth" => plot.Smooth(x, a, 50),
+                _ => throw new ArgumentOutOfRangeException(nameof(geom), geom, null),
+            }
+        ).Build();
+    }
+
+    /// <summary>The rows of the tests: x evenly spaced, t with uneven steps and repeats, a and b waves of other periods.</summary>
+    private sealed class Data
+    {
+        public static readonly string[] Names = ["a", "b"];
+        private readonly double[] _t;
+        private readonly float[] _a;
+        private readonly float[] _b;
+
+        public Data(int length, bool nan)
+        {
+            (_t, _a, _b) = (new double[length], new float[length], new float[length]);
+            var random = new Random(17);
+            var t = 0.0;
+            for (var i = 0; i < length; i++)
+            {
+                t += random.Next(4) == 0 ? 0 : random.NextDouble();
+                _t[i] = t;
+
+                // The range widens with the rows, so that a plot of fewer learns another domain.
+                var size = 1 + (i / 10_000f);
+                _a[i] = nan && random.Next(50) == 0 ? float.NaN : size * MathF.Sin(i * 0.001f);
+                _b[i] = (size * MathF.Cos(i * 0.0017f)) + (float)random.NextDouble();
+            }
+        }
+
+        public int Length => _t.Length;
+
+        public static AppendableTable Create(bool stored)
+        {
+            var builder = AppendableTable.Create().AddUniform("x", 0, 0.5);
+            return (stored ? builder.Add<double>("t") : builder).Add<float>("a").Add<float>("b").Build();
+        }
+
+        /// <summary>Appends the rows from the table's length to a count.</summary>
+        public void AppendTo(AppendableTable table, int rows, bool stored)
+        {
+            var first = (int)table.Length;
+            using var batch = table.BeginAppend(rows - first);
+            if (stored)
+            {
+                batch.Write(table.Table.Col<double>("t"), _t.AsSpan(first..rows));
+            }
+
+            batch.Write(table.Table.Col<float>("a"), _a.AsSpan(first..rows));
+            batch.Write(table.Table.Col<float>("b"), _b.AsSpan(first..rows));
+            batch.Commit();
+        }
+
+        /// <summary>Returns a table built whole of the first rows, over arrays of its own.</summary>
+        public DataTable Whole(int rows, bool stored)
+        {
+            var builder = DataTable.Create().Add("x", Column.Uniform(0, 0.5, rows));
+            builder = stored ? builder.Add("t", Column.Wrap(_t[..rows])) : builder;
+            return builder.Add("a", Column.Wrap(_a[..rows])).Add("b", Column.Wrap(_b[..rows])).Build();
+        }
+    }
+}

@@ -17,22 +17,37 @@ public abstract class Column
     /// <summary>The number of elements in every chunk but the last (2^20).</summary>
     public const int ChunkLength = 1 << ChunkShift;
 
+    private readonly long _length;
+
+    // The rows of the table that grows the column belongs to, or of a pin of it (design §3.5); null for a fixed length.
+    private readonly RowCounter? _rows;
     private long _version;
 
     private protected Column(long length)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
-        Length = length;
+        _length = length;
     }
 
-    /// <summary>Gets the number of elements.</summary>
-    public long Length { get; }
+    private protected Column(RowCounter rows) => _rows = rows;
+
+    /// <summary>
+    /// Gets the number of elements. In the table of an <see cref="AppendableTable"/> it grows with each committed append;
+    /// read it once and use that value for one piece of work.
+    /// </summary>
+    public long Length => _rows is null ? _length : _rows.Count;
 
     /// <summary>Gets the number of chunks: <see cref="Length"/> divided by <see cref="ChunkLength"/>, rounded up.</summary>
     public int ChunkCount => (int)((Length + ChunkLength - 1) >> ChunkShift);
 
-    /// <summary>Gets a number that grows each time the values change. Results derived from the column record it (design §11, invariant 4).</summary>
-    public long Version => Volatile.Read(ref _version);
+    /// <summary>
+    /// Gets a number that grows each time the values change or rows are appended. Results derived from the column record it
+    /// (design §11, invariant 4).
+    /// </summary>
+    public long Version => _rows is null ? Edits : Edits + _rows.Count;
+
+    /// <summary>Gets the part of <see cref="Version"/> that counts changes of the values, without the rows appended.</summary>
+    internal long Edits => Volatile.Read(ref _version);
 
     /// <summary>Gets the number of elements in a chunk.</summary>
     /// <param name="chunkIndex">The chunk, from 0 to <see cref="ChunkCount"/> - 1.</param>
@@ -210,6 +225,18 @@ public abstract class Column
     /// <exception cref="ArgumentException">A category is null, empty, or there twice, or a value is not one of them.</exception>
     public static CategoricalColumn Categorical(ReadOnlySpan<string?> values, ReadOnlySpan<string> categories) =>
         CategoricalColumn.Create(values, categories.ToArray());
+
+    /// <summary>
+    /// Returns the column with its length taken from another counter of rows (design §3.5): the same memory, read as far as
+    /// the counter says. Only a column of a table that grows has one.
+    /// </summary>
+    internal virtual Column Pin(RowCounter rows) => throw new InvalidOperationException($"A {KindName} does not grow.");
+
+    /// <summary>Gets a value indicating whether the column's length is that of a table that grows, or of a pin of it.</summary>
+    internal bool Grows => _rows is not null;
+
+    /// <summary>Returns whether two columns always have the same length, being of one table that grows (design §3.5).</summary>
+    internal static bool GrowTogether(Column a, Column b) => a._rows is not null && ReferenceEquals(a._rows, b._rows);
 
     /// <summary>Gets what kind of column this is, for messages: <c>UniformColumn</c> or <c>Column&lt;Single&gt;</c>.</summary>
     internal abstract string KindName { get; }

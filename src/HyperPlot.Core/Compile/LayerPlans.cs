@@ -169,11 +169,18 @@ internal abstract class LayerPlan
     public static bool IndexesElements(LayerSpec spec) => ElementRows(spec) > MaxElements;
 
     /// <summary>
+    /// Returns whether a layer is drawn from an index once it has more than 131,072 rows, whatever its rows now: points, and
+    /// the layers of <see cref="IndexesElements"/>. Over a table that grows, such a layer keeps its rows while its index is
+    /// built (design §4.8 "伸びる表").
+    /// </summary>
+    public static bool TakesAnIndex(LayerSpec spec) => spec is PointLayerSpec || ElementColumn(spec) is not null;
+
+    /// <summary>
     /// Throws for a layer in polar coordinates of more rects or segments than it draws, or of more bars, rules, or error bars
     /// over categories colored by a number, whose rows are counted here (design §5.5.3, Issue #504 Decision 7). Those over
     /// numbers are counted in view.
     /// </summary>
-    public static void CheckPolarElements(LayerSpec layer, int index)
+    private static void CheckPolarElements(LayerSpec layer, int index)
     {
         if (IndexesElements(layer) && (layer is RectLayerSpec or SegmentLayerSpec || CategoricalX(layer) is not null))
         {
@@ -184,16 +191,19 @@ internal abstract class LayerPlan
     }
 
     // The rows of a layer that draws an element a row, or 0 for any other.
-    private static long ElementRows(LayerSpec spec) =>
-        spec.Stat is not null ? 0
-        : spec is RectLayerSpec rect ? rect.XMin.Column.Length
-        : spec is SegmentLayerSpec segment ? segment.X.Column.Length
+    private static long ElementRows(LayerSpec spec) => ElementColumn(spec)?.Length ?? 0;
+
+    // A column of a layer that draws an element a row, or null for any other.
+    private static Column? ElementColumn(LayerSpec spec) =>
+        spec.Stat is not null ? null
+        : spec is RectLayerSpec rect ? rect.XMin.Column
+        : spec is SegmentLayerSpec segment ? segment.X.Column
         : spec is BarLayerSpec or RuleLayerSpec or ErrorBarLayerSpec
         && (spec.FillBy ?? spec.ColorBy) is { Column: { } colors and not CategoricalColumn }
         && !SplitPlan.Splits(spec)
         && !Stacks(PositionOf(spec))
-            ? colors.Length
-        : 0;
+            ? colors
+        : null;
 
     private static LayerPlan CreateMarked(LayerSpec spec, PlanBuild build, RowRange rows, StatSource? source) =>
         spec.Stat is not null ? new StatPlan(spec, build, rows, source)
@@ -1410,7 +1420,8 @@ internal abstract class LayerPlan
             throw new ArgumentException($"A {channel} of layer {layer} is the default reference, which names no column.");
         }
 
-        if (!ReferenceEquals(reference.TableOrNull, data))
+        // A layer over a table that grows may have a pin of its own (design §4.8 "伸びる表").
+        if (!ReferenceEquals(reference.TableOrNull?.Origin, data.Origin))
         {
             throw new ArgumentException($"A {channel} column of layer {layer} belongs to another table than the spec's Data.");
         }
@@ -1554,33 +1565,7 @@ internal abstract class LayerPlan
             );
         }
 
-        // The rows before a split: a layer split into many small parts would map every row each frame (design §5.5.2). A
-        // layer of any number of rows past 131,072 is drawn from its indexes (row R3b1).
-        var rows = point.X.Column.Length;
-        ValidateMarkerChannels(data, point, index, rows);
-        if (rows <= MaxElements)
-        {
-            return;
-        }
-
-        if (point.ColorBy is { Column: not CategoricalColumn })
-        {
-            throw new InvalidOperationException(
-                $"Layer {index} has {rows} points colored one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d colors the points of a larger layer."
-            );
-        }
-
-        // The index is built over the stored values of both columns, or over the numbers of a categorical x (row R3e1).
-        if (point.X.Column is CategoricalColumn categories)
-        {
-            CheckIndexedCategories(categories.CategoryCount, rows, index);
-        }
-        else
-        {
-            CheckStored(data, point.X, index, "the x of a point layer of more than 131,072 rows");
-        }
-
-        CheckStored(data, point.Y, index, "the y of a point layer of more than 131,072 rows");
+        ValidateMarkerChannels(data, point, index, point.X.Column.Length);
     }
 
     /// <summary>
@@ -1638,13 +1623,68 @@ internal abstract class LayerPlan
                 $"The ShapeBy column \"{data.GetName(shaped.Index)}\" of layer {index} is a {shaped.Column.KindName}; points are shaped by categories (design §4.8)."
             );
         }
+    }
 
-        if (point.SizeBy is not null && rows > MaxElements)
+    /// <summary>
+    /// Throws when a layer has more rows than its geom draws (design §5.5.2, §5.5.3): what a table that grows can pass after
+    /// its spec was checked. Reads one column's length; the text layers' limit is the plot's.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">More rows than the geom draws.</exception>
+    /// <exception cref="ArgumentException">More points than 131,072 over a column that no index is built over.</exception>
+    public static void CheckRows(DataTable data, LayerSpec layer, int index, CoordSpec? coord)
+    {
+        if (layer is PointLayerSpec point)
+        {
+            CheckPointRows(data, point, index, coord);
+        }
+        else if (coord is PolarCoordSpec)
+        {
+            CheckPolarElements(layer, index);
+        }
+    }
+
+    private static void CheckPointRows(DataTable data, PointLayerSpec point, int index, CoordSpec? coord)
+    {
+        // The rows before a split: a layer split into many small parts would map every row each frame (design §5.5.2). A
+        // layer of any number of rows past 131,072 is drawn from its indexes (row R3b1).
+        var rows = point.X.Column.Length;
+        if (coord is PolarCoordSpec && rows > PlotPlan.MaxPolarPoints)
+        {
+            throw new InvalidOperationException(
+                $"Layer {index} has {rows} points in polar coordinates; a polar point layer has at most {PlotPlan.MaxPolarPoints} (requirement G-7, design §5.5.2)."
+            );
+        }
+
+        if (rows <= MaxElements)
+        {
+            return;
+        }
+
+        if (point.SizeBy is not null)
         {
             throw new InvalidOperationException(
                 $"Layer {index} has {rows} points sized one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d sizes the points of a larger layer."
             );
         }
+
+        if (point.ColorBy is { Column: not CategoricalColumn })
+        {
+            throw new InvalidOperationException(
+                $"Layer {index} has {rows} points colored one by one by a number; at most {MaxElements} are drawn so (design §5.5.2). Row R3d colors the points of a larger layer."
+            );
+        }
+
+        // The index is built over the stored values of both columns, or over the numbers of a categorical x (row R3e1).
+        if (point.X.Column is CategoricalColumn categories)
+        {
+            CheckIndexedCategories(categories.CategoryCount, rows, index);
+        }
+        else
+        {
+            CheckStored(data, point.X, index, "the x of a point layer of more than 131,072 rows");
+        }
+
+        CheckStored(data, point.Y, index, "the y of a point layer of more than 131,072 rows");
     }
 }
 

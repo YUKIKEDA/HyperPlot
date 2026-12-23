@@ -1396,7 +1396,8 @@ internal sealed class PointPlan : LayerPlan
         var shapes = shapeBy is null ? default : context.MarkerShapes(length);
         if (sizeBy is not null && _radii.Length < length)
         {
-            _radii = new float[length];
+            // A power of two, so that a layer over a table that grows does not make it at every frame.
+            _radii = new float[BitOperations.RoundUpToPowerOf2((uint)length)];
         }
 
         // The part's sizes read and mapped at once: one at a time through the column took 2 to 4 ms of 131,072 points
@@ -1406,7 +1407,7 @@ internal sealed class PointPlan : LayerPlan
         {
             if (_diameters.Length < length)
             {
-                _diameters = new double[length];
+                _diameters = new double[BitOperations.RoundUpToPowerOf2((uint)length)];
             }
 
             var part = _diameters.AsSpan(0, length);
