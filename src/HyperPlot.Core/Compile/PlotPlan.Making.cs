@@ -138,6 +138,7 @@ internal sealed partial class PlotPlan
                 if ((remake.Error ?? remake.Failure(i)) is { } error)
                 {
                     remake.Abandon();
+                    GrowthFailed(i);
                     Fail(i, error);
                     continue;
                 }
@@ -204,6 +205,7 @@ internal sealed partial class PlotPlan
         }
 
         ReleaseBefore(olds, null);
+        TakeGrowth(layer);
 
         if (layer < _failures.Length)
         {
