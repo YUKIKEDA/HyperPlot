@@ -738,6 +738,60 @@ public sealed class PlotWorkerPoolTests
         Assert.Equal(0, Volatile.Read(ref others));
     }
 
+    /// <summary>The passes that read a stored column end, when they fail, only when no job of them runs, as a pass over chunks.</summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A pool of 2 workers; a y of 2 chunks whose reads are held, the read of chunk 1 to fail; categories of as many rows; the
+    ///   category passes in 2 parts. The passes that read no y (the numbers and the counts of a column of categories) read an
+    ///   array, which can neither be held nor fail, and are not here.
+    ///
+    /// Steps:
+    /// - Start the pass. When a worker is in each chunk, let chunk 1 go on, and run a pass of one call, which only its worker
+    ///   can run, after it has left the first pass.
+    /// - Look at the first pass, let chunk 0 go on, and wait for the pass.
+    ///
+    /// Expected:
+    /// - The pass has not ended while chunk 0 is read. It fails with chunk 1's exception after.
+    /// </remarks>
+    [Theory]
+    [InlineData("statistics")]
+    [InlineData("extremes")]
+    [InlineData("cells")]
+    public async Task PassOverAColumn_ThatFails_EndsWhenNoJobRuns(string kind)
+    {
+        const int Rows = 2 * Column.ChunkLength;
+        var cancellation = TestContext.Current.CancellationToken;
+        using var pool = new PlotWorkerPool(2);
+        using var y = TestStorage<double>.MakeColumn(new double[Rows], out var storage);
+        var x = Column.Categorical(Enumerable.Range(0, Rows).Select(i => i % 2 == 0 ? "a" : "b").ToArray());
+        storage.Hold(0);
+        storage.Hold(1);
+        storage.FailOn(1, fail: true);
+        var pass = kind switch
+        {
+            "statistics" => pool.PrecomputeStats(y),
+            "extremes" => pool.StartCategoryExtremes(x, y, new RowRange(0, Rows), parts: 2).Completion,
+            _ => pool.StartCategoryCells(x, y, new RowRange(0, Rows), parts: 2).Completion,
+        };
+        bool ended;
+        try
+        {
+            storage.WaitForWorker(0);
+            storage.WaitForWorker(1);
+            storage.Release(1);
+            await pool.RunChunks(1, static _ => { }).WaitAsync(TimeSpan.FromSeconds(60), cancellation);
+            ended = pass.IsCompleted;
+        }
+        finally
+        {
+            storage.Release(0);
+            storage.Release(1);
+        }
+
+        Assert.Equal("Chunk 1 failed on purpose.", Assert.IsType<IOException>(Eventually.Faults(pass)).Message);
+        Assert.False(ended, "The pass ended while chunk 0 was read.");
+    }
+
     /// <summary>A pass over chunks with a limit never runs more calls at once, and still runs each of them once.</summary>
     /// <remarks>
     /// Preconditions:
