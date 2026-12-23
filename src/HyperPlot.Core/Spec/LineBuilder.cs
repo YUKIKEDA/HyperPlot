@@ -59,6 +59,26 @@ public sealed class LineBuilder
         return this;
     }
 
+    /// <summary>Gets the column set so far whose categories are series of one look (row R3g).</summary>
+    internal ColumnRef? GroupRef { get; private set; }
+
+    /// <summary>
+    /// Splits a line or a step into a series a category, all in the layer's one look (design §4.1, row R3g): the legend does
+    /// not list them, and there may be any number of them. With <see cref="ColorBy(CategoryRef)"/>, each pair of a color
+    /// category and a group is a series.
+    /// </summary>
+    /// <param name="category">The categorical column of the plot's table. A row of a missing category is not drawn.</param>
+    /// <returns>This builder.</returns>
+    /// <remarks>
+    /// Rules, segments, error bars, and the lines of a density or a moving average take no group: the method that adds them
+    /// throws an <see cref="ArgumentException"/>.
+    /// </remarks>
+    public LineBuilder Group(CategoryRef category)
+    {
+        GroupRef = category.ToColumnRef();
+        return this;
+    }
+
     /// <summary>Sets the color.</summary>
     /// <param name="color">The color.</param>
     /// <returns>This builder.</returns>

@@ -262,12 +262,30 @@ internal ref struct HitScan
             return;
         }
 
-        var (best, bestRow) = ((double)Radius, -1L);
-        for (var column = Math.Floor(Along - Radius); column <= Math.Ceiling(Along + Radius); column++)
+        // The rows of all the columns within the radius first. A series of few rows there, as most of a grouped layer's are, is
+        // read at once: two searches a series, not one a column (row R3g).
+        var (firstColumn, lastColumn) = (Math.Floor(Along - Radius), Math.Ceiling(Along + Radius));
+        var edge = RowAt(x, firstColumn, start, end);
+        var (from, to) = (edge, RowAt(x, lastColumn + 1, start, end));
+        (from, to) = (Math.Min(from, to), Math.Max(from, to));
+        if (from == to)
         {
-            var (low, high) = (RowAt(x, column, start, end), RowAt(x, column + 1, start, end));
-            (low, high) = (Math.Min(low, high), Math.Max(low, high));
-            Nearest(pyramid, x, y, low, high, ColumnGap(column), ref best, ref bestRow, ref provisional);
+            return;
+        }
+
+        var (best, bestRow) = ((double)Radius, -1L);
+        if (to - from <= ScanRows)
+        {
+            Nearest(pyramid, x, y, from, to, 0, ref best, ref bestRow, ref provisional);
+            lastColumn = double.NegativeInfinity;
+        }
+
+        for (var column = firstColumn; column <= lastColumn; column++)
+        {
+            // A column ends at the row the next one starts at.
+            var next = RowAt(x, column + 1, from, to);
+            Nearest(pyramid, x, y, Math.Min(edge, next), Math.Max(edge, next), ColumnGap(column), ref best, ref bestRow, ref provisional);
+            edge = next;
         }
 
         if (bestRow >= 0 && (!sided || HasHeight(y, inner, bestRow)))

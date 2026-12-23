@@ -260,9 +260,12 @@ internal sealed class CategoryLinePlan : LayerPlan
         // The categories drawn, by number: those in view, or those whose band starts in one of the panel's pixel columns.
         var (first, last) = wide ? band.Visible(a, b, axis.Offset, axis.Size) : Starting(a, b, axis, band);
         var line = context.Points(8 * ((wide ? Math.Max(last - first + 1, 0) : axis.Size) + 2));
-        if (_drawn.Length < line.Length)
+
+        // A row is drawn once: a series of few rows keeps no more points than it has (row R3g).
+        var kept = (int)Math.Min(line.Length, Rows.EndIn(Columns[1].Length) - Rows.Start);
+        if (_drawn.Length < kept)
         {
-            _drawn = new Drawn[line.Length];
+            _drawn = new Drawn[kept];
         }
 
         var count = 0;

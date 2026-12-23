@@ -344,6 +344,17 @@ public abstract class Column
     internal virtual void ReadChunk(int chunk, int offset, Span<double> destination, long origin) =>
         throw new InvalidOperationException($"A {KindName} has no values to stack.");
 
+    /// <summary>Reads the values of rows in any order, as <see cref="DifferenceAt"/> gives them from the origin 0.</summary>
+    /// <param name="rows">The rows, each in the column.</param>
+    /// <param name="destination">Where the values go: as long as <paramref name="rows"/>.</param>
+    internal virtual void ReadRows(ReadOnlySpan<long> rows, Span<double> destination)
+    {
+        for (var i = 0; i < rows.Length; i++)
+        {
+            destination[i] = DifferenceAt(rows[i], 0);
+        }
+    }
+
     /// <summary>
     /// Gets the bytes of the keys <see cref="ReadKeys"/> writes (row G5b): the element type's size, the passes of a quantile's
     /// radix select. Only a <see cref="Column{T}"/> has keys.
@@ -389,6 +400,9 @@ public abstract class Column
 
     /// <summary>Returns the gather of the rows of a split layer's categories that do not lie in one run (design §5.5.3, row G7c).</summary>
     internal abstract GatherChannel MakeGather(ReadOnlySpan<long> counts);
+
+    /// <summary>Returns the gather of a grouped layer's rows, <paramref name="count"/> of them, in the order of its series (design §5.5.3, row R3g).</summary>
+    internal abstract OrderGather MakeOrderGather(int count);
 
     /// <summary>Adds a series with this column as X to a batch (design §5.5.1).</summary>
     internal abstract int AddSeries<TY>(M4Batch batch, MinMaxPyramid<TY> y, M4Point[] destination, RowRange rows)

@@ -240,6 +240,20 @@ internal sealed unsafe class SpatialTableBuilder : IDisposable
         _dropped[group * Stride] += _wide ? Place<long>(group, codes) : Place<uint>(group, codes);
     }
 
+    /// <summary>Returns the level of the leaf that each code lies in, after <see cref="BuildTable"/> and before <see cref="FinishWrite"/>.</summary>
+    /// <param name="codes">The codes.</param>
+    /// <param name="levels">Where the levels go: as many as <paramref name="codes"/>.</param>
+    internal void ReadLevels(ReadOnlySpan<ulong> codes, Span<byte> levels)
+    {
+        ReadOnlySpan<SpatialRow> rows = Table;
+        var lookup = Lookup;
+        levels = levels[..codes.Length];
+        for (var i = 0; i < codes.Length; i++)
+        {
+            levels[i] = rows[Descend(rows, lookup, codes[i])].Level;
+        }
+    }
+
     /// <summary>
     /// Ends the first count: totals the groups, makes the rows of the levels down to the first level, and opens the cells
     /// of the first level that still hold more than the leaf capacity.
@@ -371,7 +385,7 @@ internal sealed unsafe class SpatialTableBuilder : IDisposable
         return count;
     }
 
-    /// <summary>Returns a view of the table under construction, for the tests.</summary>
+    /// <summary>Returns a view of the table under construction: the octree's build reads its cells, and the tests.</summary>
     /// <returns>The rows so far.</returns>
     internal ReadOnlySpan<SpatialRow> Rows() => Table;
 

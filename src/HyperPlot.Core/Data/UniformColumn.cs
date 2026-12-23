@@ -216,4 +216,8 @@ public sealed class UniformColumn : Column
     /// <inheritdoc />
     internal override GatherChannel MakeGather(ReadOnlySpan<long> counts) =>
         IsInteger ? new GatherChannel.UniformGather<long>(this, counts) : new GatherChannel.UniformGather<double>(this, counts);
+
+    /// <inheritdoc />
+    internal override OrderGather MakeOrderGather(int count) =>
+        IsInteger ? new OrderGather.Uniform<long>(this, count) : new OrderGather.Uniform<double>(this, count);
 }
