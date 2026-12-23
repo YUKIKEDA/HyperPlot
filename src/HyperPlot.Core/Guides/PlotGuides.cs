@@ -30,6 +30,9 @@ internal sealed class PlotGuides
     internal const int SideLeft = 2;
     internal const int SideRight = 3;
 
+    // The axis a range drawn with no nice is widened on (row C4b): it keeps no tick of the plot's.
+    private readonly TickAxis _aside = new();
+
     private readonly TextEngine _text;
     private readonly Vector2[] _segment = new Vector2[2];
 
@@ -1070,6 +1073,26 @@ internal sealed class PlotGuides
             ((bits & 1) != 0 && axis == X) || ((bits & 2) != 0 && axis == Y) || ((bits & 4) != 0 && axis == X2) || ((bits & 8) != 0 && axis == Y2);
         var learned = continuous is TimeScaleSpec time ? time.Domain is null : continuous?.GivenDomain is null;
         axis.Choose(!viewed && continuous is { Nice: true } && learned);
+    }
+
+    /// <summary>
+    /// Returns the domain nice would widen a learned one to on an axis just laid out (design §6.2 "全体表示の範囲", row C4b),
+    /// though the axis was drawn over another range: the choice of <see cref="Prepare"/> made aside, over the length and the
+    /// rooms the axis has now. The learned domain where nice does not apply. Allocates only to grow the axis's buffers, and
+    /// for a label's text the engine has not measured.
+    /// </summary>
+    internal ScaleRange WithNice(TickAxis axis, in ScaleRange learned, Theme theme)
+    {
+        var given = axis.Scale is TimeScaleSpec time ? time.Domain is not null : axis.Scale?.GivenDomain is not null;
+        if (axis.Scale is not { Nice: true } || given || axis.Length < 1 || !(theme.ShowAxes || theme.ShowGrid))
+        {
+            return learned;
+        }
+
+        _aside.TakeSettings(axis);
+        _aside.Domain = learned;
+        _aside.Choose(nice: true);
+        return _aside.FinalDomain;
     }
 
     /// <summary>Returns the axis and the scale on the bottom: x, or y when flipped. Polar, the angle's.</summary>
