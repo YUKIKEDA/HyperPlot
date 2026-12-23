@@ -377,6 +377,12 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
             }
         }
 
+        // The z of a layer in three dimensions goes with its x and y (row K1).
+        if (ZOf(spec) is { } z && !sources.Contains(z.Column))
+        {
+            sources.Add(z.Column);
+        }
+
         // A point layer's size and shape columns go with its points on the CPU path (row R3f), and on the index path its
         // sizes and its colors of numbers, from which each part has its encodings made (row R3d2).
         if (spec is PointLayerSpec marked)
@@ -614,6 +620,14 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
         foreach (var part in _parts)
         {
             part.Plan.AddRanges(sink, ofX, part.Table ?? data);
+        }
+    }
+
+    public override void AddRangesZ(RangeSink sink, DataTable data)
+    {
+        foreach (var part in _parts)
+        {
+            part.Plan.AddRangesZ(sink, part.Table ?? data);
         }
     }
 
@@ -1150,7 +1164,7 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
         var plain = spec with { ColorBy = null, FillBy = null };
         return plain switch
         {
-            LineLayerSpec l => l with { X = map(l.X), Y = map(l.Y) },
+            LineLayerSpec l => l with { X = map(l.X), Y = map(l.Y), Z = Mapped(l.Z, map) },
             StepLayerSpec s => s with { X = map(s.X), Y = map(s.Y) },
             AreaLayerSpec a => a with { X = map(a.X), Y = map(a.Y) },
             BandLayerSpec b => b with { X = map(b.X), YMin = map(b.YMin), YMax = map(b.YMax) },
@@ -1168,7 +1182,14 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
                 SizeBy = Mapped(p.SizeBy, map),
                 ShapeBy = null,
             },
-            PointLayerSpec p => p with { X = map(p.X), Y = map(p.Y), SizeBy = Mapped(p.SizeBy, map), ShapeBy = Mapped(p.ShapeBy, map) },
+            PointLayerSpec p => p with
+            {
+                X = map(p.X),
+                Y = map(p.Y),
+                Z = Mapped(p.Z, map),
+                SizeBy = Mapped(p.SizeBy, map),
+                ShapeBy = Mapped(p.ShapeBy, map),
+            },
             _ => throw new InvalidOperationException($"A {spec.GetType().Name} is not split by categories."),
         };
     }

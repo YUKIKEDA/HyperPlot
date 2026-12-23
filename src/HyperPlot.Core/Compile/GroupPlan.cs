@@ -6,7 +6,7 @@ namespace HyperPlot;
 /// <summary>
 /// A line or a step split into a series a group (design §5.5.3 "グループで分けた系列", row R3g), or a pair of a color category
 /// and a group: each series is a plan of the layer's own geom over a run of rows. The rows are the layer's own when every
-/// series' rows lie together, else one copy of the x and the y in the series' order. Thousands of series so share two columns,
+/// series' rows lie together, else one copy of the x, the y, and the z if there is one, in the series' order. Thousands of series so share two columns,
 /// one pyramid, one table, and one node, and a series costs its points and its polyline.
 /// </summary>
 internal sealed class GroupPlan : LayerPlan, ISourceRows
@@ -24,6 +24,9 @@ internal sealed class GroupPlan : LayerPlan, ISourceRows
 
     // The series' runs in the order of the rows, when a row of a missing category lies between them.
     private readonly RowRange[] _runs = [];
+
+    // The position channels, x, y, and the z of a line in three dimensions, and, when the rows are gathered, a gather of each.
+    private readonly Column[] _sources;
     private readonly OrderGather[] _gathers = [];
     private readonly long[] _gatheredVersions = [];
     private readonly DataTable? _table;
@@ -38,7 +41,8 @@ internal sealed class GroupPlan : LayerPlan, ISourceRows
         _groups = (CategoricalColumn)GroupOf(spec)!.Value.Column;
         _colors = (CategoricalColumn?)spec.ColorBy?.Column;
         var (x, y) = (XOf(spec).Column, YOf(spec).Column);
-        SetColumns(_colors is null ? [x, y, _groups] : [x, y, _groups, _colors]);
+        _sources = ZOf(spec) is { } z ? [x, y, z.Column] : [x, y];
+        SetColumns(_colors is null ? [.. _sources, _groups] : [.. _sources, _groups, _colors]);
 
         var series = GroupRows.Runs(_groups, _colors, rows, build.Pool);
         if (series is null)
@@ -50,10 +54,11 @@ internal sealed class GroupPlan : LayerPlan, ISourceRows
         if (_order is { } order)
         {
             _whole = true;
-            _gathers = [x.MakeOrderGather(order.Length), y.MakeOrderGather(order.Length)];
-            _gatheredVersions = new long[2];
+            _gathers = [.. _sources.Select(s => s.MakeOrderGather(order.Length))];
+            _gatheredVersions = new long[_sources.Length];
             Gather(build.Pool);
-            _table = DataTable.Create().Add("x", _gathers[0].Target).Add("y", _gathers[1].Target).Build();
+            var table = DataTable.Create().Add("x", _gathers[0].Target).Add("y", _gathers[1].Target);
+            _table = (_gathers.Length > 2 ? table.Add("z", _gathers[2].Target) : table).Build();
         }
         else
         {
@@ -153,16 +158,7 @@ internal sealed class GroupPlan : LayerPlan, ISourceRows
             return;
         }
 
-        var reference = ofX ? XOf(Spec) : YOf(Spec);
-        if (_order is not null)
-        {
-            sink.AddColumn(_gathers[ofX ? 0 : 1].Target, data.GetName(reference.Index));
-        }
-        else if (_whole)
-        {
-            AddColumn(sink, reference.Column, data.GetName(reference.Index));
-        }
-        else
+        if (!AddWhole(sink, ofX ? 0 : 1, ofX ? XOf(Spec) : YOf(Spec), data))
         {
             // The rows of missing categories lie between the series: they are not learned from.
             foreach (var part in _parts)
@@ -170,6 +166,32 @@ internal sealed class GroupPlan : LayerPlan, ISourceRows
                 part.Plan.AddRanges(sink, ofX, data);
             }
         }
+    }
+
+    public override void AddRangesZ(RangeSink sink, DataTable data)
+    {
+        if (ZOf(Spec) is { } z && _parts.Length > 0 && !AddWhole(sink, 2, z, data))
+        {
+            foreach (var part in _parts)
+            {
+                part.Plan.AddRangesZ(sink, data);
+            }
+        }
+    }
+
+    /// <summary>Adds the range of a position channel as one column, when the series hold all its rows or the gathered ones; returns whether they do.</summary>
+    private bool AddWhole(RangeSink sink, int channel, ColumnRef reference, DataTable data)
+    {
+        if (_order is not null)
+        {
+            sink.AddColumn(_gathers[channel].Target, data.GetName(reference.Index));
+        }
+        else if (_whole)
+        {
+            AddColumn(sink, reference.Column, data.GetName(reference.Index));
+        }
+
+        return _order is not null || _whole;
     }
 
     public override void Record(RecordContext context)
@@ -220,6 +242,12 @@ internal sealed class GroupPlan : LayerPlan, ISourceRows
     /// </summary>
     internal override ValueTask<Interaction.RowSelection> SelectRows(SelectionQuery query)
     {
+        // A layer in three dimensions has no rows in a selection of the plane.
+        if (_sources.Length > 2)
+        {
+            return base.SelectRows(query);
+        }
+
         var parts = new List<(Task<Interaction.RowSelection>, (ISourceRows, int)?)>();
         if (query.Selection.Kind == Interaction.SelectionKind.XRange && Columns[0] is not CategoricalColumn)
         {
@@ -304,7 +332,7 @@ internal sealed class GroupPlan : LayerPlan, ISourceRows
     }
 
     /// <summary>
-    /// Gathers the rows again when the x or the y has a new version: at once when the calls wait, else off the frame, which
+    /// Gathers the rows again when a position column has a new version: at once when the calls wait, else off the frame, which
     /// draws what the columns hold meanwhile (Issue #297 Decision 4).
     /// </summary>
     private void PollGather(LayerIndexes indexes)
@@ -320,7 +348,12 @@ internal sealed class GroupPlan : LayerPlan, ISourceRows
             Invalidate();
         }
 
-        var changed = Columns[0].Version != _gatheredVersions[0] || Columns[1].Version != _gatheredVersions[1];
+        var changed = false;
+        for (var i = 0; i < _sources.Length; i++)
+        {
+            changed |= _sources[i].Version != _gatheredVersions[i];
+        }
+
         if (changed && _regather is null)
         {
             if (indexes.Waits || indexes.Makings is null)
@@ -330,7 +363,7 @@ internal sealed class GroupPlan : LayerPlan, ISourceRows
             }
             else
             {
-                (_gatheredVersions[0], _gatheredVersions[1]) = (Columns[0].Version, Columns[1].Version);
+                ReadSourceVersions();
                 _regather = new OrderMaking(this, indexes.Pool);
                 indexes.Makings.Post(_regather);
             }
@@ -352,8 +385,16 @@ internal sealed class GroupPlan : LayerPlan, ISourceRows
 
     private void Gather(PlotWorkerPool pool)
     {
-        (_gatheredVersions[0], _gatheredVersions[1]) = (Columns[0].Version, Columns[1].Version);
+        ReadSourceVersions();
         Write(pool);
+    }
+
+    private void ReadSourceVersions()
+    {
+        for (var i = 0; i < _sources.Length; i++)
+        {
+            _gatheredVersions[i] = _sources[i].Version;
+        }
     }
 
     /// <summary>Writes the gathered columns from the sources' current values: a pass of the workers over the gathered chunks.</summary>
@@ -387,6 +428,11 @@ internal sealed class GroupPlan : LayerPlan, ISourceRows
             {
                 X = x,
                 Y = y,
+                Z = ZOf(spec) is { } z
+                    ? _table is { } gathered
+                        ? new ColumnRef(gathered, 2)
+                        : z
+                    : null,
                 ColorBy = null,
                 Group = null,
             };

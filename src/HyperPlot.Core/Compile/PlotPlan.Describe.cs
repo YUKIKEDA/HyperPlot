@@ -106,7 +106,7 @@ internal sealed partial class PlotPlan
 
     /// <summary>
     /// Writes each axis's title and range (Issue #323 Decision 3): x and y by their names, flipped or not; the angle and the
-    /// radius in polar; the secondary axes when the spec has them.
+    /// radius in polar; z in three dimensions; the secondary axes when the spec has them.
     /// </summary>
     private static void DescribeAxes(StringBuilder text, PlotSpec spec, PanelGuide panel)
     {
@@ -117,6 +117,11 @@ internal sealed partial class PlotPlan
             : ("Radius", "Angle");
         Axis(xName, spec.ScaleX, panel.X);
         Axis(yName, spec.ScaleY, panel.Y);
+        if (spec.Coord is Cartesian3DCoordSpec)
+        {
+            Axis("Z", spec.ScaleZ ?? DefaultZ, panel.Z);
+        }
+
         if (spec.ScaleX2 is { } x2)
         {
             Axis("Secondary X", x2, panel.X2);

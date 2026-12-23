@@ -110,9 +110,16 @@ internal sealed partial class PlotPlan : IDisposable
     private bool _viewChanged;
     private bool _placed;
     private IScale? _yTransform;
+    private IScale? _zTransform;
     private IScale? _xTransform2;
     private IScale? _yTransform2;
     private PlotSpec? _spec;
+
+    /// <summary>
+    /// Gets a value indicating whether the plot last drawn is three-dimensional (row K1): of the spec its frame drew, whose
+    /// layout the pixels are read by, not of one set since. A panel too small for a box is, and one whose layers are being made.
+    /// </summary>
+    internal bool InSpace { get; private set; }
 
     // The panels (design §4.5, row G6b): one without a facet. Each holds its layers, batches, boundaries, and domains.
     private PlotPanel[] _panels = [new PlotPanel()];
@@ -150,7 +157,11 @@ internal sealed partial class PlotPlan : IDisposable
         _scale = scale;
         _guides = new PlotGuides(text, scale, width, height);
         _text = text;
-        _context = new RecordContext(_guides, new M4Batch(), _list, new GeomFrame()) { Images = images ?? new ResidencyCache() };
+        _context = new RecordContext(_guides, new M4Batch(), _list, new GeomFrame())
+        {
+            Images = images ?? new ResidencyCache(),
+            Space = new PanelSpace3D(pool),
+        };
         _ownImages = images is null;
         _sharing = _inFigure ? null : _context.Images.Register();
         GatherBatches();
@@ -627,6 +638,7 @@ internal sealed partial class PlotPlan : IDisposable
         CheckTextSizes(spec);
         CheckAnnotations(spec);
         (spec.Coord as PolarCoordSpec)?.Validate();
+        (spec.Coord as Cartesian3DCoordSpec)?.Validate();
     }
 
     private void CompileChecked(PlotSpec spec, PlotSpec? previous)
@@ -642,6 +654,7 @@ internal sealed partial class PlotPlan : IDisposable
             previous is null
             || !SameMapping(previous.ScaleX, spec.ScaleX)
             || !SameMapping(previous.ScaleY, spec.ScaleY)
+            || !SameMapping(previous.ScaleZ, spec.ScaleZ)
             || !SameMapping(previous.ScaleX2, spec.ScaleX2)
             || !SameMapping(previous.ScaleY2, spec.ScaleY2)
             || CoordMappingChanged(previous.Coord, spec.Coord)
@@ -652,6 +665,7 @@ internal sealed partial class PlotPlan : IDisposable
             || NodesChanged(previous!, spec)
             || OptionsChanged(previous!.ScaleX, spec.ScaleX)
             || OptionsChanged(previous!.ScaleY, spec.ScaleY)
+            || OptionsChanged(previous!.ScaleZ, spec.ScaleZ)
             || !string.Equals(previous.Title, spec.Title, StringComparison.Ordinal)
             || !string.Equals(previous.Subtitle, spec.Subtitle, StringComparison.Ordinal)
             || !string.Equals(previous.Caption, spec.Caption, StringComparison.Ordinal)
@@ -674,8 +688,9 @@ internal sealed partial class PlotPlan : IDisposable
             // A band scale has no transform: its axis is the space of category positions (design §4.2, row G7b).
             (_xTransform, _yTransform) = (
                 (spec.ScaleX as ContinuousScaleSpec)?.CreateTransform(),
-                ((ContinuousScaleSpec)spec.ScaleY).CreateTransform()
+                (spec.ScaleY as ContinuousScaleSpec)?.CreateTransform()
             );
+            _zTransform = (spec.ScaleZ as ContinuousScaleSpec)?.CreateTransform();
             (_xTransform2, _yTransform2) = (spec.ScaleX2?.CreateTransform(), spec.ScaleY2?.CreateTransform());
             foreach (var panel in _panels)
             {
@@ -858,6 +873,7 @@ internal sealed partial class PlotPlan : IDisposable
     internal bool Prepare()
     {
         var (spec, scales, ranges, looks, flipped) = (_pendingSpec!, _pendingScales, _pendingRanges, _pendingLooks, _pendingFlipped);
+        InSpace = spec.Coord is Cartesian3DCoordSpec;
         if (_whole is not null)
         {
             // Every layer is being made (row W1b2): the background and the title only (Issue #291 Decision 5).
@@ -892,7 +908,7 @@ internal sealed partial class PlotPlan : IDisposable
             // A user's geom learns only when an axis learns: with both domains given, nothing would read its ranges.
             if (
                 (spec.ScaleX is ContinuousScaleSpec x && Learns(x))
-                || Learns((ContinuousScaleSpec)spec.ScaleY)
+                || (spec.ScaleY is ContinuousScaleSpec y && Learns(y))
                 || (spec.ScaleX2 is { } x2 && Learns(x2))
                 || (spec.ScaleY2 is { } y2 && Learns(y2))
             )
@@ -909,7 +925,13 @@ internal sealed partial class PlotPlan : IDisposable
             // A shared direction learns once from every panel; a free one a panel each (design §4.5, row G6b). A band scale
             // keeps all its categories.
             var (freeX, freeY) = (_facet?.Arrangement.FreeXOf(spec.ScaleX) == true, _facet?.Arrangement is { FreeY: true });
-            for (var p = 0; p < _panels.Length; p++)
+            var flat = spec.Coord is not Cartesian3DCoordSpec;
+            if (!flat)
+            {
+                LearnSpace(spec);
+            }
+
+            for (var p = 0; flat && p < _panels.Length; p++)
             {
                 var panel = _panels[p];
                 var first = _panels[0];
@@ -995,7 +1017,8 @@ internal sealed partial class PlotPlan : IDisposable
                     IsNone(view.Y) ? home.Y : view.Y,
                     IsNone(view.X2) ? home.X2 : view.X2,
                     IsNone(view.Y2) ? home.Y2 : view.Y2,
-                    (byte)(Flags(view) | home.Viewed)
+                    (byte)(Flags(view) | home.Viewed),
+                    panel.LearnedZ
                 );
             }
 
@@ -1010,7 +1033,8 @@ internal sealed partial class PlotPlan : IDisposable
                 _xTransform2,
                 _yTransform2,
                 _facet?.Arrangement,
-                _learned
+                _learned,
+                spec.Coord is Cartesian3DCoordSpec ? SpaceAxes(spec) : default
             );
 
             // The full range, and what an axis with no view shows (rows I1a, C4b), whether each has a view or not.
@@ -1039,6 +1063,13 @@ internal sealed partial class PlotPlan : IDisposable
                 var (panel, guide) = (_panels[p], _guides.PanelAt(p));
                 var x = guide.X.FinalDomain;
                 panel.Y = guide.Y.FinalDomain;
+                if (guide.Box is not null)
+                {
+                    // Three dimensions have no pixel columns (row K1).
+                    (panel.X, panel.Z) = (x, guide.Z.FinalDomain);
+                    continue;
+                }
+
                 var along =
                     guide.Polar is { } polar ? polar.AlongSize
                     : flipped ? guide.Height
@@ -1068,6 +1099,11 @@ internal sealed partial class PlotPlan : IDisposable
                 {
                     foreach (var layer in panel.Layers)
                     {
+                        if (!layer.HasPixelColumns)
+                        {
+                            continue;
+                        }
+
                         var pair = Pair(layer.Spec);
                         (_allOrigins[at], _allBoundaries[at]) = (OriginOf(panel, pair), (pair & 1) != 0 ? panel.Boundaries2 : panel.Boundaries);
                         at++;
@@ -1451,12 +1487,23 @@ internal sealed partial class PlotPlan : IDisposable
             LayerPlan.CheckRows(plot.Data, layer, i, plot.Coord);
         }
 
+        CheckSpace(plot);
         CheckTextRows(plot);
         CheckImages(plot);
         CheckAxes(plot);
         FacetData.Check(plot);
-        CheckScale(plot, plot.ScaleX, _spec?.ScaleX, "ScaleX", ofX: true, secondary: false);
-        CheckScale(plot, plot.ScaleY, _spec?.ScaleY, "ScaleY", ofX: false, secondary: false);
+        if (plot.Coord is Cartesian3DCoordSpec)
+        {
+            CheckSpaceScale(plot, plot.ScaleX, _spec?.ScaleX, axis: 0);
+            CheckSpaceScale(plot, plot.ScaleY, _spec?.ScaleY, axis: 1);
+            CheckSpaceScale(plot, plot.ScaleZ ?? DefaultZ, _spec?.ScaleZ, axis: 2);
+        }
+        else
+        {
+            CheckScale(plot, plot.ScaleX, _spec?.ScaleX, "ScaleX", ofX: true, secondary: false);
+            CheckScale(plot, plot.ScaleY, _spec?.ScaleY, "ScaleY", ofX: false, secondary: false);
+        }
+
         if (plot.ScaleX2 is { } x2)
         {
             CheckScale(plot, x2, _spec?.ScaleX2, "ScaleX2", ofX: true, secondary: true);
@@ -2024,7 +2071,7 @@ internal sealed partial class PlotPlan : IDisposable
 
     /// <summary>
     /// Returns whether a change of coordinate system changes the axes' lengths (design §4.8): its kind, a flip, a polar
-    /// theta, or a polar hole. The same node, or equal values, change nothing.
+    /// theta, a polar hole, or the ratio of a box's sides. The same node, or equal values, change nothing.
     /// </summary>
     private static bool CoordMappingChanged(CoordSpec before, CoordSpec after) =>
         before.Id != after.Id
@@ -2032,12 +2079,19 @@ internal sealed partial class PlotPlan : IDisposable
         {
             (CartesianCoordSpec b, CartesianCoordSpec a) => b.Flip != a.Flip,
             (PolarCoordSpec b, PolarCoordSpec a) => b.Theta != a.Theta || !b.InnerRadius.Equals(a.InnerRadius),
+            (Cartesian3DCoordSpec b, Cartesian3DCoordSpec a) => b.BoxRatio != a.BoxRatio,
             _ => true,
         };
 
-    /// <summary>Returns whether a polar system's start or direction changed, which only lays out and records again (design §4.8).</summary>
+    /// <summary>Returns whether a polar system's start or direction, or a camera, changed, which only lays out and records again (design §4.8).</summary>
     private static bool CoordLooksChanged(CoordSpec before, CoordSpec after) =>
-        before.Id != after.Id && before is PolarCoordSpec b && after is PolarCoordSpec a && (!b.Start.Equals(a.Start) || b.Clockwise != a.Clockwise);
+        before.Id != after.Id
+        && (before, after) switch
+        {
+            (PolarCoordSpec b, PolarCoordSpec a) => !b.Start.Equals(a.Start) || b.Clockwise != a.Clockwise,
+            (Cartesian3DCoordSpec b, Cartesian3DCoordSpec a) => b.Camera != a.Camera,
+            _ => false,
+        };
 
     /// <summary>
     /// Throws unless a band scale's values are in range and every layer's x is a categorical column with the same categories
@@ -2232,7 +2286,15 @@ internal sealed partial class PlotPlan : IDisposable
     /// column, and as <see cref="double"/> once a floating-point one comes in. With a transform it is in the scale space: the
     /// ends are mapped, and the cases of no value and one value are taken there.
     /// </summary>
-    private ScaleRange Learn(PlotSpec spec, ContinuousScaleSpec scale, IScale? transform, bool ofX, bool secondary, ReadOnlySpan<PlotPanel> panels)
+    private ScaleRange Learn(
+        PlotSpec spec,
+        ContinuousScaleSpec scale,
+        IScale? transform,
+        bool ofX,
+        bool secondary,
+        ReadOnlySpan<PlotPanel> panels,
+        bool ofZ = false
+    )
     {
         if (scale is TimeScaleSpec { Domain: { } time })
         {
@@ -2261,7 +2323,15 @@ internal sealed partial class PlotPlan : IDisposable
                 var before = _sink.Save();
                 try
                 {
-                    layer.AddRanges(_sink, ofX, panel.Table ?? spec.Data);
+                    if (ofZ)
+                    {
+                        layer.AddRangesZ(_sink, panel.Table ?? spec.Data);
+                    }
+                    else
+                    {
+                        layer.AddRanges(_sink, ofX, panel.Table ?? spec.Data);
+                    }
+
                     CheckDomain(scale, transform);
                 }
                 catch (Exception exception) when (!Waits)
@@ -2528,14 +2598,18 @@ internal sealed partial class PlotPlan : IDisposable
 
     /// <summary>
     /// Gathers every panel's layers' batches into the arrays M4 extracts together (row W1b2: a batch a layer, so that a layer
-    /// is replaced alone), made again when the layers change.
+    /// is replaced alone), made again when the layers change. A layer in three dimensions has no pixel columns, and gives
+    /// none (row K1).
     /// </summary>
     private void GatherBatches()
     {
         var count = 0;
         foreach (var panel in _panels)
         {
-            count += panel.Layers.Length;
+            foreach (var layer in panel.Layers)
+            {
+                count += layer.HasPixelColumns ? 1 : 0;
+            }
         }
 
         if (_allBatches.Length != count)
@@ -2548,7 +2622,10 @@ internal sealed partial class PlotPlan : IDisposable
         {
             foreach (var layer in panel.Layers)
             {
-                _allBatches[at++] = layer.Batch;
+                if (layer.HasPixelColumns)
+                {
+                    _allBatches[at++] = layer.Batch;
+                }
             }
         }
     }
@@ -3285,7 +3362,12 @@ internal sealed partial class PlotPlan : IDisposable
     /// <summary>Records a panel's layers inside its clip, mapped by its axes (row G6b).</summary>
     private void RecordPanel(PlotSpec spec, int index, PlotPanel panel, PanelGuide guide, bool flipped)
     {
-        var yScale = (ContinuousScaleSpec)spec.ScaleY;
+        if (guide.Box is { } box)
+        {
+            RecordSpace(spec, panel, guide, box);
+            return;
+        }
+
         var (xReverse, xClamp, band) = AxisOfX(spec);
         var (left, top, width, height) = (guide.Left, guide.Top, guide.Width, guide.Height);
         if (guide.Polar is { } polar)

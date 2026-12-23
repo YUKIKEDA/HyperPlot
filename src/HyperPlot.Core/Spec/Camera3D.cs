@@ -4,9 +4,9 @@ namespace HyperPlot;
 /// Where a three-dimensional panel is looked at from (design §13.2): a direction from the center of the axis box and a
 /// projection. The camera always looks at the box's center, from the distance at which the box's bounding sphere fits the
 /// field of view, so it holds neither a target nor a distance. The default value looks along the x axis, orthographic.
-/// Internal until row K1c, which brings the spec that takes it.
+/// <see cref="Cartesian3DCoordSpec.Camera"/> takes it.
 /// </summary>
-internal readonly record struct Camera3D
+public readonly record struct Camera3D
 {
     /// <summary>Initializes a new instance of the <see cref="Camera3D"/> struct.</summary>
     /// <param name="azimuth">The camera's angle about the z axis, from x toward y, in radians: any finite value, kept as it is.</param>

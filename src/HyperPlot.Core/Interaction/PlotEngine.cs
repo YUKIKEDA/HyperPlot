@@ -280,7 +280,9 @@ public sealed partial class PlotEngine : IDisposable
     /// <summary>
     /// Sets a figure of several plots to draw (design §7.1, rows G6c and I1b): each plot keeps views and a history of its
     /// own. The figure is checked now (design §4.5); its plots are compiled and checked at the next frame. A figure of as many
-    /// plots as the one before keeps their views where the plots' mappings stay, as <see cref="SetPlot"/> does.
+    /// plots as the one before keeps their views where the plots' mappings stay, as <see cref="SetPlot"/> does. One of another
+    /// number, or after a plot alone, starts anew: until its first frame a hit finds nothing, and a call that needs a panel
+    /// throws as before the engine's first frame.
     /// </summary>
     /// <param name="figure">The figure.</param>
     /// <exception cref="ArgumentNullException"><paramref name="figure"/>, a plot, or a cell is null.</exception>
@@ -579,7 +581,7 @@ public sealed partial class PlotEngine : IDisposable
     /// <exception cref="ArgumentNullException"><paramref name="selection"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The selection's panel is not drawn.</exception>
     /// <exception cref="ArgumentException">
-    /// The selection is not a <see cref="Selection2D"/>, its panel is polar, or its content does not fit its kind: a range
+    /// The selection is not a <see cref="Selection2D"/>, its panel is polar or three-dimensional, or its content does not fit its kind: a range
     /// not finite, reversed, or not a finite double wide, a lasso of fewer than 3 or more than 1,024 vertices or of shares not finite, points none.
     /// </exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame, or the call comes from another thread.</exception>
@@ -596,6 +598,8 @@ public sealed partial class PlotEngine : IDisposable
         {
             throw new ArgumentException("A polar panel takes no selection: its pixels do not run along its axes (design §6.4).", nameof(selection));
         }
+
+        ThrowIfSpace(selection.Panel, "selection", nameof(selection));
 
         static bool Range(in ViewRange r) =>
             double.IsFinite(r.Lower) && double.IsFinite(r.Upper) && r.Lower <= r.Upper && ScaleRange.IsFiniteWidth(r.Lower, r.Upper);
@@ -724,10 +728,12 @@ public sealed partial class PlotEngine : IDisposable
     /// <param name="y">The y value, a range of one point.</param>
     /// <returns>The pixel, in device pixels.</returns>
     /// <exception cref="ArgumentOutOfRangeException">The panel is not drawn.</exception>
+    /// <exception cref="ArgumentException">The panel is three-dimensional: an x and a y name a line in it, not a pixel (design §13.2).</exception>
     /// <exception cref="InvalidOperationException">The engine has drawn no frame, or the call comes from another thread.</exception>
     public Vector2 ViewToPixel(PanelId panel, ViewRange x, ViewRange y)
     {
         CheckPanel(panel);
+        ThrowIfSpace(panel, "map between its pixels and its values", nameof(panel));
         var shown = Resolve(panel.Plot, panel.Panel, _states[panel.Plot].Shown[panel.Panel]);
         var fx = Fraction(x.ToScale(), shown.X);
         var fy = Fraction(y.ToScale(), shown.Y);
@@ -946,7 +952,7 @@ public sealed partial class PlotEngine : IDisposable
     internal bool TryVisibleY(PanelId panel, in ViewRange x, out ViewRange y)
     {
         y = default;
-        if (panel.Plot < 0 || panel.Plot >= PlotCount || PlanOf(panel.Plot) is not { Facet: null } plan || panel.Panel != 0)
+        if (panel.Plot < 0 || panel.Plot >= PlotCount || PlanOf(panel.Plot) is not { Facet: null } plan || panel.Panel != 0 || IsSpace(panel.Plot))
         {
             return false;
         }
@@ -962,6 +968,22 @@ public sealed partial class PlotEngine : IDisposable
 
     internal bool IsPolar(PanelId panel) => PanelOf(panel).Polar is not null;
 
+    /// <summary>
+    /// Throws when a panel is three-dimensional (row K1): its pixels do not stand for one x and one y (Issue #509 Decision
+    /// 27). Row K1d gives such a panel its own view, tools, and hits. The spec drawn decides, not the box placed: a panel too
+    /// small for a box has none.
+    /// </summary>
+    private void ThrowIfSpace(PanelId panel, string what, string parameter)
+    {
+        if (IsSpace(panel.Plot))
+        {
+            throw new ArgumentException($"A three-dimensional panel takes no {what} of two dimensions (design §13.2).", parameter);
+        }
+    }
+
+    /// <summary>Returns whether the plot drawn is three-dimensional: a spec set since the last frame has no layout yet.</summary>
+    private bool IsSpace(int plot) => PlanOf(plot).InSpace;
+
     internal bool Flipped(PanelId panel) => PlanOf(panel.Plot).Guides.Flipped;
 
     internal (int Left, int Top, int Width, int Height) PanelRectangle(PanelId panel)
@@ -974,6 +996,7 @@ public sealed partial class PlotEngine : IDisposable
     internal (ViewRange X, ViewRange Y) PixelToView(PanelId panel, Vector2 pixel)
     {
         CheckPanel(panel);
+        ThrowIfSpace(panel, "map between its pixels and its values", nameof(panel));
         var shown = Resolve(panel.Plot, panel.Panel, _states[panel.Plot].Shown[panel.Panel]);
         var (fx, fy) = Fractions(panel, pixel, secondary: false);
         if (PanelOf(panel).Polar is { } polar)
@@ -1090,6 +1113,7 @@ public sealed partial class PlotEngine : IDisposable
     internal void SetView(PanelId panel, in ScaleRange x, in ScaleRange y, bool animate)
     {
         CheckPanel(panel);
+        ThrowIfSpace(panel, "view", nameof(panel));
         _active = panel;
         var spec = SpecOf(panel.Plot);
         var home = Home(panel.Plot, panel.Panel);
@@ -1404,12 +1428,14 @@ public sealed partial class PlotEngine : IDisposable
             var g = guides.PanelAt(p);
             if (x >= g.Left && x < g.Left + g.Width && y >= g.Top && y < g.Top + g.Height)
             {
-                return new HitArea(HitAreaKind.Panel, new PanelId(plot, p));
+                // A panel in three dimensions is the figure's space until row K1d brings its tools: those of two dimensions
+                // act on a panel alone.
+                return new HitArea(IsSpace(plot) ? HitAreaKind.Figure : HitAreaKind.Panel, new PanelId(plot, p));
             }
         }
 
         var (left, top, width, _) = guides.Area;
-        var padding = MathF.Round(SpecOf(plot).Theme.Padding * Scale);
+        var padding = guides.Padding;
         if (guides.TitleBand > 0 && y < top + padding + guides.TitleBand)
         {
             return new HitArea(HitAreaKind.Title, new PanelId(plot, 0));
@@ -1418,6 +1444,12 @@ public sealed partial class PlotEngine : IDisposable
         if (guides.LegendWidth > 0 && x >= left + width - padding - guides.LegendWidth)
         {
             return new HitArea(HitAreaKind.Legend, new PanelId(plot, 0));
+        }
+
+        // The axes of three dimensions lie inside their panels.
+        if (IsSpace(plot))
+        {
+            return new HitArea(HitAreaKind.Figure, new PanelId(plot, 0));
         }
 
         // An axis band: beside the nearest panel along the pixel's row or column, on a side that panel draws an axis on.
@@ -2677,19 +2709,35 @@ public sealed partial class PlotEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Makes the states of another number of plots (design §6.2). Until their first frame no plot is drawn, as before the
+    /// engine's first: the layout on the screen is of plots whose states are gone.
+    /// </summary>
     private void NewStates(int count)
     {
+        // The plans of a figure draw the next figure's plots too: what they keep of the selections and the dragged annotations
+        // goes. A plot alone and a figure do not share plans, and the one not set any more has none left here.
+        for (var k = 0; _plot is null && k < PlotCount; k++)
+        {
+            PlanOf(k).SetSelection(null, []);
+            PlanOf(k).SetAnnotationShifts([]);
+        }
+
+        // From here no plot is drawn: a drag held over the plots before ends, and their selections go (row I3a).
+        _drawn = false;
+        CancelCaptured();
+        _ = ClearSelections();
         _states = new PlotState[count];
         for (var k = 0; k < count; k++)
         {
             _states[k] = new PlotState();
         }
 
-        // Another number of plots: the selections of the plots before go (row I3a), and the links' slots are built again.
-        _ = ClearSelections();
         _selections = new Selection2D?[count];
         _selectionVersions = new long[count];
         _applied = [];
+
+        // The links' slots are built again.
         _linksDirty = true;
 
         _shownViews = new PanelDomains[count][];
@@ -2735,13 +2783,23 @@ public sealed partial class PlotEngine : IDisposable
 
     /// <summary>
     /// Returns the axes an operation may move on a plot (design §6.2, row I1b): of those asked, a cartesian plot's x, y, and
-    /// secondary scales, a polar plot's radius alone. A second axis with no secondary scale is a transform's, which follows
-    /// its primary: asking for it moves the primary.
+    /// secondary scales, a polar plot's radius alone, and none of a plot in three dimensions until row K1d. A second axis with
+    /// no secondary scale is a transform's, which follows its primary: asking for it moves the primary.
     /// </summary>
     private ViewAxes Movable(int plot, ViewAxes axes)
     {
+        if (IsSpace(plot))
+        {
+            return ViewAxes.None;
+        }
+
         axes = WithScales(plot, axes);
-        return SpecOf(plot).Coord is PolarCoordSpec { Theta: var theta } ? axes & (theta == PolarTheta.X ? ViewAxes.Y : ViewAxes.X) : axes;
+        return SpecOf(plot).Coord switch
+        {
+            PolarCoordSpec { Theta: var theta } => axes & (theta == PolarTheta.X ? ViewAxes.Y : ViewAxes.X),
+            Cartesian3DCoordSpec => ViewAxes.None,
+            _ => axes,
+        };
     }
 
     /// <summary>Returns axes with each secondary one that has no scale of its own replaced by its primary.</summary>
