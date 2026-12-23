@@ -12,8 +12,8 @@ namespace HyperPlot.E2E;
 /// series of one color, 1 DIP wide, drawn by a <see cref="PlotEngine"/> at 1,920 × 1,080 on the hardware while the view, half of
 /// the x range, moves by 0.05 % of the range a frame, one frame every 16.7 ms. It prints the time to the first settled frame,
 /// the frames' CPU time, GPU time, and allocations, the points drawn, the GPU's clock, and the cores the other processes used;
-/// then the CPU time of the plan alone over the same views (the extraction and the recording, without the GPU's calls), and of
-/// the hit test.
+/// then the CPU time of a move of the mouse under the default hover with the frame it asks for, of the plan alone over the same
+/// views (the extraction and the recording, without the GPU's calls), and of the hit test.
 /// <c>groups &lt;series&gt; &lt;rows a series&gt; &lt;runs|mixed|one|color&gt; [frames]</c>; <c>one</c> draws all the rows as
 /// one line with no Group, and <c>color</c> splits the runs by ColorBy (256 series at most).
 /// </summary>
@@ -116,7 +116,6 @@ internal static class GroupScene
             TickTimer.Record(start);
         }
 
-        TickTimer.End();
         var (others, own) = MachineLoad.CoresSince(load);
         collections = GC.CollectionCount(0) - collections;
         Print($"scene=groups series={series} rows={rows} order={order} frames={frames} (after {Warmup})");
@@ -129,6 +128,8 @@ internal static class GroupScene
         Print($"allocated: {allocated} bytes in {allocating} frames, largest {largest}; collections {collections}");
         Print($"cores: others={others:F2} own={own:F2}");
         PrintClock();
+        Hover(engine);
+        TickTimer.End();
         PlanAlone(plot, backend, pool, Math.Min(frames, 200));
         Hits(engine, series);
         _ = TickTimer.Report();
@@ -206,6 +207,51 @@ internal static class GroupScene
 
             Print($"hit_{mode}: {Line(times)}");
         }
+    }
+
+    /// <summary>
+    /// Times the moves of the mouse under the default hover (design §6.5): the move, which hits, and the frame it asks for,
+    /// which copies the plot and draws the hover over it. 200 pixels along a wave across the panel, one every 16.7 ms: a
+    /// round to warm, then a round timed.
+    /// </summary>
+    private static void Hover(PlotEngine engine)
+    {
+        const int Moves = 200;
+        var period = TimeSpan.FromMilliseconds(16.7);
+        var (moves, frames, both) = (new List<double>(Moves), new List<double>(Moves), new List<double>(Moves));
+        var (allocated, hits, most) = (0L, 0L, 0);
+        for (var k = -Moves; k < Moves; k++)
+        {
+            var at = (k + Moves) % Moves;
+            var cursor = new System.Numerics.Vector2(100 + (at * 8.6f), (Height / 2f) + (300 * MathF.Sin(at * 0.07f)));
+            var bytes = GC.GetAllocatedBytesForCurrentThread();
+            var start = Stopwatch.GetTimestamp();
+            _ = engine.OnPointer(
+                new PointerEvent(PointerEventKind.Move, cursor, PointerButtons.None, PointerButtons.None, ModifierKeys.None, PointerKind.Mouse, start)
+            );
+            var moved = Stopwatch.GetTimestamp();
+            engine.RenderFrame();
+            var drawn = Stopwatch.GetTimestamp();
+            bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+            if (k >= 0)
+            {
+                moves.Add(Stopwatch.GetElapsedTime(start, moved).TotalMilliseconds);
+                frames.Add(Stopwatch.GetElapsedTime(moved, drawn).TotalMilliseconds);
+                both.Add(Stopwatch.GetElapsedTime(start, drawn).TotalMilliseconds);
+                (allocated, hits, most) = (allocated + bytes, hits + engine.Hover.Length, Math.Max(most, engine.Hover.Length));
+            }
+
+            var left = period - Stopwatch.GetElapsedTime(start);
+            if (left > TimeSpan.Zero)
+            {
+                TickTimer.Sleep(left);
+            }
+        }
+
+        Print($"hover_move: {Line(moves)}");
+        Print($"hover_frame: {Line(frames)}");
+        Print($"hover_both: {Line(both)}");
+        Print($"hover_hits: mean={hits / (double)Moves:F1} most={most} allocated={allocated} bytes");
     }
 
     /// <summary>
