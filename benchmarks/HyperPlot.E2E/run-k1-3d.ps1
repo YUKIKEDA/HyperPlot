@@ -1,6 +1,6 @@
-# The measurements of rows K1b (Issue #843) and K1c (Issue #857), design §9 "3D の小さい道（行 K1）", on a NativeAOT build
+# The measurements of rows K1b (Issue #843), K1c (Issue #857), and K1d (Issue #875), design §9 "3D の小さい道（行 K1）", on a NativeAOT build
 # (docs/benchmarks/k1-3d.md): the lines and markers recorded straight into a RenderList (depth-3d), and the engine's frames of
-# a spec (space-3d). No data file.
+# a spec that a drag turns (space-3d). No data file.
 # Usage, from PowerShell 7, through tools/queue-run.ps1:
 #   ./benchmarks/HyperPlot.E2E/run-k1-3d.ps1 -Out <file> [-Frames 300] [-Only 'depth-3d time line*']
 # The end condition: every run below once; no run is added for a result. A run whose sleeps woke too late
@@ -35,7 +35,7 @@ $order = foreach ($data in 'knot 1000000 10', 'uniform 1000000 4', 'uniform 1310
     }
 }
 
-# Row K1c: the engine's frames, the layers inside the box, cut at a face at every row, and half of the rows outside.
+# Rows K1c and K1d: the engine's frames under a drag that turns the camera, the layers inside the box, cut at a face at every row, and half of the rows outside.
 $engine = foreach ($scene in 'line walk 1920 1080 1', 'line walk 1920 1080 4', 'line face 1920 1080 1', 'line half 1920 1080 1', 'point walk 1920 1080 1', 'point walk 1920 1080 4') {
     "space-3d $scene $Frames"
 }

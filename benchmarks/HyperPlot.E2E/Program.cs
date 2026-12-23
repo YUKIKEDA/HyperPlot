@@ -27,8 +27,8 @@ using HyperPlot.Samples;
 //     composited densities of a split layer of row R3d1 instead, with no data file (CategoryDensityScene).
 //   <dir>/HyperPlot.E2E.exe depth-3d <time|passes|order> ...: the scene of the lines and markers in three dimensions of row K1b
 //     instead, with no data file (Depth3DScene).
-//   <dir>/HyperPlot.E2E.exe space-3d <line|point> <walk|face|half> ...: the engine's frames of a spec in three dimensions of row
-//     K1c instead, with no data file (Space3DScene).
+//   <dir>/HyperPlot.E2E.exe space-3d <line|point> <walk|face|half> ...: the engine's frames of a spec in three dimensions
+//     that a drag turns, of rows K1c and K1d, instead, with no data file (Space3DScene).
 //   <dir>/HyperPlot.E2E.exe wheel-after-hover <labels> <hover frames> [cycles]: the wheel frame after hover frames of PR
 //     #511 instead, with no data file (WheelAfterHoverScene).
 //   <dir>/HyperPlot.E2E.exe hittest <folder for the data files> <count> <uniform|cluster> [reference seconds a line]
