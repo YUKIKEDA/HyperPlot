@@ -18,12 +18,9 @@ internal sealed class LineJobs3D : IFrameJobs
     /// <summary>The fewest rows that go to the workers; a shorter line is recorded before they would wake.</summary>
     public const int LeastRows = 4 * PairsPerJob;
 
-    // A plain object, not a Lock: the wait for the last job uses Monitor.Wait and PulseAll on it.
-    private readonly object _sync = new();
+    private readonly JobTickets _tickets = new();
     private Result[] _results = [];
     private int _count;
-    private int _next;
-    private int _remaining;
     private Column? _x;
     private Column? _y;
     private Column? _z;
@@ -43,7 +40,7 @@ internal sealed class LineJobs3D : IFrameJobs
     IFrameJobs? IFrameJobs.Next { get; set; }
 
     /// <inheritdoc />
-    bool IFrameJobs.HasWork => Volatile.Read(ref _next) < _count;
+    bool IFrameJobs.HasWork => _tickets.HasWork;
 
     /// <summary>Records a run of rows as one polyline that tests and writes the depth.</summary>
     /// <param name="pool">The workers.</param>
@@ -80,9 +77,8 @@ internal sealed class LineJobs3D : IFrameJobs
             _results = new Result[count];
         }
 
-        Volatile.Write(ref _remaining, count);
         _count = count;
-        Volatile.Write(ref _next, 0);
+        _tickets.Begin(count);
         try
         {
             pool.Run(this);
@@ -97,8 +93,7 @@ internal sealed class LineJobs3D : IFrameJobs
     /// <inheritdoc />
     bool IFrameJobs.TryRunOne()
     {
-        var index = Interlocked.Increment(ref _next) - 1;
-        if (index >= _count)
+        if (!_tickets.TryTake(out var index))
         {
             return false;
         }
@@ -113,28 +108,12 @@ internal sealed class LineJobs3D : IFrameJobs
             _results[index] = new Result(0, default, default, exception);
         }
 
-        if (Interlocked.Decrement(ref _remaining) == 0)
-        {
-            lock (_sync)
-            {
-                Monitor.PulseAll(_sync);
-            }
-        }
-
+        _tickets.End();
         return true;
     }
 
     /// <inheritdoc />
-    void IFrameJobs.Wait()
-    {
-        lock (_sync)
-        {
-            while (Volatile.Read(ref _remaining) > 0)
-            {
-                Monitor.Wait(_sync);
-            }
-        }
-    }
+    void IFrameJobs.Wait() => _tickets.Wait();
 
     private Result Run(int index)
     {
