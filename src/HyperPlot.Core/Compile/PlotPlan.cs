@@ -193,6 +193,12 @@ internal sealed partial class PlotPlan : IDisposable
     internal long RecordTicks { get; private set; }
 
     /// <summary>
+    /// Gets the timestamp ticks the last recording took to scan and record the layers that stand by (design §4.8 "伸びる表"), which
+    /// no frame draws yet; 0 when none did. Measurements only.
+    /// </summary>
+    internal long RecordAsideTicks { get; private set; }
+
+    /// <summary>
     /// Gets the timestamp ticks the last Render of a plot alone took to keep its list (design §5.5.2 "キャッシュを分け合う計画"):
     /// the check and the mark of its items, the carry of its scan, and the budget's choice; 0 for a Render that did not keep.
     /// Measurements only.
@@ -2994,7 +3000,8 @@ internal sealed partial class PlotPlan : IDisposable
         RecordTicks = TimeProvider.System.GetTimestamp() - recorded;
 
         _guides.RecordOver(_list, spec);
-        RecordAside(spec, flipped);
+        recorded = TimeProvider.System.GetTimestamp();
+        RecordAsideTicks = RecordAside(spec, flipped) ? TimeProvider.System.GetTimestamp() - recorded : 0;
     }
 
     /// <summary>

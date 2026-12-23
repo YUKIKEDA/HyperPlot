@@ -24,12 +24,14 @@ internal static class ElementsScene
     private static readonly PanelId Panel = new(0, 0);
 
     /// <summary>Runs the scene and prints its figures; returns the exit code.</summary>
-    /// <param name="args">The geom, the count, the frames of a sequence (300 by default), the way of drawing ("auto" by default), and the rounds after the warm-up one (3 by default); or "steps" for the way, and the width of the error bars' lines.</param>
+    /// <param name="args">The geom, the count, the frames of a sequence (300 by default), the way of drawing ("auto" by default), and the rounds after the warm-up one (3 by default); or "steps" for the way, and the width of the error bars' lines; or "grow", and the rows appended before a frame.</param>
     public static int Run(ReadOnlySpan<string> args)
     {
         if (args.Length < 2 || args[0] is not ("rect" or "segment" or "bar" or "rule" or "errorbar"))
         {
-            Console.Error.WriteLine("elements <rect|segment|bar|rule|errorbar> <count> [frames] [auto|elements|density|steps] [rounds|stroke]");
+            Console.Error.WriteLine(
+                "elements <rect|segment|bar|rule|errorbar> <count> [frames] [auto|elements|density|steps|grow] [rounds|stroke|rows a frame]"
+            );
             return 2;
         }
 
@@ -39,6 +41,11 @@ internal static class ElementsScene
         if (args.Length > 3 && args[3] == "steps")
         {
             return Steps(geom, count, frames, args.Length > 4 ? float.Parse(args[4], CultureInfo.InvariantCulture) : null);
+        }
+
+        if (args.Length > 3 && args[3] == "grow")
+        {
+            return Grow(geom, count, frames, args.Length > 4 ? int.Parse(args[4], CultureInfo.InvariantCulture) : 200);
         }
 
         var draw = args.Length > 3 ? Enum.Parse<ElementDraw>(args[3], ignoreCase: true) : ElementDraw.Auto;
@@ -215,6 +222,92 @@ internal static class ElementsScene
         }
     }
 
+    /// <summary>
+    /// Times the frames of a table that grows before each of them, in a view of two fifths of x whose elements stay under the most
+    /// drawn one by one, as the p50, the p95, and the largest: the frames that also record the layer that stands by (design §4.8 "伸びる表"), and the others.
+    /// </summary>
+    private static int Grow(string geom, int count, int frames, int batch)
+    {
+        if (geom is not ("rect" or "segment"))
+        {
+            Console.Error.WriteLine("grow takes rect or segment: the x of the others is that of a count known before.");
+            return 2;
+        }
+
+        var values = Values(geom, count + (frames * batch));
+        using var table = AppendableTable.Create().Add<float>("a").Add<float>("b").Add<float>("c").Add<float>("d").Add<float>("v").Build();
+        Append(count);
+        using var inner = D3D11Backend.Create();
+        var backend = new PointsScene.CountingBackend(inner);
+        using var engine = new PlotEngine(backend, 1920, 1080);
+        TickTimer.Begin();
+        try
+        {
+            engine.SetPlot(Spec(geom, table.Table, count, ElementDraw.Auto, null));
+            engine.RenderFrame();
+            _ = Settle(engine, new(ViewRange.FromValues(0, 0.4), ViewRange.FromValues(0, 1)));
+            var (with, without) = (new List<double[]>(), new List<double[]>());
+            var (began, replaced, layer) = (Stopwatch.GetTimestamp(), 0, engine.Plan!.Layers[0]);
+            var singles = 0;
+            for (var f = 0; f < frames; f++)
+            {
+                Append(batch);
+                _ = engine.CheckRows();
+                var stages = Timed(engine, backend, ref began).Stages;
+                var aside = engine.Plan!.RecordAsideTicks * 1000.0 / Stopwatch.Frequency;
+                (aside > 0 ? with : without).Add([stages[0], stages[2], aside]);
+                singles += ((IndexedElementPlan)engine.Plan.Layers[0]).Panel.ShowsElements ? 1 : 0;
+                if (!ReferenceEquals(layer, engine.Plan.Layers[0]))
+                {
+                    (layer, replaced) = (engine.Plan.Layers[0], replaced + 1);
+                }
+            }
+
+            var (elements, _) = Shaded(engine.Plan!.List);
+            Print(
+                $"grow geom={geom} rows={count}..{table.Length} batch={batch} frames={frames} replaced={replaced} drawn_as_elements={singles} elements_at_the_end={elements}"
+            );
+            if (with.Count > 0)
+            {
+                Print($"grow aside n={with.Count} frame={Of(with, 0)} record={Of(with, 1)} aside={Of(with, 2)}");
+            }
+
+            if (without.Count > 0)
+            {
+                // A frame that keeps its list records nothing, so the last recording's time is not its own.
+                Print($"grow plain n={without.Count} frame={Of(without, 0)}");
+            }
+
+            return 0;
+        }
+        finally
+        {
+            _ = TickTimer.Report();
+            TickTimer.End();
+        }
+
+        void Append(int rows)
+        {
+            var first = (int)table.Length;
+            using var write = table.BeginAppend(rows);
+            for (var i = 0; i < values.Length; i++)
+            {
+                write.Write(table.Table.Col<float>("abcdv".Substring(i, 1)), values[i].AsSpan(first, rows));
+            }
+
+            write.Commit();
+        }
+
+        static string Of(List<double[]> rows, int stage)
+        {
+            var sorted = rows.Select(r => r[stage]).Order().ToArray();
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"{sorted[sorted.Length / 2]:F2}/{sorted[(int)(sorted.Length * 0.95)]:F2}/{sorted[^1]:F2}"
+            );
+        }
+    }
+
     // Draws a frame a period after the last one: its number, and its milliseconds in all, in the choice of the drawing, the
     // recording, the sending and the draw calls, the closing, the rest, and the collector's pauses.
     private static (long Frame, double[] Stages) Timed(PlotEngine engine, PointsScene.CountingBackend backend, ref long began)
@@ -354,6 +447,20 @@ internal static class ElementsScene
     // The shapes of HyperPlot.DataPath's element scene, over [0, 1]², x of the bars, rules, and error bars in order.
     private static PlotSpec Make(string geom, int count, ElementDraw draw, float? stroke = null)
     {
+        var values = Values(geom, count);
+        var table = DataTable
+            .Create()
+            .Add("a", Column.Wrap(values[0]))
+            .Add("b", Column.Wrap(values[1]))
+            .Add("c", Column.Wrap(values[2]))
+            .Add("d", Column.Wrap(values[3]))
+            .Add("v", Column.Wrap(values[4]))
+            .Build();
+        return Spec(geom, table, count, draw, stroke);
+    }
+
+    private static float[][] Values(string geom, int count)
+    {
         var (a, b, c, d, v) = (new float[count], new float[count], new float[count], new float[count], new float[count]);
         Parallel.For(0, (count + BlockLength - 1) / BlockLength, block =>
         {
@@ -372,14 +479,11 @@ internal static class ElementsScene
                 (a[i], b[i], c[i], d[i], v[i]) = ((float)x, (float)y, (float)(x + w), (float)(y + h), (float)random.NextDouble());
             }
         });
-        var table = DataTable
-            .Create()
-            .Add("a", Column.Wrap(a))
-            .Add("b", Column.Wrap(b))
-            .Add("c", Column.Wrap(c))
-            .Add("d", Column.Wrap(d))
-            .Add("v", Column.Wrap(v))
-            .Build();
+        return [a, b, c, d, v];
+    }
+
+    private static PlotSpec Spec(string geom, DataTable table, int count, ElementDraw draw, float? stroke)
+    {
         var (x0, y0, x1, y1, by) = (
             table.Col<float>("a"),
             table.Col<float>("b"),
