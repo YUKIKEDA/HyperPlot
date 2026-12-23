@@ -169,11 +169,18 @@ internal abstract class LayerPlan
     public static bool IndexesElements(LayerSpec spec) => ElementRows(spec) > MaxElements;
 
     /// <summary>
+    /// Returns whether a layer is drawn from an index once it has more than 131,072 rows, whatever its rows now: points, and
+    /// the layers of <see cref="IndexesElements"/>. Over a table that grows, such a layer keeps its rows while its index is
+    /// built (design §4.8 "伸びる表").
+    /// </summary>
+    public static bool TakesAnIndex(LayerSpec spec) => spec is PointLayerSpec || ElementColumn(spec) is not null;
+
+    /// <summary>
     /// Throws for a layer in polar coordinates of more rects or segments than it draws, or of more bars, rules, or error bars
     /// over categories colored by a number, whose rows are counted here (design §5.5.3, Issue #504 Decision 7). Those over
     /// numbers are counted in view.
     /// </summary>
-    public static void CheckPolarElements(LayerSpec layer, int index)
+    private static void CheckPolarElements(LayerSpec layer, int index)
     {
         if (IndexesElements(layer) && (layer is RectLayerSpec or SegmentLayerSpec || CategoricalX(layer) is not null))
         {
@@ -184,16 +191,19 @@ internal abstract class LayerPlan
     }
 
     // The rows of a layer that draws an element a row, or 0 for any other.
-    private static long ElementRows(LayerSpec spec) =>
-        spec.Stat is not null ? 0
-        : spec is RectLayerSpec rect ? rect.XMin.Column.Length
-        : spec is SegmentLayerSpec segment ? segment.X.Column.Length
+    private static long ElementRows(LayerSpec spec) => ElementColumn(spec)?.Length ?? 0;
+
+    // A column of a layer that draws an element a row, or null for any other.
+    private static Column? ElementColumn(LayerSpec spec) =>
+        spec.Stat is not null ? null
+        : spec is RectLayerSpec rect ? rect.XMin.Column
+        : spec is SegmentLayerSpec segment ? segment.X.Column
         : spec is BarLayerSpec or RuleLayerSpec or ErrorBarLayerSpec
         && (spec.FillBy ?? spec.ColorBy) is { Column: { } colors and not CategoricalColumn }
         && !SplitPlan.Splits(spec)
         && !Stacks(PositionOf(spec))
-            ? colors.Length
-        : 0;
+            ? colors
+        : null;
 
     private static LayerPlan CreateMarked(LayerSpec spec, PlanBuild build, RowRange rows, StatSource? source) =>
         spec.Stat is not null ? new StatPlan(spec, build, rows, source)
@@ -1623,20 +1633,13 @@ internal abstract class LayerPlan
     /// <exception cref="ArgumentException">More points than 131,072 over a column that no index is built over.</exception>
     public static void CheckRows(DataTable data, LayerSpec layer, int index, CoordSpec? coord)
     {
-        switch (layer)
+        if (layer is PointLayerSpec point)
         {
-            // 2D bins draw a rect a cell with values, bounded when the bins are chosen (row G5c).
-            case RectLayerSpec { Stat: not Bin2DStatSpec } rect:
-                CheckCount(rect.XMin.Column.Length, index);
-                break;
-            case SegmentLayerSpec segment:
-                CheckCount(segment.X.Column.Length, index);
-                break;
-            case PointLayerSpec point:
-                CheckPointRows(data, point, index, coord);
-                break;
-            default:
-                break;
+            CheckPointRows(data, point, index, coord);
+        }
+        else if (coord is PolarCoordSpec)
+        {
+            CheckPolarElements(layer, index);
         }
     }
 

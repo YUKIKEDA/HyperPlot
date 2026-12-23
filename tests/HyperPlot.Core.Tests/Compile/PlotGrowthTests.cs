@@ -191,26 +191,33 @@ public sealed class PlotGrowthTests
     }
 
     /// <summary>
-    /// Layers that compute over all their rows, and points past 131,072 rows, draw what they drew, marked provisional, until
-    /// their work over the new rows is done, and then draw those; a line beside them follows meanwhile.
+    /// Layers that compute over all their rows, and points, rects, segments, and bars of a numeric color past 131,072 rows,
+    /// draw what they drew, marked provisional, until their work over the new rows is done, and then draw those; a line beside
+    /// them follows meanwhile.
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - An engine that does not wait and a pool of 1 thread; a line, and beside it points, points drawn as a density in a
-    ///   color map, or a moving average, of 100,000 or 200,000 rows, drawn until the frame is not provisional.
+    ///   color map, rects, segments, bars colored by a number, or a moving average, of 100,000 or 200,000 rows, drawn until the
+    ///   frame is not provisional.
     ///
     /// Steps:
     /// - Append 50,000 rows; draw one frame; append 1,000 more; draw until a frame is not provisional.
     ///
     /// Expected:
     /// - The first frame is provisional, its line has the new rows, and the other layer the old. The last has all the rows in
-    ///   both layers, on the index path for points past the limit. It equals a table built whole where the layer is not on the
-    ///   index path; a density has the rows and the top of the scale of one built whole.
+    ///   both layers, on the index path for points and elements past the limit. It equals a table built whole where the layer
+    ///   is not on the index path; a density of points has the rows and the top of the scale of one built whole, and elements
+    ///   the same commands and the same choice between elements and a density.
     /// </remarks>
     [Theory]
     [InlineData("point", 100_000)]
     [InlineData("point", 200_000)]
     [InlineData("density", 200_000)]
+    [InlineData("rect", 100_000)]
+    [InlineData("rect", 200_000)]
+    [InlineData("segment", 100_000)]
+    [InlineData("number bar", 100_000)]
     [InlineData("smooth", 100_000)]
     public void RenderFrame_LayerOverAllRows_DrawsTheOldOnesUntilTheNewAreReady(string geom, int start)
     {
@@ -245,6 +252,16 @@ public sealed class PlotGrowthTests
             Assert.True(grown.Panel.Top > 0, "the density is drawn");
             Assert.Equal(expected.Panel.Top, grown.Panel.Top);
             Assert.Equal(whole.Plan.List.Images.Length, engine.Plan.List.Images.Length);
+        }
+        else if (geom is not "smooth")
+        {
+            using var whole = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+            whole.SetPlot(Beside(data.Whole(data.Length, stored: true), geom));
+            Settle(whole);
+            var (grown, expected) = ((IndexedElementPlan)engine.Plan!.Layers[1], (IndexedElementPlan)whole.Plan!.Layers[1]);
+            Assert.Equal(expected.Panel.ShowsElements, grown.Panel.ShowsElements);
+            Assert.Equal(whole.Plan.List.Images.Length, engine.Plan.List.Images.Length);
+            GeomTesting.AssertSameList(whole.Plan.List, engine.Plan.List);
         }
         else
         {
@@ -301,8 +318,8 @@ public sealed class PlotGrowthTests
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - An engine that does not wait, over a line and rects, or points over an evenly spaced x, of 131,072 rows; a render that
-    ///   waits over the same spec.
+    /// - An engine that does not wait, over a line and rects in polar coordinates, or points over an evenly spaced x, of 131,072
+    ///   rows; a render that waits over the same spec.
     ///
     /// Steps:
     /// - Append 1 row, twice, drawing a frame after each; render with the plan that waits.
@@ -312,7 +329,7 @@ public sealed class PlotGrowthTests
     ///   that waits throws the same type.
     /// </remarks>
     [Theory]
-    [InlineData("rect", typeof(InvalidOperationException))]
+    [InlineData("polar rect", typeof(InvalidOperationException))]
     [InlineData("uniform point", typeof(ArgumentException))]
     public void RenderFrame_RowsPassALayersLimit_FailsTheLayerAlone(string geom, Type error)
     {
@@ -553,7 +570,11 @@ public sealed class PlotGrowthTests
     private static PlotSpec Beside(DataTable table, string geom)
     {
         var line = Plot.Create(table).Theme(TestPlans.Bare).Line(table.Col<double>("t"), table.Col<float>("a")).Build();
-        return line with { Layers = [line.Layers[0], Spec(table, geom, stored: true).Layers[0]] };
+        return line with
+        {
+            Layers = [line.Layers[0], Spec(table, geom, stored: true).Layers[0]],
+            Coord = geom == "polar rect" ? new PolarCoordSpec() : line.Coord,
+        };
     }
 
     private static PlotSpec Spec(DataTable table, string geom, bool stored)
@@ -574,7 +595,8 @@ public sealed class PlotGrowthTests
                 "density" => plot.Point(x, a, p => p.Draw(PointDraw.Density).Density(map: ColorMaps.Viridis)),
                 "uniform point" => plot.Point(table.Col<double>("x"), a),
                 "rule" => plot.VRule(x),
-                "rect" => plot.Rect(x, x, a, b),
+                "rect" or "polar rect" => plot.Rect(x, x, a, b),
+                "number bar" => plot.Bar(x, a, configure: s => s.ColorBy(b)),
                 "segment" => plot.Segment(x, a, x, b),
                 "histogram" => plot.Histogram(a),
                 "smooth" => plot.Smooth(x, a, 50),
