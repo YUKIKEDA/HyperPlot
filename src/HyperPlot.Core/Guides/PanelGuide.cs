@@ -72,11 +72,19 @@ internal sealed class PanelGuide
     /// <summary>Gets or sets the panel's top edge.</summary>
     public int Top { get; set; }
 
-    /// <summary>Gets or sets the panel's width.</summary>
-    public int Width { get; set; }
+    /// <summary>Gets or sets the panel's width: 0 where the bands beside the panel leave no room for it.</summary>
+    public int Width
+    {
+        get;
+        set => field = Math.Max(value, 0);
+    }
 
-    /// <summary>Gets or sets the panel's height.</summary>
-    public int Height { get; set; }
+    /// <summary>Gets or sets the panel's height: 0 where the bands above and below leave no room for it.</summary>
+    public int Height
+    {
+        get;
+        set => field = Math.Max(value, 0);
+    }
 
     /// <summary>Gets or sets the panel's polar transform, or null when it is not polar (row G11).</summary>
     public PolarTransform? Polar { get; set; }

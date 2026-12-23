@@ -66,4 +66,11 @@ public abstract record LayerSpec : SpecNode
     /// of <see cref="PlotSpec.ScaleY"/>. False by default.
     /// </summary>
     public bool SecondaryY { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether each part of the layer is drawn from an index: a point layer of more than 131,072 rows
+    /// (design §5.5.2), or a layer of more elements than that (design §5.5.3, row R3e3). The compile sets it on the node it
+    /// hands to the parts; a spec from a caller never has it.
+    /// </summary>
+    internal bool Indexed { get; init; }
 }

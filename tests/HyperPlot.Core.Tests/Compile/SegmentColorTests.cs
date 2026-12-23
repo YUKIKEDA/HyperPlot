@@ -172,66 +172,8 @@ public sealed class SegmentColorTests
     }
 
     /// <summary>
-    /// 131,072 rules or error bars in view are drawn one by one; 131,073 throw an InvalidOperationException that names row
-    /// R3e3, in the frame; a segment layer of 131,073 elements throws the same (design §4.1 "線分ごとの色").
-    /// </summary>
-    /// <remarks>
-    /// Preconditions:
-    /// - Layers of 131,072 and of 131,073 rows over x from 0 to 99, all in view, colored by v.
-    ///
-    /// Steps:
-    /// - Render the rules, the error bars, and the segments of each.
-    ///
-    /// Expected:
-    /// - 131,072 rows: 131,072 element records. 131,073: InvalidOperationException whose message holds "131073" and "R3e3".
-    /// </remarks>
-    [Fact]
-    public void ElementsPastTheCap_Throw()
-    {
-        using var pool = new PlotWorkerPool(1);
-        foreach (var rows in (int[])[LayerPlan.MaxElements, LayerPlan.MaxElements + 1])
-        {
-            using var data = Rows(rows);
-            var (t, x, y, y2, v) = data.Refs;
-            LayerSpec[] layers =
-            [
-                new RuleLayerSpec { X = x, ColorBy = v },
-                new ErrorBarLayerSpec
-                {
-                    X = x,
-                    YMin = y,
-                    YMax = y2,
-                    ColorBy = v,
-                },
-                new SegmentLayerSpec
-                {
-                    X = x,
-                    Y = y,
-                    XEnd = x,
-                    YEnd = y2,
-                    ColorBy = v,
-                },
-            ];
-            foreach (var layer in layers)
-            {
-                using var plan = TestPlans.Create(pool, Size, Size);
-                if (rows == LayerPlan.MaxElements)
-                {
-                    Assert.Equal(rows, plan.Render(Colored(t, layer)).ElementLines.Length);
-                    continue;
-                }
-
-                var e = Assert.Throws<InvalidOperationException>(() => plan.Render(Colored(t, layer)));
-                Assert.Contains("131073", e.Message, StringComparison.Ordinal);
-                Assert.Contains("R3e3", e.Message, StringComparison.Ordinal);
-            }
-        }
-    }
-
-    /// <summary>
     /// Rules and error bars over categories colored by a number are an element a row in the rows' order, in the middle of the
-    /// row's band where the one color's extreme line of that category stands; 131,072 rows pass, 131,073 throw at the compile
-    /// with row R3e3 named (Issue #810 Decision 4).
+    /// row's band where the one color's extreme line of that category stands (Issue #810 Decision 4).
     /// </summary>
     /// <remarks>
     /// Preconditions:
@@ -239,13 +181,11 @@ public sealed class SegmentColorTests
     ///   NaN in row 4.
     ///
     /// Steps:
-    /// - Render the rules and the error bars colored by v, and the same layers of one color; build tables of 131,072 and
-    ///   131,073 rows and render them colored.
+    /// - Render the rules and the error bars colored by v, and the same layers of one color.
     ///
     /// Expected:
     /// - 29 elements in row order, row 4 left out; each at the x where the one color's layer draws its category, its color
-    ///   that of v; error bars from YMin to YMax with a cap of 3. 131,072 rows: 131,072 elements. 131,073: an
-    ///   InvalidOperationException holding "131073" and "R3e3".
+    ///   that of v; error bars from YMin to YMax with a cap of 3.
     /// </remarks>
     [Fact]
     public void Categories_RecordARowEach()
@@ -307,41 +247,6 @@ public sealed class SegmentColorTests
                 {
                     Assert.Equal((g.Top, g.Top + g.Height), (elements[k].A.Y, elements[k].B.Y));
                 }
-            }
-        }
-
-        foreach (var count in (int[])[LayerPlan.MaxElements, LayerPlan.MaxElements + 1])
-        {
-            using var many = Column.Wrap(Enumerable.Range(0, count).Select(i => (double)(i % 50)).ToArray());
-            var big = DataTable
-                .Create()
-                .Add("c", Column.Categorical([.. Enumerable.Range(0, count).Select(i => names[i % 3])], names))
-                .Add("v", many)
-                .Build();
-            var (bc, bv) = (big.Cat("c").ToColumnRef(), big.Col<double>("v").ToColumnRef());
-            LayerSpec[] bigLayers =
-            [
-                new RuleLayerSpec { X = bc, ColorBy = bv },
-                new ErrorBarLayerSpec
-                {
-                    X = bc,
-                    YMin = bv,
-                    YMax = bv,
-                    ColorBy = bv,
-                },
-            ];
-            foreach (var layer in bigLayers)
-            {
-                using var plan = TestPlans.Create(pool, Size, Size);
-                if (count == LayerPlan.MaxElements)
-                {
-                    Assert.Equal(count, plan.Render(Banded(big, layer, colored: true)).ElementLines.Length);
-                    continue;
-                }
-
-                var e = Assert.Throws<InvalidOperationException>(() => plan.Render(Banded(big, layer, colored: true)));
-                Assert.Contains("131073", e.Message, StringComparison.Ordinal);
-                Assert.Contains("R3e3", e.Message, StringComparison.Ordinal);
             }
         }
     }

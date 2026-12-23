@@ -26,7 +26,7 @@ internal interface ISpatialColumn
 
 /// <summary>
 /// What the point layers of one making of a plan's layers share (design §5.5.2 "索引の保管庫"): the index being built, so
-/// that the parts' indexes are built one after another, and the number of parts each layer has on the index path.
+/// that the parts' indexes are built one after another, the number of parts each layer has on the index path, and what the series of a layer of many elements share (row R3e3).
 /// </summary>
 /// <remarks>
 /// It lives as long as the plans made with it: one making of the layers (the plan's, one off the frame, or one layer's
@@ -45,6 +45,13 @@ internal sealed class SpatialIndexing
     private readonly Dictionary<int, long> _rows = [];
     private readonly Dictionary<int, DensitySwitch> _switches = [];
     private readonly Dictionary<(PlanBuild Build, int Layer), DensityPanel> _panels = [];
+
+    private readonly Dictionary<int, ElementLayer> _elementLayers = [];
+    private readonly Dictionary<(PlanBuild Build, int Layer), ElementPanel> _elementPanels = [];
+    private readonly System.Collections.Concurrent.ConcurrentBag<AmountStrip> _strips = [];
+
+    /// <summary>Gets or sets the index of elements started last (row R3e3): the next starts when its build has ended.</summary>
+    public ElementIndex? BuildingElements { get; set; }
 
     /// <summary>Gets or sets the index started last: the next starts when its build has ended.</summary>
     public SpatialIndex? Building { get; set; }
@@ -101,6 +108,42 @@ internal sealed class SpatialIndexing
         {
             shared = new DensitySwitch(layer);
             _switches[layer] = shared;
+        }
+
+        return shared;
+    }
+
+    /// <summary>
+    /// Returns what the series of a layer of many elements share in a panel (row R3e3), for one more series, whose choice of
+    /// drawing the layer's series of every panel share.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The layer has more than <see cref="MaxParts"/> series in the panel.</exception>
+    public ElementPanel EnterElements(PlanBuild build, int layer)
+    {
+        var panel = ElementsOf(build, layer);
+        if (panel.Count == MaxParts)
+        {
+            // Of one panel: the panels share the layer's elements out, and an index takes memory by its elements alone.
+            throw new InvalidOperationException(
+                $"Layer {layer} is a layer of more than {LayerPlan.MaxElements} elements split into more than {MaxParts} series; each series has an index of its own (design §5.5.3)."
+            );
+        }
+
+        return panel;
+    }
+
+    private ElementPanel ElementsOf(PlanBuild build, int layer)
+    {
+        if (!_elementPanels.TryGetValue((build, layer), out var shared))
+        {
+            if (!_elementLayers.TryGetValue(layer, out var choice))
+            {
+                choice = new ElementLayer();
+                _elementLayers[layer] = choice;
+            }
+
+            shared = new ElementPanel(choice, build.Pool, _strips);
+            _elementPanels[(build, layer)] = shared;
         }
 
         return shared;
@@ -299,6 +342,12 @@ internal sealed class IndexedPointPlan : LayerPlan
     /// snapshot: only such a part predicts a time.
     /// </summary>
     internal bool ScannedFull(long stage) => _scanFrame == stage && _scanFull;
+
+    /// <inheritdoc />
+    internal override bool HasDrawing => !_missing;
+
+    /// <inheritdoc />
+    internal override DensitySwitch? Choice => _switch;
 
     /// <inheritdoc />
     internal override bool Scans => true;

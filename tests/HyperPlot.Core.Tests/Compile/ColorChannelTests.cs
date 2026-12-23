@@ -691,20 +691,19 @@ public sealed class ColorChannelTests
 
     /// <summary>
     /// Bars and rects colored by a number take each element's color through the scale, draw nothing for NaN, and keep a
-    /// color per bar past 4W (design §4.1, §4.2); past 131,072 they are refused.
+    /// color per bar past 4W (design §4.1, §4.2).
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - A 100 × 100 target without guides; 500 bars (past 4W) colored by values from 0 to 499 with NaN at every 50th, a
-    ///   sequential scale of [0, 499]; 4 rects colored through a diverging scale of [−1, 1]; a numeric x bar of 131,073
-    ///   bars in view; bars over categories of 131,073 rows.
+    ///   sequential scale of [0, 499]; 4 rects colored through a diverging scale of [−1, 1].
     ///
     /// Steps:
     /// - Render each.
     ///
     /// Expected:
     /// - 490 bars, each in viridis at t = v / 499; rects in RdBu at 0, 0.25, 0.5, 1, the first at 1 once the color column alone changes and is invalidated, and without a scale in viridis at the same
-    ///   t over the learned [−1, 1]; 131,072 bars in view draw, and InvalidOperationException for 131,073 in view and for bars over categories of 131,073 rows.
+    ///   t over the learned [−1, 1].
     /// </remarks>
     [Fact]
     public void Elements_ColoredByANumber()
@@ -783,46 +782,6 @@ public sealed class ColorChannelTests
         Assert.Equal(
             new[] { 0, 0.25, 0.5, 1 }.Select(f => Premultiplied(ColorMaps.Viridis.Map(f))),
             list.Rects[1..5].ToArray().Select(rect => rect.Color)
-        );
-
-        using var many = Column.Wrap(new double[LayerPlan.MaxElements + 1]);
-        using var tall = Column.Wrap(Enumerable.Repeat(50.0, LayerPlan.MaxElements + 1).ToArray());
-        var mt = DataTable.Create().Add("x", Column.Uniform(0, 1e-4, LayerPlan.MaxElements + 1)).Add("v", many).Add("y", tall).Build();
-        var inView = Spec(
-            mt,
-            new BarLayerSpec
-            {
-                X = mt.Col<double>("x"),
-                Y = mt.Col<double>("y"),
-                Width = 1e-5,
-                ColorBy = mt.Col<double>("v"),
-            }
-        ) with
-        {
-            ScaleColor = Scale.Sequential(scale: Scale.Linear().WithDomain(0, 1)),
-            ScaleX = Scale.Linear().WithDomain(0, (LayerPlan.MaxElements - 1) * 1e-4),
-        };
-        Assert.Equal(LayerPlan.MaxElements, plan.Render(inView).Rects.Length - 1 - plan.Guides.ColorBarLength);
-        _ = Assert.Throws<InvalidOperationException>(() =>
-            plan.Render(inView with { ScaleX = Scale.Linear().WithDomain(0, LayerPlan.MaxElements * 1e-4) })
-        );
-        var codes = Column.Categorical(Enumerable.Repeat((string?)"a", LayerPlan.MaxElements + 1).ToArray());
-        var ct = DataTable.Create().Add("x", codes).Add("v", many).Build();
-        _ = Assert.Throws<InvalidOperationException>(() =>
-            plan.Render(
-                Spec(
-                    ct,
-                    new BarLayerSpec
-                    {
-                        X = ct.Cat("x").ToColumnRef(),
-                        Y = ct.Col<double>("v"),
-                        ColorBy = ct.Col<double>("v"),
-                    }
-                ) with
-                {
-                    ScaleX = Scale.Band(),
-                }
-            )
         );
     }
 
