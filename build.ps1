@@ -1,6 +1,11 @@
 # Local verification gate. Hosted CI (.github/workflows/ci.yml) runs the same steps.
-# Usage: ./build.ps1
+# Usage: ./build.ps1 [-Configuration Release|Debug]
+# Without -Configuration it runs both, which is the gate; CI's Windows jobs run one each (Issue #831).
 # Exits non-zero on the first failure.
+param(
+    [ValidateSet("Release", "Debug")]
+    [string[]] $Configuration = @("Release", "Debug")
+)
 
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
@@ -26,8 +31,8 @@ Invoke-Step "Restore" { dotnet restore $solution }
 $testProjects = @(Get-ChildItem -Path tests -Recurse -Filter *.Tests.csproj -ErrorAction SilentlyContinue)
 
 # Release is what ships. Debug runs the checks that only exist there (Invariant.Fail throws instead of ending the process).
-foreach ($configuration in "Release", "Debug") {
-    Invoke-Step "Build $configuration (warnings are errors)" { dotnet build $solution --no-restore -c $configuration }
+foreach ($current in $Configuration) {
+    Invoke-Step "Build $current (warnings are errors)" { dotnet build $solution --no-restore -c $current }
 
     foreach ($project in $testProjects) {
         if (-not $IsWindows -and (Select-String -Path $project.FullName -Pattern '<TargetFramework>[^<]*-windows' -Quiet)) {
@@ -37,13 +42,13 @@ foreach ($configuration in "Release", "Debug") {
 
         # A test process with no test ending for 8 minutes is dumped and stopped, before the CI job's 30 minutes: the dump and
         # the tests that were running are in TestResults (Issue #260). The longest test takes under 5 minutes in Debug.
-        $results = Join-Path $PSScriptRoot "TestResults/$($project.BaseName)-$configuration"
+        $results = Join-Path $PSScriptRoot "TestResults/$($project.BaseName)-$current"
 
         # The WPF tests print what WPF's Rendering events brought (RenderingMarkTests, Issue #747). A passing test's output is
         # shown only in the detailed output, which also lists each test, so the other projects keep the short one.
         $output = if ($project.BaseName -eq "HyperPlot.Wpf.Tests") { @("--output", "detailed") } else { @() }
-        Invoke-Step "Test $($project.BaseName) ($configuration)" {
-            dotnet test --project $project.FullName --no-build -c $configuration --results-directory $results --hangdump --hangdump-timeout 8m --hangdump-type Heap @output
+        Invoke-Step "Test $($project.BaseName) ($current)" {
+            dotnet test --project $project.FullName --no-build -c $current --results-directory $results --hangdump --hangdump-timeout 8m --hangdump-type Heap @output
         }
     }
 }
