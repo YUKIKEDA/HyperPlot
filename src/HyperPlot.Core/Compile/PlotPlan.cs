@@ -567,6 +567,7 @@ internal sealed partial class PlotPlan : IDisposable
     private static byte Flags(in PanelDomains view) =>
         (byte)((IsNone(view.X) ? 0 : 1) | (IsNone(view.Y) ? 0 : 2) | (IsNone(view.X2) ? 0 : 4) | (IsNone(view.Y2) ? 0 : 8));
 
+    /// <summary>Returns whether any panel has a view on any axis.</summary>
     private bool AnyView()
     {
         foreach (var view in _views)
@@ -873,6 +874,27 @@ internal sealed partial class PlotPlan : IDisposable
     {
         var (spec, scales, ranges, looks, flipped) = (_pendingSpec!, _pendingScales, _pendingRanges, _pendingLooks, _pendingFlipped);
         InSpace = spec.Coord is Cartesian3DCoordSpec;
+
+        // Before the frames that draw no layer return: the change is told by the first frame of the spec alone. While every
+        // layer is being made, the panels are those of the spec before, and their number says nothing of the views.
+        ViewsDropped = false;
+        MappingChanged = scales || (_whole is null && _views.Length != _panels.Length);
+        _fittedY = MappingChanged ? ScaleRange.None : _fittedY;
+        if (MappingChanged && AnyView())
+        {
+            // A view over the old mapping, or of other panels, no longer means the same values: the full view (design §6.2).
+            (_views, ViewsDropped) = ([], true);
+        }
+
+        if (scales)
+        {
+            // The ranges of the old mapping are no ranges of the new one: until a layout there are none. Views not set yet
+            // change no range, and a frame may be prepared again with no layout.
+            _full.AsSpan().Fill(PanelDomains.None);
+            _home.AsSpan().Fill(PanelDomains.None);
+            _ranged = false;
+        }
+
         if (_whole is not null)
         {
             // Every layer is being made (row W1b2): the background and the title only (Issue #291 Decision 5).
@@ -883,14 +905,6 @@ internal sealed partial class PlotPlan : IDisposable
         }
 
         PollIndexes();
-        ViewsDropped = false;
-        MappingChanged = scales || _views.Length != _panels.Length;
-        _fittedY = MappingChanged ? ScaleRange.None : _fittedY;
-        if (MappingChanged && AnyView())
-        {
-            // A view over the old mapping, or of other panels, no longer means the same values: the full view (design §6.2).
-            (_views, ViewsDropped) = ([], true);
-        }
 
         // While a frame is provisional, the next one learns and extracts again (row W1b1): the statistics, the pyramids, and
         // the workers' results fill in between frames. A render that waits has them all, and its mark says only that pages

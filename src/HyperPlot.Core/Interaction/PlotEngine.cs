@@ -1706,7 +1706,7 @@ public sealed partial class PlotEngine : IDisposable
         }
 
         (_drawnPlot, _drawnFigure, _drawn) = (_plot, _figure, true);
-        var (dropped, animating) = (false, false);
+        var (remapped, animating) = (false, false);
         var count = PlotCount;
         for (var k = 0; k < count; k++)
         {
@@ -1719,7 +1719,6 @@ public sealed partial class PlotEngine : IDisposable
                 state.Size(plan.PanelCount);
                 if (told)
                 {
-                    dropped = true;
                     for (var p = 0; p < state.Panels; p++)
                     {
                         Notify(k, p, ViewChangeReason.Spec);
@@ -1738,6 +1737,7 @@ public sealed partial class PlotEngine : IDisposable
             if (plan.MappingChanged)
             {
                 SetSelection(k, null, linked: true);
+                remapped = true;
             }
 
             animating |= state.Animating;
@@ -1745,8 +1745,10 @@ public sealed partial class PlotEngine : IDisposable
 
         CheckLinkLayout();
 
-        if (dropped)
+        if (remapped)
         {
+            // A drag held over the old mapping goes on over none, whether a view was dropped or not: the tool may ask for what
+            // the new panel does not have (a camera, a rectangle of two dimensions).
             CancelCaptured();
         }
 

@@ -25,18 +25,18 @@ internal sealed partial class PlotPlan
     private ScaleRange _fittedY = ScaleRange.None;
     private bool _rangesDue;
 
-    // Whether the ranges are of panels in three dimensions, which hold a z and a camera (PanelDomains).
-    private bool _spaceRanges;
+    // Whether a layout took the ranges since the mapping last changed.
+    private bool _ranged;
 
     /// <summary>
     /// Gets each panel's full range, after nice (rows I1a, I1b, C4b): what its axes show with no view and no latest range. Each
     /// learning updates every axis, one with a view included. A panel in three dimensions has its z, and no camera, which is no
-    /// range of the data.
+    /// range of the data. None from a change of the mapping until the layout after it.
     /// </summary>
     internal ReadOnlySpan<PanelDomains> Full => _full;
 
     /// <summary>Gets each panel's domains with no view (row C4b): <see cref="Full"/>, or the latest range while x follows one, and the spec's camera.</summary>
-    internal ReadOnlySpan<PanelDomains> Home => _home;
+    internal ReadOnlySpan<PanelDomains> Home => _ranged ? _home : [];
 
     /// <summary>Sets what the axes with no view show from the next <see cref="Prepare"/> on (row C4b). The plot does not learn again.</summary>
     internal void SetFollows(in FollowRule rule)
@@ -261,12 +261,10 @@ internal sealed partial class PlotPlan
     /// </summary>
     private void TakeRanges(PlotSpec spec)
     {
-        var renew = _rangesDue;
-        _rangesDue = false;
-        if (_full.Length != _panels.Length || _spaceRanges != spec.Coord is Cartesian3DCoordSpec)
+        var renew = _rangesDue || !_ranged;
+        (_rangesDue, _ranged) = (false, true);
+        if (_full.Length != _panels.Length)
         {
-            // A z and a camera do not stay as the ranges of secondary axes, nor the other way.
-            _spaceRanges = spec.Coord is Cartesian3DCoordSpec;
             (_full, _home) = (new PanelDomains[_panels.Length], new PanelDomains[_panels.Length]);
             _full.AsSpan().Fill(PanelDomains.None);
             _home.AsSpan().Fill(PanelDomains.None);

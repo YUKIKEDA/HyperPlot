@@ -122,6 +122,153 @@ public sealed class Space3DSetTests
         void Move(Vector2 by) => f.Engine.OnPointer(f.Pointer(PointerEventKind.Move, at + by) with { Buttons = PointerButtons.Left });
     }
 
+    /// <summary>
+    /// A plot of the other number of dimensions keeps nothing of the one before while no layout of it is there yet: its layers
+    /// are being made, or the target is too small (design §6.2, §13.8).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A plot of two dimensions with a secondary y, or of three, zoomed; no animation. The next plot, of the other kind, is
+    ///   a line of groups, which a frame that does not wait makes off the frame, with both workers held; or the target is
+    ///   shrunk to 12 × 12.
+    ///
+    /// Steps:
+    /// - Set the next plot and draw. Read the full range and the view; rotate, pan, zoom, press the keys of a preset and of a
+    ///   zoom, drag, and draw.
+    /// - Reset the view, let the workers go on or give the target its size back, and draw until the layers are there.
+    ///
+    /// Expected:
+    /// - The first frame has the mapping changed, a view told dropped, no full range, and the view of the next plot's spec:
+    ///   its camera, or none. No call throws but a rotation of two dimensions, and no frame does.
+    /// - At the end the view is the one of an engine that draws only the next plot.
+    /// </remarks>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void OtherKind_BeforeItsFirstLayout_KeepsNothingOfThePlotBefore(bool space, bool making)
+    {
+        using var f = Drawn(space);
+        var groups = Grouped();
+        using var release = new ManualResetEventSlim();
+        var next = Lines(groups, !space);
+        using var other = new EngineFixture(make: _ => next);
+        if (!space)
+        {
+            f.Engine.SetPlot(Lines(groups, space: false, grouped: false));
+            f.Engine.RenderFrame();
+        }
+
+        f.Engine.Views.ZoomAt(Panel, f.Middle, 2, animate: false);
+        f.Engine.RenderFrame();
+        f.Changes.Clear();
+        var held = Task.CompletedTask;
+        try
+        {
+            if (making)
+            {
+                f.Engine.WaitsForIndexes = false;
+                held = f.Pool.RunChunks(2, _ => release.Wait(TimeSpan.FromSeconds(60)), first: true);
+            }
+            else
+            {
+                f.Engine.Resize(12, 12, 1);
+            }
+
+            f.Engine.SetPlot(next);
+            f.Engine.RenderFrame();
+            Assert.True(f.Engine.Plan!.MappingChanged);
+            Assert.Equal(!space, f.Engine.Plan.InSpace);
+            Assert.Contains(f.Changes, change => change.Reason == ViewChangeReason.Spec);
+            Assert.True(double.IsNaN(f.Engine.FullRange(Panel, ViewAxes.X).Lower));
+            Assert.Equal(space ? null : Camera3D.Default, (f.Engine.CurrentView(Panel) as PanelView3D)?.Camera);
+
+            var middle = new Vector2(f.Engine.Width / 2f, f.Engine.Height / 2f);
+            if (space)
+            {
+                _ = Assert.Throws<ArgumentException>(() => f.Engine.Views.Rotate(Panel, new Vector2(3, 2)));
+            }
+            else
+            {
+                f.Engine.Views.Rotate(Panel, new Vector2(3, 2));
+            }
+
+            f.Engine.RenderFrame();
+            Assert.False(f.Engine.Plan.MappingChanged);
+            f.Engine.Views.Pan(Panel, new Vector2(3, 2));
+            f.Engine.Views.ZoomAt(Panel, middle, 2, animate: false);
+            _ = f.Key(PlotKey.D1);
+            _ = f.Key(PlotKey.Plus);
+            f.Drag(middle, middle + new Vector2(4, 3));
+            f.Engine.RenderFrame();
+            f.Engine.Views.Reset(Panel, animate: false);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.True(SpinWait.SpinUntil(() => held.IsCompleted, TimeSpan.FromSeconds(60)));
+        f.Engine.Resize(EngineFixture.Width, EngineFixture.Height, 1);
+        Eventually.True(
+            () =>
+            {
+                f.Engine.RenderFrame();
+                return !f.Engine.IsProvisional && !double.IsNaN(f.Engine.FullRange(Panel, ViewAxes.X).Lower);
+            },
+            "the layers"
+        );
+        Assert.Equal(other.Engine.CurrentView(Panel), f.Engine.CurrentView(Panel));
+        Assert.Equal(other.Engine.FullRange(Panel, ViewAxes.X), f.Engine.FullRange(Panel, ViewAxes.X));
+    }
+
+    /// <summary>
+    /// A drag held when the mapping changes ends at that frame though no view was dropped: the next moves and the release reach
+    /// no tool of the kind before (design §6.1).
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - A plot of two dimensions at its full view, a rectangle zoom dragged with the right button; or one of three seen from
+    ///   above, the camera dragged with the left button up past the top, where it stays. No view on either.
+    ///
+    /// Steps:
+    /// - Set a plot of the other kind and draw; move the pointer and release it.
+    ///
+    /// Expected:
+    /// - No tool holds the pointer after the frame, nothing throws, and the view is the full one of an engine that draws only
+    ///   the new plot.
+    /// </remarks>
+    [Theory]
+    [InlineData(false, PointerButtons.Right)]
+    [InlineData(true, PointerButtons.Left)]
+    public void Drag_WithNoView_EndsAtTheFrameOfTheOtherKind(bool space, PointerButtons button)
+    {
+        using var f = Drawn(space);
+        using var other = Drawn(!space);
+        if (space)
+        {
+            f.Engine.SetPlot(Space3DViewTests.Points(f.Table, new Camera3D(0, Math.PI / 2, Camera3D.Default.Projection)));
+            f.Engine.RenderFrame();
+        }
+
+        var at = f.Middle;
+        _ = f.Engine.OnPointer(f.Pointer(PointerEventKind.Down, at, button));
+        Move(space ? new Vector2(0, 30) : new Vector2(40, 30));
+        Assert.NotNull(f.Engine.Captured);
+        f.Changes.Clear();
+        f.Engine.SetPlot(other.Spec);
+        f.Engine.RenderFrame();
+        Assert.Empty(f.Changes);
+        Assert.Null(f.Engine.Captured);
+        Move(new Vector2(60, 40));
+        _ = f.Engine.OnPointer(f.Pointer(PointerEventKind.Up, at + new Vector2(60, 40), button));
+        f.Engine.RenderFrame();
+        Assert.Equal(other.Engine.TargetView(Panel), f.Engine.TargetView(Panel));
+
+        void Move(Vector2 by) => f.Engine.OnPointer(f.Pointer(PointerEventKind.Move, at + by) with { Buttons = button });
+    }
+
     /// <summary>Another number of plots keeps no camera and no range of the plots before (design §6.2, §13.8).</summary>
     /// <remarks>
     /// Preconditions:
@@ -226,6 +373,28 @@ public sealed class Space3DSetTests
             action();
             return null;
         }
+    }
+
+    private static DataTable Grouped()
+    {
+        var y = new float[1000];
+        var group = new string?[y.Length];
+        for (var i = 0; i < y.Length; i++)
+        {
+            (y[i], group[i]) = (MathF.Sin(i * 0.02f) * 10, i % 2 == 0 ? "a" : "b");
+        }
+
+        return DataTable.Create().Add("x", Column.Uniform(0, 1, y.Length)).Add("y", Column.Wrap(y)).Add("g", Column.Categorical(group)).Build();
+    }
+
+    /// <summary>Returns a line of groups in three dimensions or in two, there beside one over a secondary y.</summary>
+    private static PlotSpec Lines(DataTable t, bool space, bool grouped = true)
+    {
+        var (x, y) = (t.Col<double>("x"), t.Col<float>("y"));
+        Action<LineBuilder> split = l => _ = grouped ? l.Group(t.Cat("g")) : l;
+        return space
+            ? Plot.Create(t).Line(x, y, y, split).Coord(Coord.Cartesian3D(Camera3D.Default)).Build()
+            : Plot.Create(t).Line(x, y, split).Line(x, y, l => l.SecondaryY()).ScaleY2(Scale.Linear().WithDomain(0, 100)).Build();
     }
 
     private static EngineFixture Drawn(bool space)
