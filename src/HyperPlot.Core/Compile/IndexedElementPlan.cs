@@ -76,6 +76,9 @@ internal sealed class IndexedElementPlan : LayerPlan
     public override bool RecordedProvisional => _panel.IsProvisional;
 
     /// <inheritdoc />
+    internal override bool HasDrawing => _panel.HasDrawing;
+
+    /// <inheritdoc />
     internal override bool Scans => true;
 
     /// <inheritdoc />

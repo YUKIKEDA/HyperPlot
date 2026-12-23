@@ -505,6 +505,24 @@ internal sealed class SplitPlan : LayerPlan, ISourceRows
         }
     }
 
+    internal override bool HasDrawing
+    {
+        get
+        {
+            foreach (var part in CollectionsMarshal.AsSpan(_parts))
+            {
+                if (!part.Plan.HasDrawing)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
+    internal override DensitySwitch? Choice => _parts.Count > 0 ? _parts[0].Plan.Choice : null;
+
     /// <summary>Gets the least share of the points its parts' last recordings drew (design §5.5.2 "`Points` と予算").</summary>
     public override double DrawnFraction
     {

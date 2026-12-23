@@ -21,6 +21,7 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     private ElementSet? _set;
     private bool _showsSet;
     private bool _isFull;
+    private bool _moves;
     private PictureView _view;
 
     // The states of the snapshots and of what a picture shows, a number each that rises with every change.
@@ -42,6 +43,12 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
 
     /// <summary>Gets the number of the layer's series in the panel.</summary>
     public int Count => _plans.Count;
+
+    /// <summary>
+    /// Gets a value indicating whether the last recording drew the layer whole, a stand-in included: every tile of its picture
+    /// is there. In a view that stands still, a density that the exact count has not confirmed is none.
+    /// </summary>
+    public bool HasDrawing { get; private set; }
 
     /// <summary>Gets a value indicating whether the last recording drew a stand-in for what the view shows.</summary>
     public bool IsProvisional { get; private set; }
@@ -125,7 +132,8 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
     private void Begin(RecordContext context, bool waits)
     {
         TakeParts(context.Scale);
-        _view = ViewOf(context.X, context.Y, context.Flipped, _parts[0].Form);
+        var view = ViewOf(context.X, context.Y, context.Flipped, _parts[0].Form);
+        (_moves, _view) = (view != _view, view);
         if (_isFull)
         {
             layer.Choose(_plans[0].Draw, pool, waits);
@@ -184,6 +192,7 @@ internal sealed class ElementPanel(ElementLayer layer, PlotWorkerPool pool, Conc
             ready &= !_pictures.IsMissing;
         }
 
+        HasDrawing = _showsSet || (_pictures.Shown is not null && !_pictures.IsMissing && (_moves || (layer.IsSettled && layer.IsDensity)));
         IsProvisional = !ready || !_isFull || !layer.IsSettled;
 
         // At rest, the picture that the frames show while the view moves (Issue #504 Decision 28).
