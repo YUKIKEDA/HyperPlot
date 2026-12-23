@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using HyperPlot.Benchmarks.Shared;
 using HyperPlot.Interaction;
+using HyperPlot.Rendering;
 using HyperPlot.Rendering.D3D11;
 
 namespace HyperPlot.E2E;
