@@ -93,17 +93,17 @@ public sealed class D3D11BackendTests
     }
 
     /// <summary>
-    /// Sizes outside 1 to 16,384, a depth texture, and a short destination throw as design §5.2 says.
+    /// Sizes outside 1 to 16,384 and a short destination throw as design §5.2 says.
     /// </summary>
     /// <remarks>
     /// Preconditions:
     /// - A WARP backend.
     ///
     /// Steps:
-    /// - Make targets of width 0, 16,385, height 0, 16,385, and with a float depth; read a 2 × 2 target into 15 bytes.
+    /// - Make targets of width 0, 16,385, height 0, 16,385; read a 2 × 2 target into 15 bytes.
     ///
     /// Expected:
-    /// - ArgumentOutOfRangeException for each size, NotSupportedException for the depth, ArgumentException for the read.
+    /// - ArgumentOutOfRangeException for each size, ArgumentException for the read.
     /// </remarks>
     [Fact]
     public void Arguments_OutOfRange_Throw()
@@ -113,7 +113,6 @@ public sealed class D3D11BackendTests
         Assert.Throws<ArgumentOutOfRangeException>(() => backend.CreateRenderTarget(new RenderTargetDescription(16385, 1)));
         Assert.Throws<ArgumentOutOfRangeException>(() => backend.CreateRenderTarget(new RenderTargetDescription(1, 0)));
         Assert.Throws<ArgumentOutOfRangeException>(() => backend.CreateRenderTarget(new RenderTargetDescription(1, 16385)));
-        Assert.Throws<NotSupportedException>(() => backend.CreateRenderTarget(new RenderTargetDescription(1, 1, DepthFormat.Float32)));
         using var target = backend.CreateRenderTarget(new RenderTargetDescription(2, 2));
         Assert.Throws<ArgumentException>(() => target.ReadPixels(new byte[15]));
     }

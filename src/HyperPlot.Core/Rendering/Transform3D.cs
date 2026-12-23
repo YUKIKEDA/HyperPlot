@@ -7,9 +7,9 @@ namespace HyperPlot.Rendering;
 /// positions are measured from, and the panel's rectangle in physical pixels. The matrix takes the column vector
 /// (x − <see cref="OriginX"/> − <see cref="OffsetX"/>, the same for y and z, 1) to clip space, where x and y in [−1, 1] are
 /// the panel's left to right and bottom to top, and z in [0, 1] is the depth. The default value has a zero matrix and an
-/// empty panel. Internal until row K1b, which brings the command that takes it.
+/// empty panel. <see cref="RenderList.SetTransform"/> takes it.
 /// </summary>
-internal readonly struct Transform3D : IEquatable<Transform3D>
+public readonly struct Transform3D : IEquatable<Transform3D>
 {
     private const int MatrixLength = 16;
 
@@ -148,20 +148,6 @@ internal readonly struct Transform3D : IEquatable<Transform3D>
         hash.Add((OffsetX, OffsetY, OffsetZ));
         hash.Add((Left, Top, Width, Height));
         return hash.ToHashCode();
-    }
-
-    /// <summary>
-    /// Writes the matrix as the renderer sends it: 16 floats, row by row, for a column vector on the right. The product is
-    /// made in <see cref="double"/> and rounded here once (design §13.2).
-    /// </summary>
-    /// <param name="destination">Room for 16 values.</param>
-    internal void CopyMatrixTo(Span<float> destination)
-    {
-        destination = destination[..MatrixLength];
-        for (var i = 0; i < destination.Length; i++)
-        {
-            destination[i] = (float)_matrix[i];
-        }
     }
 
     /// <summary>
