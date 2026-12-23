@@ -212,6 +212,38 @@ public sealed class ElementStandInTests
     }
 
     /// <summary>
+    /// The elements stand in for the first picture until all of its tiles are sent: no frame shows a part of the picture.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - 2,000 rects over the whole panel of 1,920 × 1,080 pixels, whose picture has more tiles than a frame sends,
+    ///   on a machine of 0.01 times the time.
+    ///
+    /// Steps:
+    /// - Settle as elements; set the machine's scale so that they take 1.2 times the threshold, and draw until the view
+    ///   settles.
+    ///
+    /// Expected:
+    /// - Every frame that does not draw the elements has all tiles of the picture, and the last one does not draw them.
+    /// </remarks>
+    [Fact]
+    public void FirstPicture_SentOverSomeFrames_IsShownWhole()
+    {
+        using var pool = new PlotWorkerPool(1);
+        using var table = new Growing(2000);
+        var backend = new NullBackend();
+        backend.Tick.GpuTimeScale = 0.01;
+        using var engine = new PlotEngine(backend, 1920, 1080, 1, pool);
+        engine.SetPlot(table.Spec(table.Layer(ElementGeom.Rect)));
+        Settle(engine, backend);
+        var panel = PanelOf(engine, 0);
+        Assert.True(panel.ShowsElements);
+        SetTime(backend, panel.Layer, 1.2);
+        Settle(engine, backend, () => Assert.True(panel.ShowsElements || !panel.Pictures.IsMissing));
+        Assert.False(panel.ShowsElements);
+    }
+
+    /// <summary>
     /// A frame that draws the elements of a density in place of its picture gives the clock no ratio: its GPU time holds elements
     /// that its estimate does not.
     /// </summary>
