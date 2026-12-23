@@ -12,10 +12,11 @@ namespace HyperPlot.E2E;
 /// series of one color, 1 DIP wide, drawn by a <see cref="PlotEngine"/> at 1,920 × 1,080 on the hardware while the view, half of
 /// the x range, moves by 0.05 % of the range a frame, one frame every 16.7 ms. It prints the time to the first settled frame,
 /// the frames' CPU time, GPU time, and allocations, the points drawn, the GPU's clock, and the cores the other processes used;
-/// then the CPU time of the plan alone over the same views (the extraction and the recording, without the GPU's calls), and of
-/// the hit test.
-/// <c>groups &lt;series&gt; &lt;rows a series&gt; &lt;runs|mixed|one|color&gt; [frames]</c>; <c>one</c> draws all the rows as
-/// one line with no Group, and <c>color</c> splits the runs by ColorBy (256 series at most).
+/// then the CPU time of a move of the mouse under the default hover with the frame it asks for, of the plan alone over the same
+/// views (the extraction and the recording, without the GPU's calls), and of the hit test.
+/// <c>groups &lt;series&gt; &lt;rows a series&gt; &lt;runs|mixed|one|color|log|holes&gt; [frames]</c>; <c>one</c> draws all the rows as
+/// one line with no Group, and <c>color</c> splits the runs by ColorBy (256 series at most). <c>log</c> and <c>holes</c> time the
+/// moves alone, above, on, and below the runs on a log y: every thousandth y is −1, or every other one NaN.
 /// </summary>
 internal static class GroupScene
 {
@@ -25,9 +26,9 @@ internal static class GroupScene
 
     internal static int Run(ReadOnlySpan<string> args)
     {
-        if (args.Length < 3 || args[2] is not ("runs" or "mixed" or "one" or "color"))
+        if (args.Length < 3 || args[2] is not ("runs" or "mixed" or "one" or "color" or "log" or "holes"))
         {
-            Console.Error.WriteLine("groups <series> <rows a series> <runs|mixed|one|color> [frames]");
+            Console.Error.WriteLine("groups <series> <rows a series> <runs|mixed|one|color|log|holes> [frames]");
             return 2;
         }
 
@@ -49,7 +50,7 @@ internal static class GroupScene
                 };
             })
             .ScaleX(Scale.Linear().WithDomain(0, 100))
-            .ScaleY(Scale.Linear().WithDomain(0, 100))
+            .ScaleY(order is "log" or "holes" ? Scale.Log().WithDomain(1, 1000) : Scale.Linear().WithDomain(0, 100))
             .Theme(Theme.Light with { ShowAxes = false, ShowGrid = false, Padding = 0 })
             .Build();
 
@@ -67,6 +68,17 @@ internal static class GroupScene
         }
 
         var making = Stopwatch.GetElapsedTime(made).TotalMilliseconds;
+        if (order is "log" or "holes")
+        {
+            Print($"scene=groups series={series} rows={rows} order={order}; provisional={engine.IsProvisional}");
+            var mark = MachineLoad.Now();
+            Moves(engine);
+            Print($"cores: others={MachineLoad.CoresSince(mark).Others:F2}");
+            _ = TickTimer.Report();
+            TickTimer.End();
+            return 0;
+        }
+
         var panel = new PanelId(0, 0);
         var total = frames + Warmup;
         var cpu = new List<double>(frames);
@@ -116,7 +128,6 @@ internal static class GroupScene
             TickTimer.Record(start);
         }
 
-        TickTimer.End();
         var (others, own) = MachineLoad.CoresSince(load);
         collections = GC.CollectionCount(0) - collections;
         Print($"scene=groups series={series} rows={rows} order={order} frames={frames} (after {Warmup})");
@@ -129,6 +140,8 @@ internal static class GroupScene
         Print($"allocated: {allocated} bytes in {allocating} frames, largest {largest}; collections {collections}");
         Print($"cores: others={others:F2} own={own:F2}");
         PrintClock();
+        Hover(engine);
+        TickTimer.End();
         PlanAlone(plot, backend, pool, Math.Min(frames, 200));
         Hits(engine, series);
         _ = TickTimer.Report();
@@ -209,6 +222,88 @@ internal static class GroupScene
     }
 
     /// <summary>
+    /// Times the moves of the mouse under the default hover (design §6.5): the move, which hits, and the frame it asks for,
+    /// which copies the plot and draws the hover over it. 200 pixels along a wave across the panel, one every 16.7 ms: a
+    /// round to warm, then a round timed.
+    /// </summary>
+    private static void Hover(PlotEngine engine)
+    {
+        const int Moves = 200;
+        var period = TimeSpan.FromMilliseconds(16.7);
+        var (moves, frames, both) = (new List<double>(Moves), new List<double>(Moves), new List<double>(Moves));
+        var (allocated, hits, most) = (0L, 0L, 0);
+        for (var k = -Moves; k < Moves; k++)
+        {
+            var at = (k + Moves) % Moves;
+            var cursor = new System.Numerics.Vector2(100 + (at * 8.6f), (Height / 2f) + (300 * MathF.Sin(at * 0.07f)));
+            var bytes = GC.GetAllocatedBytesForCurrentThread();
+            var start = Stopwatch.GetTimestamp();
+            _ = engine.OnPointer(
+                new PointerEvent(PointerEventKind.Move, cursor, PointerButtons.None, PointerButtons.None, ModifierKeys.None, PointerKind.Mouse, start)
+            );
+            var moved = Stopwatch.GetTimestamp();
+            engine.RenderFrame();
+            var drawn = Stopwatch.GetTimestamp();
+            bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+            if (k >= 0)
+            {
+                moves.Add(Stopwatch.GetElapsedTime(start, moved).TotalMilliseconds);
+                frames.Add(Stopwatch.GetElapsedTime(moved, drawn).TotalMilliseconds);
+                both.Add(Stopwatch.GetElapsedTime(start, drawn).TotalMilliseconds);
+                (allocated, hits, most) = (allocated + bytes, hits + engine.Hover.Length, Math.Max(most, engine.Hover.Length));
+            }
+
+            var left = period - Stopwatch.GetElapsedTime(start);
+            if (left > TimeSpan.Zero)
+            {
+                TickTimer.Sleep(left);
+            }
+        }
+
+        Print($"hover_move: {Line(moves)}");
+        Print($"hover_frame: {Line(frames)}");
+        Print($"hover_both: {Line(both)}");
+        Print($"hover_hits: mean={hits / (double)Moves:F1} most={most} allocated={allocated} bytes");
+    }
+
+    /// <summary>
+    /// Times the default hover's moves alone at 200 seeded pixels above the lines, on them, and below them: y in [10, 100] over
+    /// [1, 1000] of a log scale is the middle third of the panel.
+    /// </summary>
+    private static void Moves(PlotEngine engine)
+    {
+        var random = new Random(1);
+        foreach (var (name, low, high) in new[] { ("above", 0.05f, 0.28f), ("on", 0.35f, 0.65f), ("below", 0.72f, 0.95f) })
+        {
+            var times = new List<double>(200);
+            var hits = 0;
+            for (var k = -20; k < 200; k++)
+            {
+                var cursor = new System.Numerics.Vector2(random.NextSingle() * Width, (low + (random.NextSingle() * (high - low))) * Height);
+                var start = Stopwatch.GetTimestamp();
+                _ = engine.OnPointer(
+                    new PointerEvent(
+                        PointerEventKind.Move,
+                        cursor,
+                        PointerButtons.None,
+                        PointerButtons.None,
+                        ModifierKeys.None,
+                        PointerKind.Mouse,
+                        start
+                    )
+                );
+                if (k >= 0)
+                {
+                    times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                    hits += engine.Hover.Length;
+                }
+            }
+
+            Print($"move_{name}: {Line(times)} hits={hits}");
+        }
+    }
+
+    /// <summary>
     /// Makes the rows: a seeded walk a series, from a level of its own in [10, 90], over the same evenly spaced x in [0, 100].
     /// The rows of a series lie together, or the rows of an x do.
     /// </summary>
@@ -224,8 +319,12 @@ internal static class GroupScene
             for (var r = 0; r < rows; r++)
             {
                 var at = together ? ((long)s * rows) + r : ((long)r * series) + s;
-                y = Math.Clamp(y + ((random.NextDouble() - 0.5) * 1.5), 0, 100);
-                (xs[at], ys[at], codes[at]) = (100.0 * r / (rows - 1), (float)y, s);
+                y = Math.Clamp(y + ((random.NextDouble() - 0.5) * 1.5), order is "log" or "holes" ? 10 : 0, 100);
+                var drawn =
+                    order == "log" && r % 1000 == 500 ? -1
+                    : order == "holes" && r % 2 == 1 ? float.NaN
+                    : (float)y;
+                (xs[at], ys[at], codes[at]) = (100.0 * r / (rows - 1), drawn, s);
             }
         });
         if (order == "one")
