@@ -158,7 +158,8 @@ public sealed class Space3DEngineTests
         engine.RenderFrame();
         Assert.DoesNotContain(Areas(), a => a.Panel.Plot == 2);
 
-        HitArea[] Areas() => [.. Enumerable.Range(0, 160 * 120).Select(i => engine.HitArea(new Vector2(((i % 160) * 4) + 0.5f, ((i / 160) * 4) + 0.5f)))];
+        HitArea[] Areas() =>
+            [.. Enumerable.Range(0, 160 * 120).Select(i => engine.HitArea(new Vector2(((i % 160) * 4) + 0.5f, ((i / 160) * 4) + 0.5f)))];
     }
 
     /// <summary>A link of views passes over a panel in three dimensions (Issue #373 Decision 2), and the panels of two dimensions share theirs.</summary>
