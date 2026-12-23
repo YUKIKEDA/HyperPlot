@@ -17,8 +17,12 @@ internal sealed class ChunkWork(PlotWorkerPool pool, int chunks, Action<int> bui
     private int _next;
     private int _running;
     private int _remaining = chunks;
+    private WorkFault _fault;
 
-    /// <summary>Gets a task that ends when every chunk has run, or with the first exception a chunk threw.</summary>
+    /// <summary>
+    /// Gets a task that ends when every chunk has run. After a chunk threw, the chunks not started are passed over, and the
+    /// task fails with the first exception once those that run have returned.
+    /// </summary>
     public Task Completion => _completion.Task;
 
     internal override void OnPoolDisposed() => _completion.TrySetException(new ObjectDisposedException(nameof(PlotWorkerPool)));
@@ -63,18 +67,21 @@ internal sealed class ChunkWork(PlotWorkerPool pool, int chunks, Action<int> bui
     {
         try
         {
-            build(chunk);
+            if (!_fault.Any)
+            {
+                build(chunk);
+            }
         }
         catch (Exception exception)
         {
-            _completion.TrySetException(exception);
+            _fault.Keep(exception);
         }
 
         _ = Interlocked.Decrement(ref _running);
         if (Interlocked.Decrement(ref _remaining) == 0)
         {
             pool.Unregister(this);
-            _completion.TrySetResult();
+            _fault.End(_completion);
         }
     }
 }
