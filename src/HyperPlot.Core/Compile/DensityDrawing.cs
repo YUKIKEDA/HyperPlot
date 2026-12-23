@@ -201,6 +201,7 @@ internal sealed class DensitySwitch(int layer) : BudgetLayer(layer)
     /// <param name="timeScale">The machine's time scale.</param>
     /// <param name="plot">The number of the layer's plot in its figure.</param>
     /// <param name="reason">The condition that made the layer a density; null keeps the one it has.</param>
+    /// <param name="needed">The bytes the layer needs as raw points.</param>
     internal void SetSums(
         long count,
         long threshold,
@@ -210,9 +211,11 @@ internal sealed class DensitySwitch(int layer) : BudgetLayer(layer)
         bool wasDensity,
         double timeScale = 1,
         int plot = 0,
-        Reason? reason = null
+        Reason? reason = null,
+        long needed = 0
     )
     {
+        Needed = needed;
         (Role, LastCount, _threshold, Terms, TermsAtFour, TimeScale, Plot) = (Share.Summed, count, threshold, terms, termsAtFour, timeScale, plot);
         (LastTime, LastTimeAtFourBins) = (timeScale * (PredictedTime.Fixed + terms), timeScale * (PredictedTime.Fixed + termsAtFour));
         (Density, WasDensity, MayReturn, Why) = (density, wasDensity, true, reason ?? Why);

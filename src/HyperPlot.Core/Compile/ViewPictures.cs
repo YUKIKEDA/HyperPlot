@@ -7,18 +7,20 @@ namespace HyperPlot;
 /// view moves the last one moved and stretched, over a picture of the whole data. The workers make them, one at a time.
 /// </summary>
 /// <remarks>
-/// The frame's thread only. A frame that starts no picture allocates nothing. The two pictures and the one being made take
-/// 9 bytes a pixel each, or 13 with values: the panel's pixels bound them, not the data.
+/// The frame's thread only. A frame that starts no picture allocates nothing, and one that does allocates no pixels once four
+/// pictures are there. Each takes 9 bytes a pixel, or 13 with values: the panel's pixels bound them, not the data.
 /// </remarks>
 internal sealed class ViewPictures
 {
+    // The pictures given up, whose arrays the next ones take: with those drawn, sent, and made they are at most four, as a new
+    // array is made only when none is here.
+    private readonly Stack<ViewPicture> _spares = new(4);
+
     private Job? _job;
     private Made? _shown;
     private Made? _next;
     private Made? _whole;
 
-    // A picture given up, whose arrays the next one takes.
-    private ViewPicture? _spare;
     private ResidencyCache? _cache;
 
     /// <summary>Gets the picture drawn, or <see langword="null"/> before the first one.</summary>
@@ -78,11 +80,20 @@ internal sealed class ViewPictures
         return 2L * (right - left) * (bottom - top) >= (long)view.Width * view.Height;
     }
 
-    /// <summary>Returns whether the picture of a view is not there and not being made.</summary>
+    /// <summary>
+    /// Returns whether the picture of a view has to be made: it is not there and not being made. When the picture of the whole
+    /// data is the view's own, it is shown next and none is made.
+    /// </summary>
     public bool Needs(in PictureView view, long state)
     {
         if (Shows(view, state) || (_next is { } next && next.Is(view, state)))
         {
+            return false;
+        }
+
+        if (_whole is { } whole && whole.Is(view, state))
+        {
+            _next ??= whole;
             return false;
         }
 
@@ -112,8 +123,8 @@ internal sealed class ViewPictures
     /// <param name="isAside">Whether the picture is only kept for the frames whose view moves.</param>
     public void Start(PicturePainter painter, in PictureView view, long state, bool isWhole, bool isAside)
     {
-        var picture = new ViewPicture(view, painter.HasValues, _spare);
-        _spare = null;
+        _ = _spares.TryPop(out var spare);
+        var picture = new ViewPicture(view, painter.HasValues, spare);
         _job = new Job(picture, state, isWhole, isAside, painter, painter.Paint(picture));
     }
 
@@ -263,7 +274,8 @@ internal sealed class ViewPictures
         Forget(_shown);
         Forget(_next);
         Forget(_whole);
-        (_shown, _next, _whole, _spare) = (null, null, null, null);
+        (_shown, _next, _whole) = (null, null, null);
+        _spares.Clear();
     }
 
     // The whole pixels of a panel's side that a span covers.
@@ -277,7 +289,7 @@ internal sealed class ViewPictures
     {
         if (job.Painter.IsCanceled)
         {
-            _spare = job.Picture;
+            _spares.Push(job.Picture);
             return;
         }
 
@@ -306,7 +318,7 @@ internal sealed class ViewPictures
         }
 
         Forget(made);
-        _spare = made.Picture;
+        _spares.Push(made.Picture);
     }
 
     private void Forget(Made? made)

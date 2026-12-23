@@ -1712,7 +1712,7 @@ public sealed class ClockRatioTests : IDisposable
     /// <remarks>
     /// Preconditions:
     /// - Layers set as a full scan leaves them: densities in the last frame, a threshold of 1e7, terms of 1 ms (the times
-    ///   clear), of the reason given.
+    ///   clear), 8 bytes a point, of the reason given.
     ///
     /// Steps:
     /// - Run the way back (the panel's counts, then the nomination with room) on each: the time at 1e7 and 1e7 + 1; the count
@@ -1728,7 +1728,7 @@ public sealed class ClockRatioTests : IDisposable
         static bool Back(long count, DensitySwitch.Reason reason, double terms = 1, double room = double.MaxValue)
         {
             var layer = new DensitySwitch(0);
-            layer.SetSums(count, Threshold, terms, terms, density: true, wasDensity: true, reason: reason);
+            layer.SetSums(count, Threshold, terms, terms, density: true, wasDensity: true, reason: reason, needed: 8 * count);
             DensitySwitch[] one = [layer];
             PointBudget.Qualify(one);
             return PointBudget.Nominate(one, 0, 0, room) is not null;

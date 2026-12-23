@@ -70,7 +70,7 @@ public sealed class ViewPicturesTests
         for (var frame = 0; frame < 60; frame++)
         {
             cache.BeginFrame();
-            var view = View(100 + frame);
+            var view = Wide(100 + frame);
             pictures.Step(cache, waits: false);
             if (pictures.Shown is { } picture)
             {
@@ -91,14 +91,57 @@ public sealed class ViewPicturesTests
         Assert.True(changed >= 56);
         Assert.InRange(arrays.Count, 1, 4);
         pictures.Release();
-
-        static PictureView View(double upper) =>
-            new(
-                new PictureAxis(new ScaleRange(0, 0, upper), Descending: false, 2048, null, IsFree: false),
-                new PictureAxis(new ScaleRange(0, 0, 1), Descending: false, 1280, null, IsFree: false),
-                Flipped: false
-            );
     }
+
+    /// <summary>
+    /// A view that goes to and fro between the whole data and a part of it shows the whole data's picture again, and makes the
+    /// part's in the arrays of the one before.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - Pictures of 2,048 × 1,280 pixels, 40 tiles each, of which a frame sends 15; a painter that ends at once. Of the two
+    ///   views one holds the whole data.
+    ///
+    /// Steps:
+    /// - Draw 80 frames, five of one view and five of the other in turn, at one state for 40 frames and then at another one in
+    ///   every tenth frame.
+    ///
+    /// Expected:
+    /// - At the first state the picture of the whole data is made once. No more than four arrays of pixels are ever made.
+    /// </remarks>
+    [Fact]
+    public void Needs_TheWholeDatasView_ShowsItsPictureAgain()
+    {
+        var (pictures, cache) = (new ViewPictures(), new ResidencyCache());
+        var arrays = new HashSet<uint[]>(ReferenceEqualityComparer.Instance);
+        var wholes = 0;
+        for (var frame = 0; frame < 80; frame++)
+        {
+            cache.BeginFrame();
+            var isWhole = frame % 10 < 5;
+            var view = Wide(isWhole ? 100 : 50);
+            var state = Math.Max(1, frame / 10);
+            pictures.Step(cache, waits: false);
+            if (pictures.Needs(view, state))
+            {
+                wholes += isWhole && state == 1 ? 1 : 0;
+                pictures.Start(new WholePainter(arrays), view, state, isWhole, isAside: false);
+            }
+
+            cache.Sent();
+        }
+
+        Assert.Equal(1, wholes);
+        Assert.InRange(arrays.Count, 1, 4);
+        pictures.Release();
+    }
+
+    private static PictureView Wide(double upper) =>
+        new(
+            new PictureAxis(new ScaleRange(0, 0, upper), Descending: false, 2048, null, IsFree: false),
+            new PictureAxis(new ScaleRange(0, 0, 1), Descending: false, 1280, null, IsFree: false),
+            Flipped: false
+        );
 
     /// <summary>Marks every tile of a picture as drawn at once, and keeps its array of pixels.</summary>
     private sealed class WholePainter(HashSet<uint[]> arrays) : PicturePainter
