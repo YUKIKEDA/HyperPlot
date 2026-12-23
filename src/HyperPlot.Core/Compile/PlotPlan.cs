@@ -107,7 +107,6 @@ internal sealed partial class PlotPlan : IDisposable
     // The machine's time scale changed since the last recording, which then records again (design §5.5.2 "ほかの機械").
     private bool _timeScaleChanged;
     private PanelDomains[] _views = [];
-    private PanelDomains[] _full = [];
     private bool _viewChanged;
     private bool _placed;
     private IScale? _yTransform;
@@ -433,16 +432,6 @@ internal sealed partial class PlotPlan : IDisposable
     /// </summary>
     internal bool MappingChanged { get; private set; }
 
-    /// <summary>
-    /// Gets each panel's domains with no view, after nice (rows I1a, I1b): the full view of design §6.2. An axis's is updated
-    /// by each <see cref="Prepare"/> that draws it with no view; <see cref="FullStale"/> tells when the learned domains moved
-    /// since.
-    /// </summary>
-    internal ReadOnlySpan<PanelDomains> Full => _full;
-
-    /// <summary>Gets a value indicating whether the plot learned again while an axis had a view, so that <see cref="Full"/> may be out of date.</summary>
-    internal bool FullStale { get; private set; }
-
     /// <summary>Gets the number of times the plot learned its domains, for the tests of the view stage (row I1a).</summary>
     internal int Learnings { get; private set; }
 
@@ -480,17 +469,37 @@ internal sealed partial class PlotPlan : IDisposable
     /// Returns the y range of the rows a view of x shows (row I1a, design §6.2: the y of the visible x): the union, over the
     /// lines, steps, and areas of the first panel with an x of no transform, of each layer's least and greatest y between the
     /// view's ends, read from the layer's pyramid in O(log n), an area's baseline included, mapped into the y scale's space.
-    /// False when no such layer has a row there.
+    /// Rows of one value show a width around it. False when no such layer has a row there. A layer on a secondary scale is passed
+    /// over: its x or y is another scale's.
     /// </summary>
     internal bool TryVisibleY(in ScaleRange x, out ScaleRange y)
     {
         y = ScaleRange.None;
-        if (_spec is null || _xTransform is not null || IsNone(x))
+        return _spec is not null && VisibleY(x, zero: false, out y, out _);
+    }
+
+    /// <summary>
+    /// Returns whether a view of x shows no value to fit y to though the plot has a layer that y fits (design §6.2 "追従"): past the
+    /// rows of a table that grows, or in a gap of them. A y that follows waits there for the rows to come. False where no layer's
+    /// rows can be asked for, as over an x with a transform.
+    /// </summary>
+    internal bool ShowsNoRow(in ScaleRange x) => _spec is not null && !VisibleY(x, zero: false, out _, out var isEmpty) && isEmpty;
+
+    /// <summary>
+    /// The work of <see cref="TryVisibleY"/>, for the layers of the frame being prepared too (row C4b), with 0 in the range when
+    /// asked and the scale has a place for it. Rows of one value take the width a learned domain of one value has (design §4.2).
+    /// <paramref name="isEmpty"/> tells that there are layers to fit and none has a value there.
+    /// </summary>
+    private bool VisibleY(in ScaleRange x, bool zero, out ScaleRange y, out bool isEmpty)
+    {
+        y = ScaleRange.None;
+        isEmpty = false;
+        if (_xTransform is not null || IsNone(x))
         {
             return false;
         }
 
-        var (min, max, found) = (double.PositiveInfinity, double.NegativeInfinity, false);
+        var (min, max, found, asked) = (double.PositiveInfinity, double.NegativeInfinity, false, false);
         foreach (var layer in _panels[0].Layers)
         {
             // By the plan, not the spec: a split layer and a stat layer have the same specs, and keep the y (design §6.2).
@@ -501,11 +510,12 @@ internal sealed partial class PlotPlan : IDisposable
                 (AreaPlan, AreaLayerSpec area) => (area.X.Column, area.Y.Column, area.Baseline),
                 _ => (null, null, double.NaN),
             };
-            if (columnX is null || columnY is null || _store.Find(columnY) is not { } pyramid)
+            if (columnX is null || columnY is null || layer.Spec.SecondaryX || layer.Spec.SecondaryY || _store.Find(columnY) is not { } pyramid)
             {
                 continue;
             }
 
+            asked = true;
             var first = columnX.LowerBound(x.Lower, x.Origin, layer.Rows);
             var end = columnX.LowerBound(Math.BitIncrement(x.Upper), x.Origin, layer.Rows);
             if (end > first && pyramid.TryRange(first, end - first, out var low, out var high))
@@ -518,30 +528,28 @@ internal sealed partial class PlotPlan : IDisposable
             }
         }
 
-        if (!found || !(min < max))
+        if (!found)
         {
+            isEmpty = asked;
             return false;
         }
 
-        if (_yTransform is { } transform)
+        Span<double> ends = [min, max, 0];
+        _yTransform?.Forward(ends, ends);
+        (min, max) = (Math.Min(ends[0], ends[1]), Math.Max(ends[0], ends[1]));
+        if (zero && double.IsFinite(ends[2]))
         {
-            Span<double> values = [min, max];
-            transform.Forward(values, values);
-            (min, max) = (Math.Min(values[0], values[1]), Math.Max(values[0], values[1]));
-            if (!double.IsFinite(min) || !double.IsFinite(max) || !(min < max))
-            {
-                return false;
-            }
+            (min, max) = (Math.Min(min, ends[2]), Math.Max(max, ends[2]));
         }
 
         // A y range past double keeps the previous y (design §6.2 "Y の自動範囲", §4.8 "範囲の幅").
-        if (!ScaleRange.IsFiniteWidth(min, max))
+        if (!double.IsFinite(min) || !double.IsFinite(max) || !ScaleRange.IsFiniteWidth(min, max))
         {
             return false;
         }
 
-        y = ScaleRange.FromDouble(min, max);
-        return true;
+        y = min < max ? ScaleRange.FromDouble(min, max) : OneValue(min);
+        return y.Lower < y.Upper;
     }
 
     /// <summary>Returns the flags of the axes a view gives a range (<see cref="PanelDomains.Viewed"/>).</summary>
@@ -862,6 +870,7 @@ internal sealed partial class PlotPlan : IDisposable
         PollIndexes();
         ViewsDropped = false;
         MappingChanged = scales || _views.Length != _panels.Length;
+        _fittedY = MappingChanged ? ScaleRange.None : _fittedY;
         if (MappingChanged && AnyView())
         {
             // A view over the old mapping, or of other panels, no longer means the same values: the full view (design §6.2).
@@ -969,17 +978,24 @@ internal sealed partial class PlotPlan : IDisposable
                 LearnSize(spec);
             }
 
-            // The layout chooses the ticks, which nice may widen the domains to (design §4.6, §4.8).
+            // The layout chooses the ticks, which nice may widen the domains to (design §4.6, §4.8). An axis with no view takes
+            // its learned domain, or the latest range, as a view's (row C4b).
+            _rangesDue |= learn || looks;
+            _unviewed = _unviewed.Length == _panels.Length ? _unviewed : new PanelDomains[_panels.Length];
             for (var p = 0; p < _panels.Length; p++)
             {
                 var panel = _panels[p];
-                var view = p < _views.Length ? _views[p] : PanelDomains.None;
+                var view = ViewOf(p);
+                var home = Unviewed(spec, panel);
+                _rangesDue |= home != _unviewed[p];
+                _unviewed[p] = home;
+                home = Beside(spec, panel, view, home);
                 _learned[p] = new PanelDomains(
-                    IsNone(view.X) ? panel.LearnedX : view.X,
-                    IsNone(view.Y) ? panel.LearnedY : view.Y,
-                    IsNone(view.X2) ? panel.LearnedX2 : view.X2,
-                    IsNone(view.Y2) ? panel.LearnedY2 : view.Y2,
-                    Flags(view)
+                    IsNone(view.X) ? home.X : view.X,
+                    IsNone(view.Y) ? home.Y : view.Y,
+                    IsNone(view.X2) ? home.X2 : view.X2,
+                    IsNone(view.Y2) ? home.Y2 : view.Y2,
+                    (byte)(Flags(view) | home.Viewed)
                 );
             }
 
@@ -997,29 +1013,10 @@ internal sealed partial class PlotPlan : IDisposable
                 _learned
             );
 
-            // The full view: what the plot draws with no view (row I1a). An axis with a view keeps the last one it drew, which
-            // a learning since may have moved.
+            // The full range, and what an axis with no view shows (rows I1a, C4b), whether each has a view or not.
             if (!_guides.Empty)
             {
-                if (_full.Length != _panels.Length)
-                {
-                    _full = new PanelDomains[_panels.Length];
-                    _full.AsSpan().Fill(PanelDomains.None);
-                }
-
-                for (var p = 0; p < _panels.Length; p++)
-                {
-                    var (guide, flags) = (_guides.PanelAt(p), _learned[p].Viewed);
-                    var old = _full[p];
-                    _full[p] = new PanelDomains(
-                        (flags & 1) == 0 ? guide.X.FinalDomain : old.X,
-                        (flags & 2) == 0 ? guide.Y.FinalDomain : old.Y,
-                        (flags & 4) == 0 && spec.ScaleX2 is not null ? guide.X2.FinalDomain : old.X2,
-                        (flags & 8) == 0 && spec.ScaleY2 is not null ? guide.Y2.FinalDomain : old.Y2
-                    );
-                }
-
-                FullStale = AnyView() && (FullStale || learn);
+                TakeRanges(spec);
             }
 
             Color?.CheckMiddle();
@@ -2336,7 +2333,7 @@ internal sealed partial class PlotPlan : IDisposable
 
         if (!integer)
         {
-            return min == max ? ScaleRange.FromDouble(min - 0.5, max + 0.5) : ScaleRange.FromDouble(min, max);
+            return min == max ? OneValue(min) : ScaleRange.FromDouble(min, max);
         }
 
         // One value v gives [v - 0.5, v + 0.5], taken as differences from v so that a v past 2^53 stays exact.
@@ -2389,8 +2386,17 @@ internal sealed partial class PlotPlan : IDisposable
         Span<double> mapped = stackalloc double[1];
         transform.Forward(end, mapped);
         CheckMapped(value, mapped[0], name);
-        return ScaleRange.FromDouble(mapped[0] - 0.5, mapped[0] + 0.5);
+        return OneValue(mapped[0]);
     }
+
+    /// <summary>
+    /// Returns [v − 0.5, v + 0.5] for the rows of one value v of the scale space, learned or shown (design §4.2, §6.2): from an
+    /// origin at v when it is an integer, so that a v past 2^53 has the width too.
+    /// </summary>
+    private static ScaleRange OneValue(double value) =>
+        Math.Abs(value) < 9223372036854775808.0 && value == Math.Floor(value)
+            ? new ScaleRange((long)value, -0.5, 0.5).Anchor()
+            : ScaleRange.FromDouble(value - 0.5, value + 0.5);
 
     private static void CheckMapped(double value, double mapped, string name)
     {
