@@ -333,6 +333,86 @@ public sealed class KeepLatestTests
     }
 
     /// <summary>
+    /// A reader and the writer never have the same chunk: a chunk the writer took is refused to every reader after, and one a
+    /// reader holds is not taken.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - The holds of a table alone, without columns, that keeps one chunk of rows: the writer takes a chunk at every count,
+    ///   which is as often as it can meet the readers.
+    ///
+    /// Steps:
+    /// - For 400,000 chunks the writer adds the next, publishes the count, and takes every chunk it may, marking it. Two readers
+    ///   hold the chunks of the newest count, and look at the marks twice before they let them go.
+    ///
+    /// Expected:
+    /// - No reader sees a mark on a chunk it holds. Both held chunks, and at the end the writer has taken all but the newest.
+    /// </remarks>
+    [Fact]
+    public async Task TryHold_BesideTheWriter_NeverHoldsAChunkItTook()
+    {
+        const int Chunks = 400_000;
+        var kept = new KeptRows(Chunk);
+        var taken = new bool[Chunks];
+        var count = 0L;
+        var wrong = 0;
+        Task[] readers = [Reader(), Reader()];
+        for (var chunk = 0; chunk < Chunks; chunk++)
+        {
+            kept.Reserve((chunk + 1L) * Chunk);
+            Volatile.Write(ref count, (chunk + 1L) * Chunk);
+            Free();
+        }
+
+        await Task.WhenAll(readers).WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+        Free();
+        Assert.Equal(0, wrong);
+        Assert.Equal(Chunks - 1, taken.Count(t => t));
+
+        Task Reader() => Task.Factory.StartNew(Read, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        void Free()
+        {
+            while (kept.TryFree(count, out var chunk))
+            {
+                Volatile.Write(ref taken[chunk], true);
+            }
+        }
+
+        void Read()
+        {
+            var holds = 0;
+            for (var seen = 0L; seen < (long)Chunks * Chunk; )
+            {
+                seen = Volatile.Read(ref count);
+                var (low, high) = kept.ChunksOf(seen);
+                if (low == high || !kept.TryHold(low, high, 0, 0))
+                {
+                    continue;
+                }
+
+                holds++;
+                for (var look = 0; look < 2; look++)
+                {
+                    for (var chunk = low; chunk < high; chunk++)
+                    {
+                        if (Volatile.Read(ref taken[chunk]))
+                        {
+                            _ = Interlocked.Increment(ref wrong);
+                        }
+                    }
+
+                    Thread.SpinWait(20);
+                }
+
+                kept.Drop(low, high, 0, 0);
+            }
+
+            Assert.True(holds > 100, "the reader held chunks");
+        }
+    }
+
+    /// <summary>
     /// Readers on other threads find, through a pin at the newest rows, exactly the rows kept at its count, however fast the
     /// writer drops chunks and uses their memory again.
     /// </summary>
