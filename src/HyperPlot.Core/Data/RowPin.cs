@@ -67,8 +67,16 @@ internal sealed class RowPin : RowCounter, IDisposable
         }
     }
 
-    /// <summary>Adds an owner, by a thread that knows of one.</summary>
-    public void Retain() => _ = Interlocked.Increment(ref _owners);
+    /// <summary>Adds an owner, while the pin has one that does not leave meanwhile.</summary>
+    /// <exception cref="InvalidOperationException">The last owner left: the chunks are not held, and would be let go twice.</exception>
+    public void Retain()
+    {
+        if (Interlocked.Increment(ref _owners) <= 1)
+        {
+            _ = Interlocked.Decrement(ref _owners);
+            throw new InvalidOperationException("The pin was released: its rows may be gone.");
+        }
+    }
 
     /// <summary>Takes an owner away; with the last one the chunks go.</summary>
     public void Release()

@@ -101,7 +101,7 @@ public sealed class KeepLatestTests
     ///   its last row. A capacity of 10,000 rows, or of a chunk and 5,000.
     ///
     /// Steps:
-    /// - Append in batches of 3,777; after each, read the order through a pin, that of the rows less the first 100, and, when
+    /// - Append in batches of 3,777, one of them cut to end where the row at the break is the first kept; after each, read the order through a pin, that of the rows less the first 100, and, when
     ///   they are in order, search 5 values.
     ///
     /// Expected:
@@ -134,6 +134,9 @@ public sealed class KeepLatestTests
             using var before = new RowPin(table.Table.Rows!);
             var older = (Column<double>)table.Table.Pin(before).GetColumn(0);
             var next = Math.Min(rows + 3_777, values.Length);
+
+            // One count at which the row that broke the order is the first one kept.
+            next = rows < at + capacity && next > at + capacity ? at + capacity : next;
             AppendableTableTests.Append(table, x, values.AsSpan(rows, next - rows));
             Assert.Equal(InOrder(values.AsSpan((int)older.FirstRow, (int)(rows - older.FirstRow))), older.IsNonDecreasing());
             rows = next;
@@ -504,7 +507,8 @@ public sealed class KeepLatestTests
     /// - A table that keeps 100 rows of ints, each the row's number, of 250; and builders.
     ///
     /// Steps:
-    /// - Read GetValue at the first row kept and the one before, GetStats, GetTotalStats, GetChunk; build a pyramid. Keep 0
+    /// - Read GetValue at the first row kept and the one before, GetStats, GetTotalStats, GetChunk; build a pyramid; search
+    ///   the column, and extract M4 over it beside a fixed column of as many rows. Keep 0
     ///   rows; call KeepLatest after Build.
     ///
     /// Expected:
@@ -525,6 +529,10 @@ public sealed class KeepLatestTests
         Assert.Equal((150, 249, 100L), (live.GetStats(0).Min, live.GetStats(0).Max, live.GetTotalStats().Count));
         _ = Assert.Throws<InvalidOperationException>(() => live.GetChunk(0).Length);
         _ = Assert.Throws<InvalidOperationException>(() => pool.BuildPyramid(live));
+        _ = Assert.Throws<InvalidOperationException>(() => live.LowerBound(200, 0));
+        using var fixedColumn = Column.Wrap(new float[250]);
+        using var pyramid = pool.BuildPyramid(fixedColumn);
+        _ = Assert.Throws<InvalidOperationException>(() => M4.Extract(live, pyramid, default, [0.0, 250.0], new M4Point[8]));
 
         _ = Assert.Throws<ArgumentOutOfRangeException>(() => AppendableTable.Create().KeepLatest(0));
         var builder = AppendableTable.Create().Add<int>("y");

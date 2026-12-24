@@ -634,6 +634,9 @@ internal sealed partial class PlotPlan
         // The rows the making reads of a table that grows, held until it ends: the plan's pins may move on without it, and the
         // table may be disposed once the plan was, which does not wait for the making.
         private readonly RowPin[] _rows;
+
+        // The plan's pins the making's layers are made over: the layers retain them, which takes one that was not released.
+        private readonly RowPin[] _pins;
         private Exception?[] _failures = [];
 
         public LayersMaking(PlotPlan plan, PlotSpec spec, bool buildFacet, int layer)
@@ -646,15 +649,12 @@ internal sealed partial class PlotPlan
             _transforms = (plan._xTransform, plan._yTransform, plan._xTransform2, plan._yTransform2);
             _capacity = plan._capacity;
             _rasters = new Dictionary<Raster, RasterPyramid>(plan._rasters);
-            _rows =
-            [
-                .. spec
-                    .Layers.Where((_, i) => layer < 0 || i == layer)
-                    .Select(LayerPlan.GrowingRows)
-                    .OfType<RowPin>()
-                    .Distinct()
-                    .Select(pin => new RowPin(pin, pin.Count)),
-            ];
+            _pins = [.. spec.Layers.Where((_, i) => layer < 0 || i == layer).Select(LayerPlan.GrowingRows).OfType<RowPin>().Distinct()];
+            _rows = [.. _pins.Select(pin => new RowPin(pin, pin.Count))];
+            foreach (var pin in _pins)
+            {
+                pin.Retain();
+            }
         }
 
         /// <summary>Gets or initializes the sum of the layer's columns' versions it was started for (a single layer's making).</summary>
@@ -701,6 +701,11 @@ internal sealed partial class PlotPlan
             foreach (var rows in _rows)
             {
                 rows.Release();
+            }
+
+            foreach (var pin in _pins)
+            {
+                pin.Release();
             }
         }
 

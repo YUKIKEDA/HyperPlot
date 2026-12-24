@@ -376,6 +376,121 @@ public sealed class PlotRingTests
     }
 
     /// <summary>
+    /// The layers drawn while a new spec's are made keep the rows they read, though the plan's pins went on without them.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait, over 200,000 points of a table that keeps as many, settled; then a pool whose only
+    ///   thread another job holds.
+    ///
+    /// Steps:
+    /// - Set a plot of a moving average, whose layer cannot be made, and draw. Append 3 chunks of rows, 100,000 at a time, a
+    ///   frame each. Let the thread go and draw until settled; append once more.
+    ///
+    /// Expected:
+    /// - Meanwhile the layer drawn is the points', and its columns give the values of the rows they had. Once it is replaced,
+    ///   its chunks are freed.
+    /// </remarks>
+    [Fact]
+    public void SetPlot_WhileTheNewLayersAreMade_TheOldOnesKeepTheirRows()
+    {
+        const int Keep = 200_000;
+        var data = new Data((3 * Column.ChunkLength) + (2 * Keep), nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true, Keep);
+        using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
+        using var go = new ManualResetEventSlim();
+        data.AppendTo(table, Keep, stored: true);
+        engine.SetPlot(PlotGrowthTests.Spec(table.Table, "raw point", stored: true));
+        PlotGrowthTests.Settle(engine);
+        var old = engine.Plan!.Layers[0];
+        _ = pool.RunChunks(1, _ => go.Wait(TimeSpan.FromSeconds(60)));
+        try
+        {
+            engine.SetPlot(PlotGrowthTests.Spec(table.Table, "smooth", stored: true));
+            for (var rows = Keep + 100_000; rows < data.Length - 100_000; rows += 100_000)
+            {
+                engine.RenderFrame();
+                data.AppendTo(table, rows, stored: true);
+            }
+
+            Assert.Same(old, engine.Plan.Layers[0]);
+            Assert.Equal(data.T[..Keep], ((Column<double>)old.Columns[0]).GetChunk(0)[..Keep]);
+        }
+        finally
+        {
+            go.Set();
+        }
+
+        PlotGrowthTests.Settle(engine);
+        Assert.NotSame(old, engine.Plan.Layers[0]);
+        data.AppendTo(table, data.Length, stored: true);
+        Assert.InRange(table.Table.Rows!.Kept!.ChunkCount, 1, 2);
+    }
+
+    /// <summary>
+    /// A making given up with its engine holds the rows it reads until it ends, and then lets them go.
+    /// </summary>
+    /// <remarks>
+    /// Preconditions:
+    /// - An engine that does not wait, over a histogram of a table that keeps 200,000 rows, on a scale whose transform holds the
+    ///   workers that call it.
+    ///
+    /// Steps:
+    /// - Draw a frame, and wait until a worker is in the transform: the making runs. Dispose the engine; append 3 chunks of rows, 100,000 at a time. Let the thread
+    ///   go, and append no rows until the chunks are gone.
+    ///
+    /// Expected:
+    /// - While the making waits, the table still has the chunk of its rows beside its own. Afterwards it has its own alone.
+    /// </remarks>
+    [Fact]
+    public void Dispose_WhileALayerIsMade_KeepsItsRowsUntilItEnds()
+    {
+        const int Keep = 200_000;
+        var data = new Data((3 * Column.ChunkLength) + Keep, nan: false);
+        using var pool = new PlotWorkerPool(1);
+        using var table = Data.Create(stored: true, Keep);
+        using var go = new ManualResetEventSlim();
+        data.AppendTo(table, Keep, stored: true);
+        var scale = new HoldsOffThread(Environment.CurrentManagedThreadId, go);
+        try
+        {
+            using (var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool))
+            {
+                engine.SetPlot(
+                    PlotGrowthTests.Spec(table.Table, "histogram", stored: true) with
+                    {
+                        ScaleX = Scale.Transform(scale) with { Domain = (-1_000, 1_000) },
+                    }
+                );
+                engine.RenderFrame();
+                Eventually.True(() => scale.Held, "a worker in the transform");
+            }
+
+            for (var rows = 2 * Keep; rows <= data.Length; rows += 100_000)
+            {
+                data.AppendTo(table, rows, stored: true);
+            }
+
+            Assert.True(table.Table.Rows!.Kept!.TryHold(0, 1, 0, 0), "the chunk of the rows the making reads was freed");
+            table.Table.Rows.Kept.Drop(0, 1, 0, 0);
+        }
+        finally
+        {
+            go.Set();
+        }
+
+        Eventually.True(
+            () =>
+            {
+                data.AppendTo(table, (int)table.Length, stored: true);
+                return table.Table.Rows!.Kept!.ChunkCount <= 2;
+            },
+            "the making's chunks let go"
+        );
+    }
+
+    /// <summary>
     /// A hit names the row by its own number, and the tooltip's values are that row's, on every path of a hit.
     /// </summary>
     /// <remarks>
@@ -671,5 +786,26 @@ public sealed class PlotRingTests
         var expected = whole.Render(PlotGrowthTests.Lines(data.Whole(rows, stored: true, Math.Max(0, rows - keep))));
         Assert.Equal((whole.Panels[0].LearnedX, whole.Panels[0].LearnedY), (drawn.Panels[0].LearnedX, drawn.Panels[0].LearnedY));
         GeomTesting.AssertSameList(expected, drawn.List);
+    }
+
+    /// <summary>The identity, which holds every thread but one until it is let go.</summary>
+    private sealed class HoldsOffThread(int thread, ManualResetEventSlim go) : IScale
+    {
+        private volatile bool _held;
+
+        public bool Held => _held;
+
+        public void Forward(ReadOnlySpan<double> values, Span<double> destination)
+        {
+            if (Environment.CurrentManagedThreadId != thread)
+            {
+                _held = true;
+                _ = go.Wait(TimeSpan.FromSeconds(60));
+            }
+
+            values.CopyTo(destination);
+        }
+
+        public void Inverse(ReadOnlySpan<double> values, Span<double> destination) => values.CopyTo(destination);
     }
 }

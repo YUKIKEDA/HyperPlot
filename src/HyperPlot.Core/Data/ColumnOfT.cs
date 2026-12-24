@@ -72,6 +72,15 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
             return LiveValue(index);
         }
 
+        return Read(index);
+    }
+
+    /// <summary>
+    /// Returns one element for a frame's loops, as <see cref="GetValue(long)"/> does, without its look at whether the table may
+    /// drop the row: the column is no table's own (<see cref="Column.IsLive"/>), which the caller checked once.
+    /// </summary>
+    internal T Read(long index)
+    {
         if ((ulong)index >= (ulong)Length)
         {
             ThrowHelper.ThrowIndexOutOfRange(index, Length);
@@ -636,8 +645,11 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     internal override long LowerBound(double boundary, long origin) => LowerBound(boundary, origin, RowRange.All);
 
     /// <inheritdoc />
-    internal override long LowerBound(double boundary, long origin, RowRange rows) =>
-        new M4.ColumnX<T>(this, origin).LowerBound(boundary, Math.Clamp(rows.Start, FirstRow, Length), rows.EndIn(Length));
+    internal override long LowerBound(double boundary, long origin, RowRange rows)
+    {
+        ThrowIfLive();
+        return new M4.ColumnX<T>(this, origin).LowerBound(boundary, Math.Clamp(rows.Start, FirstRow, Length), rows.EndIn(Length));
+    }
 
     /// <inheritdoc />
     internal override bool IsNonDecreasing(PlotWorkerPool pool, RowRange rows)
