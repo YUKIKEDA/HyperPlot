@@ -384,8 +384,10 @@ public sealed class PlotRingTests
     ///   thread another job holds.
     ///
     /// Steps:
-    /// - Set a plot of a moving average, which takes over the points' pin, or of a histogram, which lets it go; its layer cannot be
-    ///   made. Draw. Append 3 chunks of rows, 100,000 at a time, a frame each. Let the thread go and draw until settled; append once more.
+    /// - Append rows past the first chunk without a frame, so that the new plot's pins hold none of the points' rows. Set a plot
+    ///   of a moving average, which takes over the points' pin, or of a histogram, which lets it go; its layer cannot be made.
+    ///   Append 2 chunks of rows, 100,000 at a time, a frame before each. Let the thread go and draw until settled; append once
+    ///   more.
     ///
     /// Expected:
     /// - Meanwhile the layer drawn is the points', and its columns give the values of the rows they had. Once it is replaced,
@@ -409,8 +411,10 @@ public sealed class PlotRingTests
         _ = pool.RunChunks(1, _ => go.Wait(TimeSpan.FromSeconds(60)));
         try
         {
+            const int Later = Column.ChunkLength + (2 * Keep);
+            data.AppendTo(table, Later, stored: true);
             engine.SetPlot(PlotGrowthTests.Spec(table.Table, next, stored: true));
-            for (var rows = Keep + 100_000; rows < data.Length - 100_000; rows += 100_000)
+            for (var rows = Later + 100_000; rows < data.Length - 100_000; rows += 100_000)
             {
                 engine.RenderFrame();
                 data.AppendTo(table, rows, stored: true);
@@ -431,25 +435,30 @@ public sealed class PlotRingTests
     }
 
     /// <summary>
-    /// A making given up for the plot drawn before holds the rows it reads until it ends, though the pin of the lines it was
+    /// A making given up for a plot whose layers the frame makes itself holds the rows it reads until it ends, though the pin of the lines it was
     /// made over moves on with the frames.
     /// </summary>
     /// <remarks>
     /// Preconditions:
-    /// - An engine that does not wait, over a line of a table that keeps 200,000 rows, settled.
+    /// - An engine that does not wait, over a line and a histogram of a table that keeps 200,000 rows, settled in the first
+    ///   chunk.
     ///
     /// Steps:
-    /// - Set a plot of the line and a histogram, on a scale whose transform holds the workers that call it, and wait until one
-    ///   does: the making of both runs, over the line's pin too. Set the line alone again, and append 3 chunks of rows, 100,000 at a time, a frame each. Let the thread go; append no rows until the chunks are gone.
+    /// - Append rows into the fourth chunk without a frame. Set the plot with a step in place of the line, on a scale whose
+    ///   transform holds the workers that call it, and wait until one does: the making runs over the newest rows for the step
+    ///   and over the first ones for the histogram, whose pin stayed.
+    /// - Set a plot of the line alone, which is not made beside the frames, and append rows into the fifth and the sixth chunk, a
+    ///   frame after each. Let the thread go; append no rows until the chunks are gone.
     ///
     /// Expected:
-    /// - The frames draw the newest rows, and while the making waits the first chunk is not freed. Afterwards it is.
+    /// - The frames draw the line over the newest rows, and while the making waits the fourth chunk, which no pin of the plan's
+    ///   has any more, is not freed. Afterwards it is.
     /// </remarks>
     [Fact]
-    public void SetPlot_BackWhileALayerIsMade_TheMakingKeepsItsRowsUntilItEnds()
+    public void SetPlot_OfFollowingLayersWhileOthersAreMade_TheMakingKeepsItsRowsUntilItEnds()
     {
         const int Keep = 200_000;
-        var data = new Data((3 * Column.ChunkLength) + Keep, nan: false);
+        var data = new Data((5 * Column.ChunkLength) + (2 * Keep), nan: false);
         using var pool = new PlotWorkerPool(4);
         using var table = Data.Create(stored: true, Keep);
         using var engine = new PlotEngine(new NullBackend(), 200, 100, 1, pool);
@@ -457,30 +466,31 @@ public sealed class PlotRingTests
         var scale = new HoldsOffThread(Environment.CurrentManagedThreadId, go);
         data.AppendTo(table, Keep, stored: true);
         var line = PlotGrowthTests.Spec(table.Table, "line", stored: true);
-        engine.SetPlot(line);
+        var histogram = PlotGrowthTests.Spec(table.Table, "histogram", stored: true);
+        engine.SetPlot(histogram with { Layers = [.. line.Layers, .. histogram.Layers] });
         PlotGrowthTests.Settle(engine);
         try
         {
-            var histogram = PlotGrowthTests.Spec(table.Table, "histogram", stored: true);
+            data.AppendTo(table, (3 * Column.ChunkLength) + (2 * Keep), stored: true);
             engine.SetPlot(
                 histogram with
                 {
-                    Layers = [.. line.Layers, .. histogram.Layers],
+                    Layers = [.. PlotGrowthTests.Spec(table.Table, "step", stored: true).Layers, .. histogram.Layers],
                     ScaleX = Scale.Transform(scale) with { Domain = (-1_000, 1_000) },
                 }
             );
             engine.RenderFrame();
             Eventually.True(() => scale.Held, "a worker in the transform");
             engine.SetPlot(line);
-            for (var rows = 2 * Keep; rows <= data.Length; rows += 100_000)
+            for (var rows = (4 * Column.ChunkLength) + (2 * Keep); rows <= data.Length; rows += Column.ChunkLength / 2)
             {
                 data.AppendTo(table, rows, stored: true);
                 engine.RenderFrame();
             }
 
             Assert.Equal(table.Length, ((Column<double>)engine.Plan!.Layers[0].Columns[0]).Length);
-            Assert.True(table.Table.Rows!.Kept!.TryHold(0, 1, 0, 0), "the chunk of the rows the making reads was freed");
-            table.Table.Rows.Kept.Drop(0, 1, 0, 0);
+            Assert.True(table.Table.Rows!.Kept!.TryHold(3, 4, 0, 0), "the chunk of the rows the making reads was freed");
+            table.Table.Rows.Kept.Drop(3, 4, 0, 0);
         }
         finally
         {
@@ -490,6 +500,7 @@ public sealed class PlotRingTests
         Eventually.True(
             () =>
             {
+                engine.RenderFrame();
                 data.AppendTo(table, (int)table.Length, stored: true);
                 return table.Table.Rows!.Kept!.ChunkCount <= 2;
             },
