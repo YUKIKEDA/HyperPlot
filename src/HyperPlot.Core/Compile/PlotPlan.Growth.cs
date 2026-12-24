@@ -11,14 +11,24 @@ internal sealed partial class PlotPlan
     private PlotSpec? _source;
     private PlotSpec? _pinned;
 
+    // Holds the rows of the last compile, whatever pins the layers have (design §3.5 "行を捨てる表"): each pin moves to rows it
+    // holds, and a figure's plots of the same table take the first one's.
+    private RowPin? _frame;
+
     // The pin the layers that follow share. Its counter moves only while no making of every layer reads it.
     private DataTable? _follow;
+
+    // The layers that failed over an x out of order, of a table that drops rows: the row that broke the order goes some day.
+    private bool[] _outOfOrder = [];
 
     // Each layer's own pin, or null for a layer that follows.
     private LayerPin?[] _pins = [];
 
     /// <summary>Gets the number of rows the last compile read from the spec's table, if it grows: what its frame draws.</summary>
     internal long RowsRead { get; private set; }
+
+    /// <summary>Gets the first row of the last compile: the ones before it are dropped.</summary>
+    internal long FirstRowRead => _frame?.First ?? 0;
 
     /// <summary>Gets a value indicating whether rows were committed since the last compile. Reads one count.</summary>
     internal bool HasNewRows => _source is not null && _source.Data.Length != RowsRead;
@@ -30,13 +40,29 @@ internal sealed partial class PlotPlan
     /// </summary>
     private PlotSpec PinRows(PlotSpec spec, long? rows)
     {
-        if (spec.Data?.Rows is null || spec.Layers is null)
+        if (spec.Data?.Rows is not { } table || spec.Layers is null)
         {
+            ReleasePins();
             (_source, _pinned, _follow, _pins) = (null, null, null, []);
             return spec;
         }
 
-        RowsRead = rows ?? spec.Data.Length;
+        if (_source is null || !ReferenceEquals(_source.Data, spec.Data))
+        {
+            var before = _frame;
+            _frame = rows is { } shared ? new RowPin(table, shared) : new RowPin(table);
+            before?.Release();
+        }
+        else if (rows is { } given)
+        {
+            _frame!.MoveTo(given);
+        }
+        else
+        {
+            _ = _frame!.MoveToNewest(table);
+        }
+
+        RowsRead = _frame!.Count;
         if (!ReferenceEquals(spec, _source))
         {
             Pin(spec);
@@ -53,6 +79,7 @@ internal sealed partial class PlotPlan
             if (_pins[i] is { } pin && pin.Rows < RowsRead)
             {
                 _pins[i] = new LayerPin(spec.Data, RowsRead);
+                pin.Dispose();
                 Repin(i);
             }
         }
@@ -60,9 +87,18 @@ internal sealed partial class PlotPlan
         return _pinned!;
     }
 
-    /// <summary>Returns a spec over a pin of its table at the rows there now, for a check outside a frame; another table's as it is.</summary>
-    private static PlotSpec AtOnce(PlotSpec spec) =>
-        spec.Data?.Rows is null || spec.Layers is null ? spec : Over(spec, _ => null, spec.Data.Pin(new RowCounter(spec.Data.Length)));
+    /// <summary>Lets the rows go that the plan's pins hold: the layers keep those they read (<see cref="LayerPlan.Hold"/>).</summary>
+    private void ReleasePins()
+    {
+        foreach (var pin in _pins)
+        {
+            pin?.Dispose();
+        }
+
+        (_follow?.Rows as RowPin)?.Release();
+        _frame?.Release();
+        (_pins, _follow, _frame) = ([], null, null);
+    }
 
     /// <summary>Makes the pins of a new spec: the ones of the spec before where the layer computes the same over the same columns.</summary>
     private void Pin(PlotSpec spec)
@@ -71,7 +107,8 @@ internal sealed partial class PlotPlan
         var kept = _source is { } before && ReferenceEquals(before.Data, spec.Data) && before.Layers.Count == layers.Count ? before.Layers : null;
         if (kept is null)
         {
-            _follow = spec.Data.Pin(new RowCounter(RowsRead));
+            (_follow?.Rows as RowPin)?.Release();
+            _follow = spec.Data.Pin(new RowPin(spec.Data.Rows!, RowsRead));
         }
 
         var pins = new LayerPin?[layers.Count];
@@ -93,6 +130,14 @@ internal sealed partial class PlotPlan
             }
         }
 
+        foreach (var old in _pins)
+        {
+            if (Array.IndexOf(pins, old) < 0)
+            {
+                old?.Dispose();
+            }
+        }
+
         (_source, _pins) = (spec, pins);
         _pinned = Over(spec, i => pins[i]?.Table, _follow!);
     }
@@ -109,10 +154,10 @@ internal sealed partial class PlotPlan
     /// </summary>
     private void FollowRows()
     {
-        _follow!.Rows!.Count = RowsRead;
+        ((RowPin)_follow!.Rows!).MoveTo(RowsRead);
         for (var i = 0; i < _pins.Length; i++)
         {
-            if (_pins[i] is { } pin && LayerPlan.TakesAnIndex(_source!.Layers[i]) && RowsRead <= LayerPlan.MaxElements)
+            if (_pins[i] is { } pin && LayerPlan.TakesAnIndex(_source!.Layers[i]) && _frame!.Count - _frame.First <= LayerPlan.MaxElements)
             {
                 pin.Rows = RowsRead;
             }
@@ -141,12 +186,14 @@ internal sealed partial class PlotPlan
             }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException)
             {
-                // The table does not shrink: the layer is not tried again until its spec changes.
+                // The rows there are do not become fewer: the layer is not tried again until its spec changes.
+                next.Dispose();
                 pin.Failed = long.MaxValue;
                 Fail(i, error);
                 continue;
             }
 
+            pin.Next?.Dispose();
             pin.Next = next;
             _remakes[i] = new LayersMaking(this, grown, buildFacet: false, i);
             _store.Makings.Post(_remakes[i]!);
@@ -158,6 +205,7 @@ internal sealed partial class PlotPlan
     {
         if (layer < _pins.Length && _pins[layer] is { Next: { } next } pin)
         {
+            next.Dispose();
             (pin.Failed, pin.Next) = (next.Rows, null);
         }
     }
@@ -165,11 +213,39 @@ internal sealed partial class PlotPlan
     /// <summary>Takes the pin of the layer that just replaced the drawn one into the spec the plan compiles.</summary>
     private void TakeGrowth(int layer)
     {
-        if (layer < _pins.Length && _pins[layer]?.Next is { } next)
+        if (layer < _pins.Length && _pins[layer] is { Next: { } next } pin)
         {
             _pins[layer] = next;
+            pin.Next = null;
+            pin.Dispose();
             Repin(layer);
         }
+    }
+
+    /// <summary>Notes whether a layer that failed has an x out of order, in a table that will drop the row that broke it.</summary>
+    private void NoteOrder(int layer)
+    {
+        if (_outOfOrder.Length != _failures.Length)
+        {
+            Array.Resize(ref _outOfOrder, _failures.Length);
+        }
+
+        _outOfOrder[layer] = OrderedX(layer) == false;
+    }
+
+    /// <summary>Returns whether the row went that put a failed layer's x out of order, so that the layer is made again.</summary>
+    private bool IsInOrderAgain(int layer) => layer < _outOfOrder.Length && _outOfOrder[layer] && OrderedX(layer) == true;
+
+    // Whether the x of a layer over a table that drops rows is in order, or null for any other layer.
+    private bool? OrderedX(int layer)
+    {
+        var spec = _pinned is { } pinned && layer < pinned.Layers.Count ? pinned.Layers[layer] : null;
+        if (spec is null || LayerPlan.DroppingRows(spec) is null || LayerPlan.AxisChannels(spec, ofX: true, _channels) == 0)
+        {
+            return null;
+        }
+
+        return _channels[0].Column.TryIsNonDecreasing(RowRange.All, out var nonDecreasing) && nonDecreasing;
     }
 
     private void Repin(int layer) => _pinned = WithLayer(_pinned!, layer, _pins[layer]!.Table);
@@ -194,14 +270,22 @@ internal sealed partial class PlotPlan
         FacetData.Remap(layer, r => ReferenceEquals(r.TableOrNull, data) ? new ColumnRef(pin, r.Index) : r);
 
     /// <summary>The rows one layer draws of a table that grows: a pin of its own.</summary>
-    private sealed class LayerPin(DataTable data, long rows)
+    private sealed class LayerPin : IDisposable
     {
-        public DataTable Table { get; } = data.Pin(new RowCounter(rows));
+        private readonly RowPin _rows;
+
+        public LayerPin(DataTable data, long rows)
+        {
+            _rows = new RowPin(data.Rows!, rows);
+            Table = data.Pin(_rows);
+        }
+
+        public DataTable Table { get; }
 
         public long Rows
         {
-            get => Table.Rows!.Count;
-            set => Table.Rows!.Count = value;
+            get => _rows.Count;
+            set => _rows.MoveTo(value);
         }
 
         /// <summary>Gets or sets the pin the layer being made, or standing by, was made over.</summary>
@@ -209,5 +293,13 @@ internal sealed partial class PlotPlan
 
         /// <summary>Gets or sets the rows the last making failed for, or -1.</summary>
         public long Failed { get; set; } = -1;
+
+        /// <summary>Lets the rows go that this pin and the one after it hold.</summary>
+        public void Dispose()
+        {
+            _rows.Release();
+            Next?.Dispose();
+            Next = null;
+        }
     }
 }

@@ -40,6 +40,12 @@ internal abstract class LayerPlan
     /// <summary>The most points a density is drawn at (design §4.1, row G5c): a grid of 4,096 is about 1.7e7 products a group.</summary>
     public const int MaxDensityPoints = 4_096;
 
+    private readonly RowRange _rows;
+
+    // The counter of the layer's table when that drops rows, or null.
+    private readonly RowCounter? _dropping;
+
+    private RowPin? _held;
     private Column[] _columns = [];
     private LayerSpec _spec;
 
@@ -53,10 +59,13 @@ internal abstract class LayerPlan
     /// Initializes a new instance of the <see cref="LayerPlan"/> class over a run of its columns' rows (row G7c): the series
     /// of one category.
     /// </summary>
-    protected LayerPlan(LayerSpec spec, RowRange rows) => (_spec, Rows) = (spec, rows);
+    protected LayerPlan(LayerSpec spec, RowRange rows) => (_spec, _rows, _dropping) = (spec, rows, DroppingRows(spec));
 
-    /// <summary>Gets the rows the layer draws: all of them, or the run of one category (design §5.5.3, row G7c).</summary>
-    public RowRange Rows { get; }
+    /// <summary>
+    /// Gets the rows the layer draws: all of them, or the run of one category (design §5.5.3, row G7c). Of a table that drops
+    /// rows (design §3.5), those it keeps at the pin the layer reads, which move with it.
+    /// </summary>
+    public RowRange Rows => _dropping is { First: > 0 and var first } ? new RowRange(Math.Max(_rows.Start, first), _rows.End) : _rows;
 
     /// <summary>Gets the number of times a column's range over the layer's run was read, not taken from the kept ones. Tests only.</summary>
     public int RunRangeReads { get; private set; }
@@ -155,7 +164,7 @@ internal abstract class LayerPlan
     /// marks the layer before it maps the layer's columns onto a panel's gathered ones, which are shorter.
     /// </summary>
     public static LayerSpec Marked(LayerSpec spec, bool isPolar) =>
-        !spec.Indexed && (spec is PointLayerSpec point ? point.X.Column.Length > MaxElements : !isPolar && IndexesElements(spec))
+        !spec.Indexed && (spec is PointLayerSpec point ? point.X.Column.RowCount > MaxElements : !isPolar && IndexesElements(spec))
             ? spec with
             {
                 Indexed = true,
@@ -191,7 +200,7 @@ internal abstract class LayerPlan
     }
 
     // The rows of a layer that draws an element a row, or 0 for any other.
-    private static long ElementRows(LayerSpec spec) => ElementColumn(spec)?.Length ?? 0;
+    private static long ElementRows(LayerSpec spec) => ElementColumn(spec)?.RowCount ?? 0;
 
     // A column of a layer that draws an element a row, or null for any other.
     private static Column? ElementColumn(LayerSpec spec) =>
@@ -206,10 +215,10 @@ internal abstract class LayerPlan
         : null;
 
     private static LayerPlan CreateMarked(LayerSpec spec, PlanBuild build, RowRange rows, StatSource? source) =>
-        spec.Stat is not null ? new StatPlan(spec, build, rows, source)
+        spec.Stat is not null ? new StatPlan(spec, build, KeptNow(spec, rows), source)
         : Stacks(PositionOf(spec))
             ? spec is BarLayerSpec { X.Column: CategoricalColumn } bar ? new StackedCategoryBarPlan(bar, rows)
-                : new StackedSeriesPlan(spec, build, rows)
+                : new StackedSeriesPlan(spec, build, KeptNow(spec, rows))
         : GroupPlan.GroupOf(spec) is not null ? new GroupPlan(spec, build, rows)
         : SplitPlan.Splits(spec) ? new SplitPlan(spec, build, rows)
         : CreateGeom(spec, build, rows);
@@ -220,7 +229,7 @@ internal abstract class LayerPlan
         {
             LineLayerSpec { Z: not null } line => new Line3DPlan(line, rows),
             PointLayerSpec { Z: not null } point => new Point3DPlan(point, rows),
-            { Indexed: true } and not PointLayerSpec => new IndexedElementPlan(spec, build, rows),
+            { Indexed: true } and not PointLayerSpec => new IndexedElementPlan(spec, build, KeptNow(spec, rows)),
             LineLayerSpec { X.Column: CategoricalColumn } line => new CategoryLinePlan(line, rows),
             LineLayerSpec line => new LinePlan(line, build, rows),
             StepLayerSpec { X.Column: CategoricalColumn } step => new CategoryLinePlan(step, rows),
@@ -235,7 +244,7 @@ internal abstract class LayerPlan
             RuleLayerSpec rule => new RulePlan(rule, rows),
             RectLayerSpec rect => new RectPlan(rect, rows),
             SegmentLayerSpec segment => new SegmentPlan(segment, rows),
-            PointLayerSpec { Indexed: true } point => new IndexedPointPlan(point, build, rows),
+            PointLayerSpec { Indexed: true } point => new IndexedPointPlan(point, build, KeptNow(spec, rows)),
             PointLayerSpec point => new PointPlan(point, rows),
             TextLayerSpec text => new TextPlan(text, rows),
             ImageLayerSpec image => new ImagePlan(image, build),
@@ -497,10 +506,10 @@ internal abstract class LayerPlan
         }
 
         CheckReference(data, z, index, "z channel");
-        if (z.Column.Length > MaxElements)
+        if (z.Column.RowCount > MaxElements)
         {
             throw new ArgumentException(
-                $"Layer {index} has {z.Column.Length} rows and a Z; a layer in three dimensions has at most {MaxElements} (design §13.2). Row {(layer is PointLayerSpec ? "K2 draws larger point layers" : "K3 draws larger line layers")}."
+                $"Layer {index} has {z.Column.RowCount} rows and a Z; a layer in three dimensions has at most {MaxElements} (design §13.2). Row {(layer is PointLayerSpec ? "K2 draws larger point layers" : "K3 draws larger line layers")}."
             );
         }
     }
@@ -1479,6 +1488,49 @@ internal abstract class LayerPlan
     public virtual void Release() { }
 
     /// <summary>
+    /// Keeps the rows the layer reads until <see cref="End"/>, whatever pin its plan takes next (design §3.5): the plan calls
+    /// it once for a layer it made.
+    /// </summary>
+    internal void Hold()
+    {
+        _held = _dropping as RowPin;
+        _held?.Retain();
+    }
+
+    /// <summary>
+    /// Ends a layer its plan made: frees it (<see cref="Release"/>), which waits for the work that reads its columns, and only
+    /// then lets their rows go.
+    /// </summary>
+    internal void End()
+    {
+        Release();
+        _held?.Release();
+        _held = null;
+    }
+
+    /// <summary>Returns the counter of the rows a layer reads when its table drops rows, or null.</summary>
+    internal static RowCounter? DroppingRows(LayerSpec spec) => GrowingRows(spec) is { Kept: not null } rows ? rows : null;
+
+    /// <summary>Returns the counter of the rows a layer reads when its table grows, or null.</summary>
+    internal static RowCounter? GrowingRows(LayerSpec spec)
+    {
+        var channels = new ColumnRef[2];
+        if (AxisChannels(spec, ofX: true, channels) == 0 && AxisChannels(spec, ofX: false, channels) == 0)
+        {
+            return null;
+        }
+
+        return channels[0].Column.Rows;
+    }
+
+    /// <summary>
+    /// Returns a run of a layer's rows without those its table dropped, as fixed rows: for a layer that computes over all its
+    /// rows at once, and so reads a pin that does not move.
+    /// </summary>
+    private static RowRange KeptNow(LayerSpec spec, RowRange rows) =>
+        DroppingRows(spec) is { First: > 0 and var first } counter ? new RowRange(Math.Max(rows.Start, first), rows.EndIn(counter.Count)) : rows;
+
+    /// <summary>
     /// Returns the part of an element's span of pixels its dodged place draws (design §4.1, row G5a): the span split into
     /// <see cref="DodgeSlot"/>'s count of places, this one's, less its padding, half on each side. Without a place, the span.
     /// </summary>
@@ -1761,7 +1813,7 @@ internal abstract class LayerPlan
     {
         // The rows before a split: a layer split into many small parts would map every row each frame (design §5.5.2). A
         // layer of any number of rows past 131,072 is drawn from its indexes (row R3b1).
-        var rows = point.X.Column.Length;
+        var rows = point.X.Column.RowCount;
         if (coord is PolarCoordSpec && rows > PlotPlan.MaxPolarPoints)
         {
             throw new InvalidOperationException(
@@ -2615,7 +2667,7 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     /// a buffer kept from frame to frame (row I2c): element <paramref name="first"/> + i at i, which the layer's hit test reads
     /// after. A part of a split layer over a run of the layer's rows maps only its run (Issue #459).
     /// </summary>
-    public ReadOnlySpan<double> ElementPixelsInto(Column column, bool ofX, ref double[] pixels, int first, int length)
+    public ReadOnlySpan<double> ElementPixelsInto(Column column, bool ofX, ref double[] pixels, long first, int length)
     {
         Ensure(ref pixels, length);
         Ensure(ref _values, length);
@@ -2631,7 +2683,7 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     /// from <paramref name="first"/>, into a buffer kept from frame to frame (row R3e1, Issue #504 Decision 10): row
     /// <paramref name="first"/> + i at i, NaN for a missing category or an x that is not a band.
     /// </summary>
-    public ReadOnlySpan<double> BandMiddlesInto(CategoricalColumn column, ref double[] pixels, int first, int length)
+    public ReadOnlySpan<double> BandMiddlesInto(CategoricalColumn column, ref double[] pixels, long first, int length)
     {
         Ensure(ref pixels, length);
         var mapped = pixels.AsSpan(0, length);
@@ -2659,7 +2711,7 @@ internal sealed class RecordContext(PlotGuides guides, M4Batch batch, RenderList
     /// one of four buffers kept from frame to frame (a segment's and a text's columns, design §5.5.3): element
     /// <paramref name="first"/> + i at i. A part of a split layer maps only its run (Issue #459).
     /// </summary>
-    public ReadOnlySpan<double> ElementPixels(Column column, bool ofX, int slot, int first, int length) =>
+    public ReadOnlySpan<double> ElementPixels(Column column, bool ofX, int slot, long first, int length) =>
         ElementPixelsInto(column, ofX, ref _elements[slot], first, length);
 
     /// <summary>

@@ -41,7 +41,7 @@ internal sealed class PanelSpace3D(PlotWorkerPool pool)
     /// <param name="length">The run's number of rows.</param>
     /// <param name="rows">Each point's row, from 0 at <paramref name="first"/>.</param>
     /// <returns>The points, as the 3-component commands take them. The caller may write over them.</returns>
-    public Span<Vector3> Points(Column x, Column y, Column z, int first, int length, out ReadOnlySpan<int> rows)
+    public Span<Vector3> Points(Column x, Column y, Column z, long first, int length, out ReadOnlySpan<int> rows)
     {
         Read(x, y, z, first, length, length);
         var count = _clip.Points(_xs.AsSpan(0, length), _ys.AsSpan(0, length), _zs.AsSpan(0, length), _points, _rows);
@@ -56,7 +56,7 @@ internal sealed class PanelSpace3D(PlotWorkerPool pool)
     /// <param name="first">The run's first row.</param>
     /// <param name="length">The run's number of rows.</param>
     /// <returns>The vertices, as <c>DrawPolyline3D</c> takes them.</returns>
-    private ReadOnlySpan<Vector3> Polyline(Column x, Column y, Column z, int first, int length)
+    private ReadOnlySpan<Vector3> Polyline(Column x, Column y, Column z, long first, int length)
     {
         Read(x, y, z, first, length, length * BoxClip3D.VerticesPerRow);
         var count = _clip.Polyline(_xs.AsSpan(0, length), _ys.AsSpan(0, length), _zs.AsSpan(0, length), _points, _rows);
@@ -72,7 +72,7 @@ internal sealed class PanelSpace3D(PlotWorkerPool pool)
     /// <param name="first">The run's first row.</param>
     /// <param name="length">The run's number of rows.</param>
     /// <param name="style">The stroke, in physical pixels.</param>
-    public void RecordLine(RenderList list, ReadOnlySpan<Column> columns, int first, int length, in LineStyle style)
+    public void RecordLine(RenderList list, ReadOnlySpan<Column> columns, long first, int length, in LineStyle style)
     {
         if (length >= LineJobs3D.LeastRows && RenderList.IsSolid(style))
         {
@@ -83,7 +83,7 @@ internal sealed class PanelSpace3D(PlotWorkerPool pool)
         list.DrawPolyline3D(Polyline(columns[0], columns[1], columns[2], first, length), style, DepthMode.TestWrite);
     }
 
-    private void Read(Column x, Column y, Column z, int first, int length, int vertices)
+    private void Read(Column x, Column y, Column z, long first, int length, int vertices)
     {
         // Grown to the length asked for, not doubled: a layer has at most 131,072 rows, and its rows change with its data only.
         if (_xs.Length < length)

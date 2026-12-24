@@ -139,6 +139,11 @@ internal sealed partial class PlotPlan
         var frames = _panels[panel].Frames;
         var layerSpec = spec.Layers[layer];
         var query = new SelectionQuery(selection, layerSpec.SecondaryX ? frames.X2 : frames.X, layerSpec.SecondaryY ? frames.Y2 : frames.Y, pool);
+        if (LayerPlan.GrowingRows(_panels[panel].Layers[layer].Spec) is RowPin pin)
+        {
+            return SelectHeld(_panels[panel].Layers[layer], query, new RowPin(pin, pin.Count));
+        }
+
         var answer = _panels[panel].Layers[layer].SelectRows(query);
         if (_panels[panel].Data is { Map: not null } data && _facet is { } facet && !FacetData.Rowless(layerSpec))
         {
@@ -146,6 +151,15 @@ internal sealed partial class PlotPlan
         }
 
         return answer;
+    }
+
+    /// <summary>Returns a layer's answer, holding the rows it reads until it is there: the plan's frames move on meanwhile (design §3.5).</summary>
+    private static async ValueTask<RowSelection> SelectHeld(LayerPlan layer, SelectionQuery query, RowPin rows)
+    {
+        using (rows)
+        {
+            return await layer.SelectRows(query).ConfigureAwait(false);
+        }
     }
 
     /// <summary>

@@ -351,7 +351,7 @@ internal sealed class BarPlan : LayerPlan
             return uniform.Step * 0.9;
         }
 
-        return x.TryGetRange(out var min, out var max) ? DefaultWidth(min.Value, max.Value, x.Length) : 0.9;
+        return x.TryGetRange(out var min, out var max) ? DefaultWidth(min.Value, max.Value, x.RowCount) : 0.9;
     }
 
     /// <summary>Returns the default width of a stored X of a range and a number of rows: 0.9 times its mean spacing, or 0.9.</summary>
@@ -1045,6 +1045,7 @@ internal sealed class RectPlan : LayerPlan
     private double[] _y1 = [];
     private Column[] _corners = [];
     private long _mapped;
+    private long _first;
 
     public RectPlan(RectLayerSpec spec, RowRange rows)
         : base(spec, rows) => SetColumns(AndColors(spec.XMin.Column, spec.XMax.Column, spec.YMin.Column, spec.YMax.Column));
@@ -1055,7 +1056,7 @@ internal sealed class RectPlan : LayerPlan
         if (_mapped > 0)
         {
             var count = (int)_mapped;
-            scan.Rects(_x0.AsSpan(0, count), _x1.AsSpan(0, count), _y0.AsSpan(0, count), _y1.AsSpan(0, count), Rows.Start, _corners);
+            scan.Rects(_x0.AsSpan(0, count), _x1.AsSpan(0, count), _y0.AsSpan(0, count), _y1.AsSpan(0, count), _first, _corners);
         }
     }
 
@@ -1079,8 +1080,8 @@ internal sealed class RectPlan : LayerPlan
         var rect = (RectLayerSpec)Spec;
 
         // The part's own rows: a part over a run of the layer's columns maps its run, not the whole (Issue #459).
-        var start = (int)Rows.Start;
-        var length = Math.Max(0, (int)Rows.EndIn(rect.XMin.Column.Length) - start);
+        var start = Rows.Start;
+        var length = (int)Math.Max(0, Rows.EndIn(rect.XMin.Column.Length) - start);
         var xs0 = context.ElementPixelsInto(rect.XMin.Column, ofX: true, ref _x0, start, length);
         var xs1 = context.ElementPixelsInto(rect.XMax.Column, ofX: true, ref _x1, start, length);
         var ys0 = context.ElementPixelsInto(rect.YMin.Column, ofX: false, ref _y0, start, length);
@@ -1090,7 +1091,7 @@ internal sealed class RectPlan : LayerPlan
             _corners = [rect.XMin.Column, rect.XMax.Column, rect.YMin.Column, rect.YMax.Column];
         }
 
-        _mapped = length;
+        (_first, _mapped) = (start, length);
         for (var j = 0; j < length; j++)
         {
             var i = start + j;
@@ -1139,8 +1140,8 @@ internal sealed class SegmentPlan : LayerPlan
         var segment = (SegmentLayerSpec)Spec;
 
         // A part of a split layer maps its run of rows alone (Issue #459): element i of the buffers is row start + i.
-        var start = (int)Rows.Start;
-        var length = Math.Max(0, (int)Rows.EndIn(segment.X.Column.Length) - start);
+        var start = Rows.Start;
+        var length = (int)Math.Max(0, Rows.EndIn(segment.X.Column.Length) - start);
         MappedRows = length;
         var xs0 = context.ElementPixels(segment.X.Column, ofX: true, 0, start, length);
         var ys0 = context.ElementPixels(segment.Y.Column, ofX: false, 1, start, length);
@@ -1237,6 +1238,7 @@ internal sealed class PointPlan : LayerPlan
     private double[] _x = [];
     private double[] _y = [];
     private long _mapped;
+    private long _first;
     private double _radius;
 
     // The radius of each point of the last recording in physical pixels, as _x, when the layer has a SizeBy; else empty.
@@ -1257,7 +1259,7 @@ internal sealed class PointPlan : LayerPlan
             scan.Points(
                 _x.AsSpan(0, count),
                 _y.AsSpan(0, count),
-                Rows.Start,
+                _first,
                 Columns[0],
                 Columns[1],
                 _radius,
@@ -1299,38 +1301,38 @@ internal sealed class PointPlan : LayerPlan
 
         // The part's own rows: a part over a run of the layer's columns maps its run, not the whole (Issue #459). The
         // buffers' index 0 is the run's first row.
-        var start = (int)Rows.Start;
-        var end = Math.Max(start, (int)Rows.EndIn(point.X.Column.Length));
+        var start = Rows.Start;
+        var length = (int)Math.Max(0, Rows.EndIn(point.X.Column.Length) - start);
 
         // Over categories, a point stands at the middle of its category's band (row R3e1, Issue #504 Decision 10).
         var xs = point.X.Column is CategoricalColumn categories
-            ? context.BandMiddlesInto(categories, ref _x, start, end - start)
-            : context.ElementPixelsInto(point.X.Column, ofX: true, ref _x, start, end - start);
-        var ys = context.ElementPixelsInto(point.Y.Column, ofX: false, ref _y, start, end - start);
-        _mapped = end - start;
+            ? context.BandMiddlesInto(categories, ref _x, start, length)
+            : context.ElementPixelsInto(point.X.Column, ofX: true, ref _x, start, length);
+        var ys = context.ElementPixelsInto(point.Y.Column, ofX: false, ref _y, start, length);
+        (_first, _mapped) = (start, length);
         _radius = point.Size * context.Scale / 2;
-        if (end <= start)
+        if (length == 0)
         {
             return;
         }
 
-        var centers = context.Points(end - start)[..(end - start)];
+        var centers = context.Points(length)[..length];
         var style = new MarkerStyle(Faded(point.Color ?? SeriesColor, point.Opacity), point.Size, point.Shape);
         _sized = point.SizeBy is not null;
         if (_sized || point.ShapeBy is not null)
         {
             // The reach of the hit test's first cut is the largest radius drawn.
             _radius = _sized ? 0 : _radius;
-            RecordLooks(context, point, centers, xs, ys, start, end, style);
+            RecordLooks(context, point, centers, xs, ys, start, style);
             return;
         }
 
         if (ElementColors is not { } values)
         {
             // A point that does not map is NaN, which the list passes.
-            for (var i = start; i < end; i++)
+            for (var i = 0; i < length; i++)
             {
-                centers[i - start] = new Vector2((float)xs[i - start], (float)ys[i - start]);
+                centers[i] = new Vector2((float)xs[i], (float)ys[i]);
             }
 
             if (context.Highlight == 0)
@@ -1340,7 +1342,7 @@ internal sealed class PointPlan : LayerPlan
             }
 
             // A selection's highlight: each point in the layer's color, faded outside the selection's region.
-            var looks = context.MarkerColors(end - start);
+            var looks = context.MarkerColors(length);
             for (var i = 0; i < looks.Length; i++)
             {
                 looks[i] = Look(context, centers[i], point.Color ?? SeriesColor, point.Opacity);
@@ -1351,20 +1353,20 @@ internal sealed class PointPlan : LayerPlan
         }
 
         // A point whose color value is NaN draws nothing (design §4.1): it is left out.
-        var colors = context.MarkerColors(end - start);
+        var colors = context.MarkerColors(length);
         var count = 0;
-        for (var i = start; i < end; i++)
+        for (var i = 0; i < length; i++)
         {
-            if (ElementColor(values, i) is { } color)
+            if (ElementColor(values, start + i) is { } color)
             {
-                centers[count] = new Vector2((float)xs[i - start], (float)ys[i - start]);
+                centers[count] = new Vector2((float)xs[i], (float)ys[i]);
                 colors[count] = Look(context, centers[count], color, point.Opacity);
                 count++;
             }
             else
             {
                 // Not drawn, so not hit either (design §6.3): the hit test passes a point whose pixel is NaN.
-                _x[i - start] = double.NaN;
+                _x[i] = double.NaN;
             }
         }
 
@@ -1382,12 +1384,11 @@ internal sealed class PointPlan : LayerPlan
         Span<Vector2> centers,
         ReadOnlySpan<double> xs,
         ReadOnlySpan<double> ys,
-        int start,
-        int end,
+        long start,
         in MarkerStyle style
     )
     {
-        var length = end - start;
+        var length = xs.Length;
         var values = ElementColors;
         var sizeBy = point.SizeBy?.Column;
         var shapeBy = point.ShapeBy?.Column as CategoricalColumn;
@@ -1418,21 +1419,21 @@ internal sealed class PointPlan : LayerPlan
         }
 
         var count = 0;
-        for (var i = start; i < end; i++)
+        for (var i = 0; i < length; i++)
         {
-            var color = values is null ? default(Color?) : ElementColor(values, i);
-            var size = sizeBy is null ? 0 : (float)diameters[i - start];
+            var color = values is null ? default(Color?) : ElementColor(values, start + i);
+            var size = sizeBy is null ? 0 : (float)diameters[i];
 
             // A missing category has no shape: the point is not drawn, as one of a NaN size (design §5.5.2, PR #457's review).
-            var code = shapeBy is null ? 0 : shapeBy.GetCode(i);
+            var code = shapeBy is null ? 0 : shapeBy.GetCode(start + i);
             if ((values is not null && color is null) || float.IsNaN(size) || code < 0)
             {
                 // Not drawn, so not hit either (design §6.3): the hit test passes a point whose pixel is NaN.
-                _x[i - start] = double.NaN;
+                _x[i] = double.NaN;
                 continue;
             }
 
-            centers[count] = new Vector2((float)xs[i - start], (float)ys[i - start]);
+            centers[count] = new Vector2((float)xs[i], (float)ys[i]);
             if (!colors.IsEmpty)
             {
                 colors[count] = Look(context, centers[count], color ?? point.Color ?? SeriesColor, point.Opacity);
@@ -1440,7 +1441,7 @@ internal sealed class PointPlan : LayerPlan
 
             if (sizeBy is not null)
             {
-                (sizes[count], _radii[i - start]) = (size, size / 2);
+                (sizes[count], _radii[i]) = (size, size / 2);
                 _radius = Math.Max(_radius, size / 2);
             }
 

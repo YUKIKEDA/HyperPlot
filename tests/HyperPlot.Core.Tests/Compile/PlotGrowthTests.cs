@@ -759,11 +759,11 @@ public sealed class PlotGrowthTests
         Assert.Equal((whole.Panels[0].LearnedX, whole.Panels[0].LearnedY), (drawn.Panels[0].LearnedX, drawn.Panels[0].LearnedY));
     }
 
-    private static (long Line, long Layer) Rows(PlotEngine engine) =>
+    internal static (long Line, long Layer) Rows(PlotEngine engine) =>
         (engine.Plan!.Layers[0].Columns[0].Length, engine.Plan.Layers[1].Columns[0].Length);
 
     // The points of the pages that are there: a run without a slot, or without one for its codes, draws nothing.
-    private static long Points(RenderList list)
+    internal static long Points(RenderList list)
     {
         var points = 0L;
         foreach (ref readonly var run in list.ResidentRuns)
@@ -774,7 +774,7 @@ public sealed class PlotGrowthTests
         return points;
     }
 
-    private static void Settle(PlotEngine engine, Action? after = null) =>
+    internal static void Settle(PlotEngine engine, Action? after = null) =>
         Eventually.True(
             () =>
             {
@@ -786,13 +786,13 @@ public sealed class PlotGrowthTests
             "a frame that is not provisional"
         );
 
-    private static PlotSpec Lines(DataTable table)
+    internal static PlotSpec Lines(DataTable table)
     {
         var (t, a, b) = (table.Col<double>("t"), table.Col<float>("a"), table.Col<float>("b"));
         return Plot.Create(table).Theme(TestPlans.Bare).Line(t, a).Step(t, b).Area(t, a).Build();
     }
 
-    private static PlotSpec Beside(DataTable table, string geom)
+    internal static PlotSpec Beside(DataTable table, string geom)
     {
         var line = Plot.Create(table).Theme(TestPlans.Bare).Line(table.Col<double>("t"), table.Col<float>("a")).Build();
         return line with
@@ -802,7 +802,7 @@ public sealed class PlotGrowthTests
         };
     }
 
-    private static PlotSpec Spec(DataTable table, string geom, bool stored)
+    internal static PlotSpec Spec(DataTable table, string geom, bool stored)
     {
         var x = table.Col<double>(stored ? "t" : "x");
         var (a, b) = (table.Col<float>("a"), table.Col<float>("b"));
@@ -860,7 +860,7 @@ public sealed class PlotGrowthTests
     }
 
     /// <summary>The rows of the tests: x evenly spaced, t with uneven steps and repeats, a and b waves of other periods.</summary>
-    private sealed class Data
+    internal sealed class Data
     {
         public static readonly string[] Names = ["a", "b"];
         private readonly double[] _t;
@@ -886,9 +886,16 @@ public sealed class PlotGrowthTests
 
         public int Length => _t.Length;
 
-        public static AppendableTable Create(bool stored)
+        public ReadOnlySpan<double> T => _t;
+
+        public ReadOnlySpan<float> A => _a;
+
+        public ReadOnlySpan<float> B => _b;
+
+        public static AppendableTable Create(bool stored, long keep = long.MaxValue)
         {
             var builder = AppendableTable.Create().AddUniform("x", 0, 0.5);
+            builder = keep == long.MaxValue ? builder : builder.KeepLatest(keep);
             return (stored ? builder.Add<double>("t") : builder).Add<float>("a").Add<float>("b").Build();
         }
 
@@ -907,12 +914,12 @@ public sealed class PlotGrowthTests
             batch.Commit();
         }
 
-        /// <summary>Returns a table built whole of the first rows, over arrays of its own.</summary>
-        public DataTable Whole(int rows, bool stored)
+        /// <summary>Returns a table built whole of the rows up to a count, from a first one on, over arrays of its own.</summary>
+        public DataTable Whole(int rows, bool stored, int first = 0)
         {
-            var builder = DataTable.Create().Add("x", Column.Uniform(0, 0.5, rows));
-            builder = stored ? builder.Add("t", Column.Wrap(_t[..rows])) : builder;
-            return builder.Add("a", Column.Wrap(_a[..rows])).Add("b", Column.Wrap(_b[..rows])).Build();
+            var builder = DataTable.Create().Add("x", Column.Uniform(first * 0.5, 0.5, rows - first));
+            builder = stored ? builder.Add("t", Column.Wrap(_t[first..rows])) : builder;
+            return builder.Add("a", Column.Wrap(_a[first..rows])).Add("b", Column.Wrap(_b[first..rows])).Build();
         }
     }
 }

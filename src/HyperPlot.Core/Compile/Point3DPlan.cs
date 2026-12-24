@@ -52,7 +52,7 @@ internal sealed class Point3DPlan : SpacePlan3D
         PointLayerSpec point,
         Span<Vector3> points,
         ReadOnlySpan<int> rows,
-        int first,
+        long first,
         int length,
         in MarkerStyle style
     )

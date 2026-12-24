@@ -1602,6 +1602,7 @@ public sealed partial class PlotEngine : IDisposable
                 SetSelection(k, null, linked: true);
             }
 
+            DropPoints(k, plan.FirstRowRead);
             animating |= state.Animating;
         }
 
@@ -1654,6 +1655,46 @@ public sealed partial class PlotEngine : IDisposable
                 ClearHover(request: false);
             }
         }
+    }
+
+    /// <summary>
+    /// Takes the points out of a plot's selection whose rows the table dropped (design §6.4 "行を捨てる表"), and tells
+    /// <see cref="SelectionChanged"/>; the last one takes the selection with it. Allocates only when a point goes.
+    /// </summary>
+    private void DropPoints(int plot, long firstRow)
+    {
+        if (firstRow == 0 || plot >= _selections.Length || _selections[plot] is not { Kind: SelectionKind.Points } selection)
+        {
+            return;
+        }
+
+        var points = selection.Points.Span;
+        var kept = 0;
+        foreach (ref readonly var point in points)
+        {
+            kept += IsKept(point) ? 1 : 0;
+        }
+
+        if (kept == points.Length)
+        {
+            return;
+        }
+
+        var left = new SeriesHit[kept];
+        var at = 0;
+        foreach (ref readonly var point in points)
+        {
+            if (IsKept(point))
+            {
+                left[at++] = point;
+            }
+        }
+
+        // As a drop is, it is not copied to the plots a link joins.
+        SetSelection(plot, kept == 0 ? null : Selection2D.OfPoints(selection.Panel, left), linked: true);
+
+        // A row of a stat's or a stack's own table is not the table's.
+        bool IsKept(in SeriesHit point) => point.Derived || point.Row >= firstRow;
     }
 
     /// <summary>

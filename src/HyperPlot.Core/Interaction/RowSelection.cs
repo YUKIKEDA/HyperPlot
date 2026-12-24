@@ -14,14 +14,17 @@ public sealed class RowSelection
     private readonly ulong[]? _bits;
     private readonly long _length;
 
-    private RowSelection(long[] starts, long[] ends, ulong[]? bits, long length, long count, bool derived)
+    // The row of the first bit: a table that drops rows has none for the rows long gone.
+    private readonly long _firstRow;
+
+    private RowSelection(long[] starts, long[] ends, ulong[]? bits, long firstRow, long length, long count, bool derived)
     {
-        (_starts, _ends, _bits, _length) = (starts, ends, bits, length);
+        (_starts, _ends, _bits, _firstRow, _length) = (starts, ends, bits, firstRow, length);
         (Count, Derived) = (count, derived);
     }
 
     /// <summary>Gets an empty set: a layer that answers no selection (a rule, a segment, a text).</summary>
-    public static RowSelection Empty { get; } = new([], [], null, 0, 0, derived: false);
+    public static RowSelection Empty { get; } = new([], [], null, 0, 0, 0, derived: false);
 
     /// <summary>Gets the number of rows.</summary>
     public long Count { get; }
@@ -42,7 +45,7 @@ public sealed class RowSelection
     {
         if (_bits is { } bits)
         {
-            return row >= 0 && row < _length && (bits[row >> 6] & (1UL << (int)(row & 63))) != 0;
+            return row >= _firstRow && row < _length && IsSet(bits, row);
         }
 
         var at = Array.BinarySearch(_starts, row);
@@ -65,9 +68,9 @@ public sealed class RowSelection
         }
 
         var start = -1L;
-        for (long row = 0; row < _length; row++)
+        for (var row = _firstRow; row < _length; row++)
         {
-            var on = (_bits[row >> 6] & (1UL << (int)(row & 63))) != 0;
+            var on = IsSet(_bits, row);
             if (on && start < 0)
             {
                 start = row;
@@ -111,7 +114,7 @@ public sealed class RowSelection
             count += ends[i] - starts[i];
         }
 
-        return new(starts, ends, null, 0, count, derived);
+        return new(starts, ends, null, 0, 0, count, derived);
     }
 
     /// <summary>Returns a set of rows given one by one: sorted, without repeats.</summary>
@@ -135,8 +138,11 @@ public sealed class RowSelection
         return OfRanges([.. starts], [.. ends], derived);
     }
 
-    /// <summary>Returns a set of a bit a row over rows [0, length).</summary>
-    internal static RowSelection OfBits(ulong[] bits, long length, bool derived)
+    /// <summary>Returns the first row of a set of bits for rows from a row on: a multiple of 64 at or before it.</summary>
+    internal static long FirstRowOfBits(long start) => start & ~63L;
+
+    /// <summary>Returns a set of a bit a row over rows [firstRow, length), where the first row is a multiple of 64.</summary>
+    internal static RowSelection OfBits(ulong[] bits, long length, bool derived, long firstRow = 0)
     {
         var count = 0L;
         foreach (var word in bits)
@@ -144,6 +150,8 @@ public sealed class RowSelection
             count += BitOperations.PopCount(word);
         }
 
-        return new([], [], bits, length, count, derived);
+        return new([], [], bits, firstRow, length, count, derived);
     }
+
+    private bool IsSet(ulong[] bits, long row) => (bits[(row - _firstRow) >> 6] & (1UL << (int)(row & 63))) != 0;
 }

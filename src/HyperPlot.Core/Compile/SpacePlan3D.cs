@@ -14,10 +14,10 @@ internal abstract class SpacePlan3D(LayerSpec spec, RowRange rows) : LayerPlan(s
     public sealed override void AddRangesZ(RangeSink sink, DataTable data) => AddValues(sink, Channels.Z, data);
 
     /// <summary>Returns the layer's own rows: a part of a layer reads its run, not the whole (Issue #459).</summary>
-    protected (int First, int Length) Run()
+    protected (long First, int Length) Run()
     {
-        var first = (int)Rows.Start;
-        return (first, Math.Max(0, (int)Rows.EndIn(Channels.X.Column.Length) - first));
+        var first = Rows.Start;
+        return (first, (int)Math.Max(0, Rows.EndIn(Channels.X.Column.Length) - first));
     }
 
     private void AddValues(RangeSink sink, ColumnRef channel, DataTable data)

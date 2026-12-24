@@ -93,6 +93,7 @@ internal abstract class Making
         }
         finally
         {
+            End();
             Volatile.Write(ref _done, 1);
             if (Volatile.Read(ref _abandoned) != 0)
             {
@@ -113,6 +114,9 @@ internal abstract class Making
 
     /// <summary>The work: may wait for the workers; touches no state of the plan's but what it was given.</summary>
     protected abstract void Work();
+
+    /// <summary>Lets go what the making holds for its work: called once, after the work, or in its place when it was given up before it ran.</summary>
+    protected virtual void End() { }
 
     /// <summary>Frees what the work made, for a plan that did not take it.</summary>
     protected abstract void Free();
