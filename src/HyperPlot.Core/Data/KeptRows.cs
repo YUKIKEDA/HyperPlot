@@ -112,11 +112,9 @@ internal sealed class KeptRows(long capacity)
     }
 
     /// <summary>The readers of one chunk of rows, in every column of the table.</summary>
-    private sealed class Group(int index) : IChunkOfRows
+    private sealed class Group(int index) : ChunkOfRows(index)
     {
         private int _readers;
-
-        public int Index => index;
 
         public bool TryHold()
         {

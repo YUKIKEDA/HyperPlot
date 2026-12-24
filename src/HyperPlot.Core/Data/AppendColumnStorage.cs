@@ -477,11 +477,9 @@ internal sealed unsafe class AppendColumnStorage<T>(KeptRows? kept = null) : Col
     }
 
     /// <summary>One chunk: its values and its buckets, in native memory of a whole chunk's size, and what was found about its rows.</summary>
-    private sealed class Chunk(int index, Memory memory) : IChunkOfRows
+    private sealed class Chunk(int index, Memory memory) : ChunkOfRows(index)
     {
         private int _disorder = Ordered;
-
-        public int Index => index;
 
         public nint Values { get; private set; } = memory.Values;
 

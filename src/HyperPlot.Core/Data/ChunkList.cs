@@ -1,10 +1,13 @@
+using System.Runtime.CompilerServices;
+
 namespace HyperPlot;
 
-/// <summary>What has the number of a chunk of a table's rows (design §3.5).</summary>
-internal interface IChunkOfRows
+/// <summary>What has the number of a chunk of a table's rows (design §3.5), counted from the table's first row ever.</summary>
+/// <remarks>A class, not an interface: a frame reads the number with each value it looks up, which must not be a dispatched call.</remarks>
+internal abstract class ChunkOfRows(int index)
 {
-    /// <summary>Gets the chunk's number, counted from the table's first row ever.</summary>
-    int Index { get; }
+    /// <summary>Gets the chunk's number.</summary>
+    public int Index { get; } = index;
 }
 
 /// <summary>
@@ -14,14 +17,15 @@ internal interface IChunkOfRows
 internal static class ChunkList
 {
     /// <summary>Returns the position of a chunk in a list, or -1. Reads two items when the chunk is one of a table's newest rows.</summary>
-    public static int Find<T>(T[] chunks, int index)
-        where T : IChunkOfRows
-    {
-        if ((uint)index < (uint)chunks.Length && chunks[index].Index == index)
-        {
-            return index;
-        }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int Find(ChunkOfRows[] chunks, int index) =>
+        (uint)index < (uint)chunks.Length && chunks[index].Index == index ? index : FindMoved(chunks, index);
 
+    /// <summary>Returns a list without the item at a position.</summary>
+    public static T[] Without<T>(T[] chunks, int at) => [.. chunks[..at], .. chunks[(at + 1)..]];
+
+    private static int FindMoved(ChunkOfRows[] chunks, int index)
+    {
         if (chunks.Length == 0)
         {
             return -1;
@@ -49,7 +53,4 @@ internal static class ChunkList
 
         return low < chunks.Length && chunks[low].Index == index ? low : -1;
     }
-
-    /// <summary>Returns a list without the item at a position.</summary>
-    public static T[] Without<T>(T[] chunks, int at) => [.. chunks[..at], .. chunks[(at + 1)..]];
 }
