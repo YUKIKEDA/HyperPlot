@@ -447,8 +447,8 @@ public sealed class PlotRingTests
     /// - Append rows into the fourth chunk without a frame. Set the plot with a step in place of the line, on a scale whose
     ///   transform holds the workers that call it, and wait until one does: the making runs over the newest rows for the step
     ///   and over the first ones for the histogram, whose pin stayed.
-    /// - Set a plot of the line alone, which is not made beside the frames, and append rows into the fifth and the sixth chunk, a
-    ///   frame after each. Let the thread go; append no rows until the chunks are gone.
+    /// - Set a plot of the line and an area, which are not made beside the frames and keep the plan's shared pin, and append
+    ///   rows into the fifth and the sixth chunk, a frame after each. Let the thread go; append no rows until the chunks are gone.
     ///
     /// Expected:
     /// - The frames draw the line over the newest rows, and while the making waits the fourth chunk, which no pin of the plan's
@@ -481,7 +481,7 @@ public sealed class PlotRingTests
             );
             engine.RenderFrame();
             Eventually.True(() => scale.Held, "a worker in the transform");
-            engine.SetPlot(line);
+            engine.SetPlot(line with { Layers = [.. line.Layers, .. PlotGrowthTests.Spec(table.Table, "area", stored: true).Layers] });
             for (var rows = (4 * Column.ChunkLength) + (2 * Keep); rows <= data.Length; rows += Column.ChunkLength / 2)
             {
                 data.AppendTo(table, rows, stored: true);
