@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace HyperPlot;
@@ -432,7 +433,21 @@ internal sealed unsafe class AppendColumnStorage<T>(KeptRows? kept = null) : Col
         // The chunk's block holds a whole chunk, and the row is below the reader's count.
         ((T*)ChunkAt((int)(row >> Column.ChunkShift)).Values)[row & (Column.ChunkLength - 1)];
 
+    // A frame looks a chunk up with each value and bucket it reads: the way of a table that keeps every row, which has each
+    // chunk at its number, is one load, and the other is out of line so that it stays small enough to inline.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Chunk ChunkAt(int index)
+    {
+        var chunk = kept is null ? Volatile.Read(ref _chunks)[index] : KeptChunkAt(index);
+        if (chunk.Values == 0)
+        {
+            ThrowHelper.ThrowColumnDisposed();
+        }
+
+        return chunk;
+    }
+
+    private Chunk KeptChunkAt(int index)
     {
         var chunks = Volatile.Read(ref _chunks);
         var at = ChunkList.Find(chunks, index);
@@ -441,13 +456,7 @@ internal sealed unsafe class AppendColumnStorage<T>(KeptRows? kept = null) : Col
             ThrowHelper.ThrowChunkDropped(index);
         }
 
-        var chunk = chunks[at];
-        if (chunk.Values == 0)
-        {
-            ThrowHelper.ThrowColumnDisposed();
-        }
-
-        return chunk;
+        return chunks[at];
     }
 
     /// <summary>The native memory of a chunk: its values and its buckets, both of a whole chunk's size.</summary>

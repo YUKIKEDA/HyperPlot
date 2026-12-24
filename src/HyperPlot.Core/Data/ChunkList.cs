@@ -18,25 +18,26 @@ internal static class ChunkList
 {
     /// <summary>Returns the position of a chunk in a list, or -1. Reads two items when the chunk is one of a table's newest rows.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int Find(ChunkOfRows[] chunks, int index) =>
-        (uint)index < (uint)chunks.Length && chunks[index].Index == index ? index : FindMoved(chunks, index);
+    public static int Find(ChunkOfRows[] chunks, int index)
+    {
+        var last = chunks.Length - 1;
+        if (last >= 0)
+        {
+            var at = last - (chunks[last].Index - index);
+            if ((uint)at <= (uint)last && chunks[at].Index == index)
+            {
+                return at;
+            }
+        }
+
+        return Search(chunks, index);
+    }
 
     /// <summary>Returns a list without the item at a position.</summary>
     public static T[] Without<T>(T[] chunks, int at) => [.. chunks[..at], .. chunks[(at + 1)..]];
 
-    private static int FindMoved(ChunkOfRows[] chunks, int index)
+    private static int Search(ChunkOfRows[] chunks, int index)
     {
-        if (chunks.Length == 0)
-        {
-            return -1;
-        }
-
-        var at = chunks.Length - 1 - ((long)chunks[^1].Index - index);
-        if ((ulong)at < (ulong)chunks.Length && chunks[at].Index == index)
-        {
-            return (int)at;
-        }
-
         var (low, high) = (0, chunks.Length);
         while (low < high)
         {
