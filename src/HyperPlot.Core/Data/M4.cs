@@ -309,9 +309,9 @@ public static class M4
     {
         var column = y.Column;
 
-        // The rows of the series: the whole column, or one run of it (row G7c). X is non-decreasing over the run, not
+        // The rows of the series: the whole column, or one run of it (row G7c), without those the table dropped. X is non-decreasing over the run, not
         // always over the column (row G6b): a boundary is searched inside the run, after the one before it.
-        var (low, length) = (rows.Start, Math.Min(rows.End, column.Length));
+        var (low, length) = column.Kept(rows);
         var writer = new Writer(destination, gaps);
         var provisional = false;
         var start = x.LowerBound(boundaries[0], low, length);
@@ -465,7 +465,7 @@ public static class M4
     internal readonly struct UniformX(UniformColumn column, long origin) : IXSource
     {
         public double ValueAt(long index) =>
-            column.IsInteger ? ScaleSpace.Difference(column.IntegerAt(index), origin) : column.GetValue(index) - origin;
+            column.IsInteger ? ScaleSpace.Difference(column.IntegerAt(index), origin) : column.DoubleAt(index) - origin;
 
         // An evenly spaced column increases throughout: the column's position held to the rows.
         public long LowerBound(double boundary, long low, long high) => Math.Clamp(LowerBound(boundary), low, high);
@@ -505,8 +505,9 @@ public static class M4
 
         public long LowerBound(double boundary, long low, long high)
         {
-            // The whole column's search reads its chunks' statistics; a part's searches its elements, O(log n) reads.
-            if (low <= 0 && high >= column.Length)
+            // The whole column's search reads its chunks' statistics; a part's searches its elements, O(log n) reads. The rows a
+            // table keeps of all it had are a part too.
+            if (low <= 0 && high >= column.Length && column.FirstRow == 0)
             {
                 return Math.Clamp(LowerBound(boundary), low, high);
             }

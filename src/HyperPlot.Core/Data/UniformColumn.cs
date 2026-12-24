@@ -79,7 +79,7 @@ public sealed class UniformColumn : Column
     public bool IsInteger { get; }
 
     /// <summary>Returns one element.</summary>
-    /// <param name="index">The element, from 0 to <see cref="Column.Length"/> - 1.</param>
+    /// <param name="index">The element, from <see cref="Column.FirstRow"/> to <see cref="Column.Length"/> - 1.</param>
     /// <returns>
     /// <c>Start + index * Step</c>: rounded once from the exact value for an integer column, and computed with one rounding
     /// (a fused multiply-add) otherwise.
@@ -91,7 +91,13 @@ public sealed class UniformColumn : Column
             ThrowHelper.ThrowIndexOutOfRange(index, Length);
         }
 
-        return IsInteger ? IntegerAt(index) : Math.FusedMultiplyAdd(index, Step, Start);
+        // Through a pin, a row it moved past has its value still: an index made before the move draws it.
+        if (IsLive && index < FirstRow)
+        {
+            ThrowHelper.ThrowRowDropped(index, FirstRow, Length);
+        }
+
+        return IsInteger ? IntegerAt(index) : DoubleAt(index);
     }
 
     /// <summary>
@@ -114,9 +120,17 @@ public sealed class UniformColumn : Column
     /// <summary>Returns element <paramref name="index"/> of an integer column, exact: the constructor made sure it fits.</summary>
     internal long IntegerAt(long index) => _integerStart + (index * _integerStep);
 
+    /// <summary>Returns element <paramref name="index"/> of a column of doubles, whether or not the table keeps the row.</summary>
+    internal double DoubleAt(long index) => Math.FusedMultiplyAdd(index, Step, Start);
+
     /// <inheritdoc />
     internal override bool TryGetRange(out ScaleEnd min, out ScaleEnd max)
     {
+        if (Rows?.Kept is not null)
+        {
+            return TryGetRange(RowRange.All, out min, out max);
+        }
+
         (min, max) = IsInteger
             ? (ScaleEnd.Of(_integerStart), ScaleEnd.Of(IntegerAt(Math.Max(Length - 1, 0))))
             : (ScaleEnd.Of(Start), ScaleEnd.Of(Last));
@@ -127,7 +141,7 @@ public sealed class UniformColumn : Column
     internal override bool TryGetRange(RowRange rows, out ScaleEnd min, out ScaleEnd max)
     {
         // The step is above 0: the run's first and last rows are its ends.
-        var (start, end) = (Math.Max(rows.Start, 0), rows.EndIn(Length));
+        var (start, end) = Kept(rows);
         if (start >= end)
         {
             (min, max) = (default, default);
@@ -147,7 +161,7 @@ public sealed class UniformColumn : Column
     internal override double DifferenceAt(long index, long origin) => new M4.UniformX(this, origin).ValueAt(index);
 
     /// <inheritdoc />
-    internal override void ReadDifferences(Span<double> destination, long origin, int first = 0)
+    internal override void ReadDifferences(Span<double> destination, long origin, long first = 0)
     {
         if (IsInteger)
         {
@@ -159,10 +173,9 @@ public sealed class UniformColumn : Column
             return;
         }
 
-        // GetValue's floating-point branch, as M4's UniformX reads it.
         for (var i = 0; i < destination.Length; i++)
         {
-            destination[i] = Math.FusedMultiplyAdd(first + i, Step, Start) - origin;
+            destination[i] = DoubleAt(first + i) - origin;
         }
     }
 
@@ -172,16 +185,16 @@ public sealed class UniformColumn : Column
         var first = ((long)chunk << ChunkShift) + offset;
         for (var i = 0; i < destination.Length; i++)
         {
-            destination[i] = IsInteger ? ScaleSpace.Difference(IntegerAt(first + i), origin) : Math.FusedMultiplyAdd(first + i, Step, Start) - origin;
+            destination[i] = IsInteger ? ScaleSpace.Difference(IntegerAt(first + i), origin) : DoubleAt(first + i) - origin;
         }
     }
 
     /// <inheritdoc />
-    internal override long LowerBound(double boundary, long origin) => new M4.UniformX(this, origin).LowerBound(boundary);
+    internal override long LowerBound(double boundary, long origin) => LowerBound(boundary, origin, RowRange.All);
 
     /// <inheritdoc />
     internal override long LowerBound(double boundary, long origin, RowRange rows) =>
-        new M4.UniformX(this, origin).LowerBound(boundary, Math.Clamp(rows.Start, 0, Length), rows.EndIn(Length));
+        new M4.UniformX(this, origin).LowerBound(boundary, Math.Clamp(rows.Start, FirstRow, Length), rows.EndIn(Length));
 
     /// <inheritdoc />
     internal override bool IsNonDecreasing(PlotWorkerPool pool, RowRange rows) => true;

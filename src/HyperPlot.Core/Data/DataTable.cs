@@ -33,9 +33,18 @@ public sealed class DataTable
 
     /// <summary>
     /// Gets the length of every column, or 0 when the table has none. The table of an <see cref="AppendableTable"/> grows
-    /// with each committed append.
+    /// with each committed append, and counts the rows it no longer keeps.
     /// </summary>
     public long Length => Rows is null ? _length : Rows.Count;
+
+    /// <summary>
+    /// Gets the number of the first row there is: 0, unless the table is that of an <see cref="AppendableTable"/> that keeps
+    /// its latest rows only (<see cref="AppendableTableBuilder.KeepLatest"/>).
+    /// </summary>
+    public long FirstRow => Rows?.First ?? 0;
+
+    /// <summary>Gets the number of rows there are: <see cref="Length"/> less the dropped ones.</summary>
+    internal long RowCount => Length - FirstRow;
 
     /// <summary>Gets the counter of rows the columns share, or null for a table that does not grow (design §3.5).</summary>
     internal RowCounter? Rows { get; }

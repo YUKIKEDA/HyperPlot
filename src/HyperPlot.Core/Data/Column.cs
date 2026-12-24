@@ -29,13 +29,35 @@ public abstract class Column
         _length = length;
     }
 
-    private protected Column(RowCounter rows) => _rows = rows;
+    private protected Column(RowCounter rows)
+    {
+        _rows = rows;
+        IsLive = rows is { Kept: not null } and not RowPin;
+    }
 
     /// <summary>
-    /// Gets the number of elements. In the table of an <see cref="AppendableTable"/> it grows with each committed append;
-    /// read it once and use that value for one piece of work.
+    /// Gets the number of elements. In the table of an <see cref="AppendableTable"/> it grows with each committed append, and
+    /// counts the rows the table no longer keeps; read it once and use that value for one piece of work.
     /// </summary>
     public long Length => _rows is null ? _length : _rows.Count;
+
+    /// <summary>
+    /// Gets the number of the first element there is: 0, unless the column is of an <see cref="AppendableTable"/> that keeps
+    /// its latest rows only (<see cref="AppendableTableBuilder.KeepLatest"/>).
+    /// </summary>
+    public long FirstRow => _rows?.First ?? 0;
+
+    /// <summary>Gets the number of elements there are: <see cref="Length"/> less the dropped ones.</summary>
+    internal long RowCount => Length - FirstRow;
+
+    /// <summary>Gets the counter of rows of the table that grows the column belongs to, or of a pin of it; null for a fixed length.</summary>
+    internal RowCounter? Rows => _rows;
+
+    /// <summary>
+    /// Gets a value indicating whether the table may drop rows while the column is read (design §3.5): it is the table's own,
+    /// not that of a pin, which holds its rows.
+    /// </summary>
+    internal bool IsLive { get; }
 
     /// <summary>Gets the number of chunks: <see cref="Length"/> divided by <see cref="ChunkLength"/>, rounded up.</summary>
     public int ChunkCount => (int)((Length + ChunkLength - 1) >> ChunkShift);
@@ -292,14 +314,17 @@ public abstract class Column
     /// </summary>
     internal abstract Task? PrecomputeStatsIfMissing(PlotWorkerPool pool);
 
+    /// <summary>Returns the rows of a run that there are.</summary>
+    internal RowRange Kept(RowRange rows) => new(Math.Max(rows.Start, FirstRow), rows.EndIn(Length));
+
     /// <summary>Returns d(v(i)), the difference of the element's value from an origin (design §3.6): exact for integer columns.</summary>
     internal abstract double DifferenceAt(long index, long origin);
 
     /// <summary>
-    /// Writes d(v(i)) of the elements from <paramref name="first"/> into <paramref name="destination"/>, all inside the first
-    /// chunk.
+    /// Writes d(v(i)) of the elements from <paramref name="first"/> into <paramref name="destination"/>, which may lie in several
+    /// chunks.
     /// </summary>
-    internal abstract void ReadDifferences(Span<double> destination, long origin, int first = 0);
+    internal abstract void ReadDifferences(Span<double> destination, long origin, long first = 0);
 
     /// <summary>
     /// Returns the least i whose difference from <paramref name="origin"/> reaches <paramref name="boundary"/>, or the length

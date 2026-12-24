@@ -7,6 +7,7 @@ public sealed class AppendableTableBuilder
 {
     private readonly List<string> _names = [];
     private readonly List<Func<RowCounter, (Column Column, IAppendStorage? Storage)>> _columns = [];
+    private KeptRows? _kept;
     private bool _built;
 
     internal AppendableTableBuilder() { }
@@ -25,7 +26,7 @@ public sealed class AppendableTableBuilder
         ColumnElement<T>.Validate();
         return Add(name, rows =>
         {
-            var storage = new AppendColumnStorage<T>();
+            var storage = new AppendColumnStorage<T>(rows.Kept);
             return (new Column<T>(storage, rows), storage);
         });
     }
@@ -55,6 +56,27 @@ public sealed class AppendableTableBuilder
     /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
     public AppendableTableBuilder AddUniformInteger(string name, long start, long step) => AddUniform(name, Column.UniformInteger(start, step, 0));
 
+    /// <summary>
+    /// Makes the table keep only its newest rows (design §3.5): from the commit that brings one more, the oldest is no longer
+    /// drawn, selected, or read. Rows keep their numbers, which count from the first row ever appended and are not used again;
+    /// an evenly spaced column's value belongs to the number.
+    /// </summary>
+    /// <remarks>
+    /// Each stored column takes memory for the rows and up to two chunks of <see cref="Column.ChunkLength"/> more, and a plot
+    /// that still draws or indexes older rows keeps theirs until it is done.
+    /// </remarks>
+    /// <param name="rows">The number of rows to keep, 1 or more.</param>
+    /// <returns>This builder.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="rows"/> is less than 1.</exception>
+    /// <exception cref="InvalidOperationException"><see cref="Build"/> was called.</exception>
+    public AppendableTableBuilder KeepLatest(long rows)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(rows, 1);
+        ThrowIfBuilt();
+        _kept = new KeptRows(rows);
+        return this;
+    }
+
     /// <summary>Makes the table, with no rows. The builder cannot be used afterwards.</summary>
     /// <returns>The table.</returns>
     /// <exception cref="InvalidOperationException">No column was added, or <see cref="Build"/> was called before.</exception>
@@ -67,7 +89,7 @@ public sealed class AppendableTableBuilder
         }
 
         _built = true;
-        return new AppendableTable([.. _names], [.. _columns]);
+        return new AppendableTable([.. _names], [.. _columns], _kept);
     }
 
     private AppendableTableBuilder AddUniform(string name, UniformColumn column) => Add(name, rows => (column.Pin(rows), null));
