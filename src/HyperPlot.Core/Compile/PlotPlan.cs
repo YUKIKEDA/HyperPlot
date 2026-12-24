@@ -614,7 +614,17 @@ internal sealed partial class PlotPlan : IDisposable
     /// Throws unless a spec checks (design §4.7, §4.8): what <see cref="Compile"/> checks before it compiles. An engine checks a
     /// spec when it is set, before its frame (row I1a, design §7.1). A table that grows is checked at the rows it has now.
     /// </summary>
-    internal void Check(PlotSpec spec) => CheckPinned(AtOnce(spec));
+    internal void Check(PlotSpec spec)
+    {
+        if (spec.Data?.Rows is null || spec.Layers is null)
+        {
+            CheckPinned(spec);
+            return;
+        }
+
+        using var pin = new RowPin(spec.Data.Rows);
+        CheckPinned(Over(spec, _ => null, spec.Data.Pin(pin)));
+    }
 
     private void CheckPinned(PlotSpec spec)
     {
@@ -1256,6 +1266,7 @@ internal sealed partial class PlotPlan : IDisposable
         _facet?.Dispose();
         _facet = null;
         _spec = null;
+        ReleasePins();
 
         // A plot alone leaves its cache's plans (design §5.5.2 "計画の登録と外し"), and the cache the plan made for itself lets
         // its page readers go (design §5.5.2 "ページの読み出し").
@@ -1279,7 +1290,7 @@ internal sealed partial class PlotPlan : IDisposable
         var total = 0L;
         for (var i = 0; i < plot.Layers.Count; i++)
         {
-            total += plot.Layers[i] is TextLayerSpec text ? text.X.Column.Length : 0;
+            total += plot.Layers[i] is TextLayerSpec text ? text.X.Column.RowCount : 0;
         }
 
         if (total <= LayerPlan.MaxTextRows)
@@ -1292,7 +1303,9 @@ internal sealed partial class PlotPlan : IDisposable
         {
             if (plot.Layers[i] is TextLayerSpec text)
             {
-                _ = counts.Append(counts.Length > 0 ? ", " : string.Empty).Append(CultureInfo.InvariantCulture, $"layer {i} {text.X.Column.Length}");
+                _ = counts
+                    .Append(counts.Length > 0 ? ", " : string.Empty)
+                    .Append(CultureInfo.InvariantCulture, $"layer {i} {text.X.Column.RowCount}");
             }
         }
 
@@ -2707,6 +2720,7 @@ internal sealed partial class PlotPlan : IDisposable
                 (columns, rasters) = ([], []);
                 layers[i] = PanelLayer(layer, panel.Data, build, shared[i]);
                 (layers[i].Batch, layers[i].PyramidColumns, layers[i].Rasters) = (batch, columns, rasters);
+                layers[i].Hold();
             }
 
             olds.AddRange(panel.Layers);
@@ -2718,7 +2732,7 @@ internal sealed partial class PlotPlan : IDisposable
         ReleaseUnused();
         foreach (var old in olds)
         {
-            old.Release();
+            old.End();
         }
 
         if (!ReferenceEquals(oldFacet, _facet))
@@ -2857,6 +2871,7 @@ internal sealed partial class PlotPlan : IDisposable
         }
 
         _failures[layer] = (error, VersionsOf(layer));
+        NoteOrder(layer);
         _newFailures.Add((layer, error));
     }
 
@@ -2896,7 +2911,7 @@ internal sealed partial class PlotPlan : IDisposable
         var retry = false;
         for (var i = 0; i < _failures.Length; i++)
         {
-            if (_failures[i] is not { } failure || VersionsOf(i) == failure.Versions)
+            if (_failures[i] is not { } failure || (VersionsOf(i) == failure.Versions && !IsInOrderAgain(i)))
             {
                 continue;
             }

@@ -51,16 +51,35 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     /// <summary>Returns one chunk's values. Does not allocate.</summary>
     /// <param name="chunkIndex">The chunk, from 0 to <see cref="Column.ChunkCount"/> - 1.</param>
     /// <returns><see cref="Column.ChunkLength"/> values, or fewer for the last chunk.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The column is of a table that keeps its latest rows only: an append may use the chunk's memory again while the span is
+    /// read. Use <see cref="GetValue(long)"/>.
+    /// </exception>
     public ReadOnlySpan<T> GetChunk(int chunkIndex)
     {
+        ThrowIfLive();
         CheckChunkIndex(chunkIndex);
         return _storage.GetChunk(chunkIndex, ChunkLengthOf(chunkIndex));
     }
 
     /// <summary>Returns one element. For many elements, read chunks with <see cref="GetChunk(int)"/>.</summary>
-    /// <param name="index">The element, from 0 to <see cref="Column.Length"/> - 1.</param>
+    /// <param name="index">The element, from <see cref="Column.FirstRow"/> to <see cref="Column.Length"/> - 1.</param>
     /// <returns>The value.</returns>
     public T GetValue(long index)
+    {
+        if (IsLive)
+        {
+            return LiveValue(index);
+        }
+
+        return Read(index);
+    }
+
+    /// <summary>
+    /// Returns one element for a frame's loops, as <see cref="GetValue(long)"/> does, without its look at whether the table may
+    /// drop the row: the column is no table's own (<see cref="Column.IsLive"/>), which the caller checked once.
+    /// </summary>
+    internal T Read(long index)
     {
         if ((ulong)index >= (ulong)Length)
         {
@@ -73,16 +92,23 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
 
     /// <summary>
     /// Returns a chunk's statistics. The first call for a chunk computes them with one SIMD pass over the chunk; later calls
-    /// return the stored result until the chunk is invalidated. Does not allocate after the first call.
+    /// return the stored result until the chunk is invalidated. Does not allocate after the first call. In a table that keeps
+    /// its latest rows only, the statistics are those of the chunk's rows that are kept, and each call allocates.
     /// </summary>
     /// <param name="chunkIndex">The chunk, from 0 to <see cref="Column.ChunkCount"/> - 1.</param>
     /// <returns>The statistics.</returns>
     public ChunkStats<T> GetStats(int chunkIndex)
     {
+        if (IsLive)
+        {
+            using var pin = new RowPin(Rows!);
+            return Pinned(pin).GetStats(chunkIndex);
+        }
+
         CheckChunkIndex(chunkIndex);
         if (Appended is not null)
         {
-            return Appended.StatsOf(chunkIndex, ChunkLengthOf(chunkIndex));
+            return AppendedStats(chunkIndex);
         }
 
         var generation = Volatile.Read(ref _generations[chunkIndex]);
@@ -100,19 +126,26 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
         return stats;
     }
 
-    /// <summary>Returns the statistics of the whole column, combined from every chunk's.</summary>
+    /// <summary>Returns the statistics of the whole column, of the rows there are, combined from every chunk's.</summary>
     /// <returns>The statistics. For an empty column, <see cref="ChunkStats{T}.Count"/> is 0.</returns>
     public ChunkStats<T> GetTotalStats()
     {
-        if (Appended is not null)
+        if (IsLive)
+        {
+            using var pin = new RowPin(Rows!);
+            return Pinned(pin).GetTotalStats();
+        }
+
+        if (Appended is not null && Rows!.Kept is null)
         {
             return Appended.TotalStats(Length);
         }
 
         var total = ChunkStats<T>.Empty;
-        for (var chunk = 0; chunk < ChunkCount; chunk++)
+        var first = (int)(FirstRow >> ChunkShift);
+        for (var chunk = first; chunk < ChunkCount; chunk++)
         {
-            total = chunk == 0 ? GetStats(0) : ChunkStats<T>.Combine(total, GetStats(chunk));
+            total = chunk == first ? GetStats(chunk) : ChunkStats<T>.Combine(total, GetStats(chunk));
         }
 
         return total;
@@ -123,7 +156,16 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     /// statistics of every chunk.
     /// </summary>
     /// <returns><see langword="true"/> for an empty column.</returns>
-    public bool IsNonDecreasing() => Appended?.IsNonDecreasing(Length) ?? (ChunkCount == 0 || GetTotalStats().IsNonDecreasing);
+    public bool IsNonDecreasing()
+    {
+        if (IsLive)
+        {
+            using var pin = new RowPin(Rows!);
+            return Pinned(pin).IsNonDecreasing();
+        }
+
+        return Appended is null ? ChunkCount == 0 || GetTotalStats().IsNonDecreasing : AppendedInOrder(FirstRow, Length);
+    }
 
     /// <summary>
     /// Tells the column that values in a range changed, so that statistics computed before are not returned again. Call it
@@ -194,7 +236,8 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     {
         if (Appended is not null)
         {
-            stats = Appended.StatsOf(chunkIndex, ChunkLengthOf(chunkIndex));
+            ThrowIfLive();
+            stats = AppendedStats(chunkIndex);
             return true;
         }
 
@@ -226,7 +269,7 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     {
         if (Appended is not null)
         {
-            nonDecreasing = Appended.IsNonDecreasing(Length);
+            nonDecreasing = AppendedInOrder(FirstRow, Length);
             return true;
         }
 
@@ -252,10 +295,16 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     /// </summary>
     internal override bool TryIsNonDecreasing(RowRange rows, out bool nonDecreasing)
     {
-        var (start, end) = (Math.Clamp(rows.Start, 0, Length), rows.EndIn(Length));
+        var (start, end) = (Math.Clamp(rows.Start, FirstRow, Length), rows.EndIn(Length));
         if (start == 0 && end == Length)
         {
             return TryIsNonDecreasing(out nonDecreasing);
+        }
+
+        if (Rows?.Kept is not null)
+        {
+            nonDecreasing = AppendedInOrder(start, end);
+            return true;
         }
 
         nonDecreasing = true;
@@ -307,6 +356,11 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     /// <inheritdoc />
     internal override bool TryGetRange(out ScaleEnd min, out ScaleEnd max)
     {
+        if (Rows?.Kept is not null)
+        {
+            return TryGetRange(RowRange.All, out min, out max);
+        }
+
         if (Appended is not null)
         {
             var found = Appended.TryGetRange(Length, out var low, out var high);
@@ -324,14 +378,15 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     /// <inheritdoc />
     internal override bool TryGetRange(RowRange rows, out ScaleEnd min, out ScaleEnd max)
     {
-        var (start, end) = (Math.Max(rows.Start, 0), rows.EndIn(Length));
-        if (start == 0 && end == Length)
+        var (start, end) = Kept(rows);
+        if (start == 0 && end == Length && Rows?.Kept is null)
         {
             return TryGetRange(out min, out max);
         }
 
         if (Appended is not null)
         {
+            ThrowIfLive();
             var found = Appended.TryGetRange(start, end, out var low, out var high);
             (min, max) = (End(low), End(high));
             return found;
@@ -427,29 +482,15 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     internal override double DifferenceAt(long index, long origin) => ScaleSpace.Difference(GetValue(index), origin);
 
     /// <inheritdoc />
-    internal override void ReadDifferences(Span<double> destination, long origin, int first = 0)
+    internal override void ReadDifferences(Span<double> destination, long origin, long first = 0)
     {
-        // A segment's or a rect's columns hold at most 131,072 elements (design §5.5.3): all in the first chunk (2^20).
-        if (destination.IsEmpty)
+        while (!destination.IsEmpty)
         {
-            return;
-        }
-
-        var values = GetChunk(0).Slice(first, destination.Length);
-        if (ScaleSpace.IsInteger<T>())
-        {
-            for (var i = 0; i < values.Length; i++)
-            {
-                destination[i] = ScaleSpace.Difference(long.CreateTruncating(values[i]), origin);
-            }
-
-            return;
-        }
-
-        // The floating-point branch of ScaleSpace.Difference, taken once for the span.
-        for (var i = 0; i < values.Length; i++)
-        {
-            destination[i] = double.CreateTruncating(values[i]) - origin;
+            var at = (int)(first & (ChunkLength - 1));
+            var count = Math.Min(destination.Length, ChunkLength - at);
+            ReadChunk((int)(first >> ChunkShift), at, destination[..count], origin);
+            destination = destination[count..];
+            first += count;
         }
     }
 
@@ -601,11 +642,14 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
     }
 
     /// <inheritdoc />
-    internal override long LowerBound(double boundary, long origin) => new M4.ColumnX<T>(this, origin).LowerBound(boundary);
+    internal override long LowerBound(double boundary, long origin) => LowerBound(boundary, origin, RowRange.All);
 
     /// <inheritdoc />
-    internal override long LowerBound(double boundary, long origin, RowRange rows) =>
-        new M4.ColumnX<T>(this, origin).LowerBound(boundary, Math.Clamp(rows.Start, 0, Length), rows.EndIn(Length));
+    internal override long LowerBound(double boundary, long origin, RowRange rows)
+    {
+        ThrowIfLive();
+        return new M4.ColumnX<T>(this, origin).LowerBound(boundary, Math.Clamp(rows.Start, FirstRow, Length), rows.EndIn(Length));
+    }
 
     /// <inheritdoc />
     internal override bool IsNonDecreasing(PlotWorkerPool pool, RowRange rows)
@@ -651,6 +695,58 @@ public sealed class Column<T> : Column, IDisposable, IPyramidColumn, ISpatialCol
 
     private static ScaleEnd End(T value) =>
         ScaleSpace.IsInteger<T>() ? ScaleEnd.Of(long.CreateTruncating(value)) : ScaleEnd.Of(double.CreateTruncating(value));
+
+    /// <summary>Returns the statistics of the rows of a chunk that there are.</summary>
+    private ChunkStats<T> AppendedStats(int chunkIndex) =>
+        Appended!.StatsOf(chunkIndex, (int)Math.Max(FirstRow - ((long)chunkIndex << ChunkShift), 0), ChunkLengthOf(chunkIndex));
+
+    private bool AppendedInOrder(long start, long end)
+    {
+        ThrowIfLive();
+        return Rows!.Kept is null ? Appended!.IsNonDecreasing(end) : Appended!.IsNonDecreasing(start, end);
+    }
+
+    /// <summary>Returns the column read through a pin.</summary>
+    private Column<T> Pinned(RowPin pin) => new(Appended!, pin);
+
+    /// <summary>Reads an element of a table that may drop it: holds its chunk for the read.</summary>
+    private T LiveValue(long index)
+    {
+        var (rows, chunk) = (Rows!, (int)(index >> ChunkShift));
+        var kept = rows.Kept!;
+        while (true)
+        {
+            // Refused, the row was dropped, and the count read again shows it.
+            var length = rows.Count;
+            if (index < kept.FirstOf(length) || index >= length)
+            {
+                ThrowHelper.ThrowRowDropped(index, kept.FirstOf(length), length);
+            }
+
+            if (!kept.TryHold(chunk, chunk + 1, 0, 0))
+            {
+                continue;
+            }
+
+            try
+            {
+                return _storage.GetChunk(chunk, ChunkLength)[(int)(index & (ChunkLength - 1))];
+            }
+            finally
+            {
+                kept.Drop(chunk, chunk + 1, 0, 0);
+            }
+        }
+    }
+
+    /// <summary>Throws when the memory may be used again while a caller reads it: the engine reads such a table through a pin.</summary>
+    private void ThrowIfLive()
+    {
+        if (IsLive)
+        {
+            ThrowHelper.ThrowReadOfLiveRows();
+        }
+    }
 
     private int ChunkLengthOf(int chunkIndex) => (int)Math.Min(ChunkLength, Length - ((long)chunkIndex << ChunkShift));
 

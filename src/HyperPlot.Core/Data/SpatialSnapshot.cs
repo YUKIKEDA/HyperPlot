@@ -202,7 +202,7 @@ internal abstract unsafe class SpatialSnapshot : IndexSnapshot
     private protected override bool OwnsMemory => _rows != null || _copy != null;
 
     /// <summary>Gets the first row the index reads: the row of the point whose original position is 0.</summary>
-    private protected long FirstRow => _owner.Input.Rows.Start;
+    internal long FirstRow => _owner.Input.Rows.Start;
 
     /// <summary>Gets the rows of the table, the root first. A snapshot that is not <see cref="SpatialStage.Full"/> has none.</summary>
     /// <remarks>The block holds the rows from the constructor to the free, which empties the view first. The tests compare the bytes of two tables with it.</remarks>

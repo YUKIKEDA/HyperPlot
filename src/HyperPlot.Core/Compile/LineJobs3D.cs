@@ -31,7 +31,7 @@ internal sealed class LineJobs3D : IFrameJobs
     private SpaceAxis3D _axisZ;
     private BoxClip3D _clip;
     private PixelTransform3D _transform;
-    private int _first;
+    private long _first;
     private int _length;
     private ArraySegment<Segment3DRecord> _segments;
 
@@ -57,7 +57,7 @@ internal sealed class LineJobs3D : IFrameJobs
         RenderList list,
         in (SpaceAxis3D X, SpaceAxis3D Y, SpaceAxis3D Z) axes,
         ReadOnlySpan<Column> columns,
-        int first,
+        long first,
         int length,
         in LineStyle style
     )

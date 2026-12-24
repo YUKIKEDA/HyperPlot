@@ -132,7 +132,7 @@ public sealed class CategoricalColumn : Column
     internal override double DifferenceAt(long index, long origin) => _codes[index] - origin;
 
     /// <inheritdoc />
-    internal override void ReadDifferences(Span<double> destination, long origin, int first = 0)
+    internal override void ReadDifferences(Span<double> destination, long origin, long first = 0)
     {
         for (var i = 0; i < destination.Length; i++)
         {

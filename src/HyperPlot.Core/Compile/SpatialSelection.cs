@@ -34,7 +34,7 @@ internal static class SpatialSelection
     /// </summary>
     /// <param name="snapshot">The full snapshot.</param>
     /// <param name="selection">A rectangle, an x range, or a lasso of the panel's scale space, the index's space.</param>
-    /// <param name="length">The rows of the columns: the set's bits run over [0, length).</param>
+    /// <param name="length">The row after the last the index holds: the set's bits run from the index's first row to it.</param>
     /// <param name="pool">The pool.</param>
     public static async ValueTask<RowSelection> Select(SpatialSnapshot snapshot, Selection2D selection, long length, PlotWorkerPool pool)
     {
@@ -58,10 +58,11 @@ internal static class SpatialSelection
             }
         }
 
-        var bits = new ulong[(length + 63) / 64];
-        await pool.RunChunks(pieces.Count, p => Read(snapshot, test, cells[pieces[p].Cell], pieces[p].First, pieces[p].Count, bits))
+        var firstRow = RowSelection.FirstRowOfBits(snapshot.FirstRow);
+        var bits = new ulong[(length - firstRow + 63) / 64];
+        await pool.RunChunks(pieces.Count, p => Read(snapshot, test, cells[pieces[p].Cell], pieces[p].First, pieces[p].Count, firstRow, bits))
             .ConfigureAwait(false);
-        return RowSelection.OfBits(bits, length, derived: false);
+        return RowSelection.OfBits(bits, length, derived: false, firstRow);
     }
 
     /// <summary>Returns how many of the cells the rectangle around a selection touches lie inside it, outside it, and across its boundary. Tests only.</summary>
@@ -108,7 +109,7 @@ internal static class SpatialSelection
     }
 
     /// <summary>Sets the bits of the rows of a piece of a cell that the selection holds.</summary>
-    private static void Read(SpatialSnapshot snapshot, Test test, in SpatialCell cell, long first, int count, ulong[] bits)
+    private static void Read(SpatialSnapshot snapshot, Test test, in SpatialCell cell, long first, int count, long firstRow, ulong[] bits)
     {
         var cover = test.Of(cell);
         if (cover == Cover.Outside)
@@ -126,7 +127,7 @@ internal static class SpatialSelection
                 snapshot.ReadRows(first, rows.AsSpan(0, count));
                 for (var i = 0; i < count; i++)
                 {
-                    Set(bits, rows[i]);
+                    Set(bits, rows[i] - firstRow);
                 }
 
                 return;
@@ -137,7 +138,7 @@ internal static class SpatialSelection
             {
                 if (test.Holds(xs[i], ys[i]))
                 {
-                    Set(bits, rows[i]);
+                    Set(bits, rows[i] - firstRow);
                 }
             }
         }

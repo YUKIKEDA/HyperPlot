@@ -13,9 +13,10 @@ namespace HyperPlot.E2E;
 /// with no view set, one tick every 16.7 ms as a host draws them. It prints the time from each commit to the return of the
 /// Present of the first frame that holds its rows, and to that frame's end on the GPU; each frame's CPU and GPU time and their
 /// sum; the ticks that were skipped; the frames' intervals; the time the appends took of the appending thread; and the bytes the frames allocated, apart for the frames with no new tick label.
-/// <c>append &lt;uniform|stored|points&gt; [seconds] [rows an append] [full|width|rows]</c>; <c>width</c> and <c>rows</c> show the
+/// <c>append &lt;uniform|stored|points&gt; [seconds] [rows an append] [full|width|rows] [rows kept]</c>; <c>width</c> and <c>rows</c> show the
 /// latest 10 s of x, or as many rows, with y fitted to them (row C4b); <c>points</c> draws one point layer of 1,000,000 rows at
 /// the start instead, whose index is made again as it grows, and notes its delay without a target (Issue #835 decision 4).
+/// With a number of rows kept, the table drops the ones before (row C4c), and the scene prints the memory at each sixth of the run.
 /// </summary>
 internal static class AppendScene
 {
@@ -47,7 +48,8 @@ internal static class AppendScene
             "rows" => XFollow.LatestRows(LatestSeconds * RowsPerSecond),
             _ => throw new ArgumentException("append shows full, width, or rows."),
         };
-        var builder = AppendableTable.Create();
+        var keep = args.Length > 4 ? long.Parse(args[4], CultureInfo.InvariantCulture) : 0;
+        var builder = keep > 0 ? AppendableTable.Create().KeepLatest(keep) : AppendableTable.Create();
         _ = stored ? builder.Add<double>("x") : builder.AddUniform("x", 0, 1.0 / RowsPerSecond);
         for (var i = 0; i < lines; i++)
         {
@@ -96,6 +98,7 @@ internal static class AppendScene
         var (labels, texts, skipped, missed, idle, unsteady, late) = (0, 0, 0, 0, 0, 0, 0);
         var tried = new List<double>(total);
         var grew = new List<(int Tick, long Bytes)>(total);
+        var memory = new List<double>();
         var load = MachineLoad.Now();
         var collections = GC.CollectionCount(0);
         long previous = 0;
@@ -162,6 +165,11 @@ internal static class AppendScene
                 else
                 {
                     idle += f >= Warmup ? 1 : 0;
+                }
+
+                if ((f + 1) % Math.Max(1, total / 6) == 0)
+                {
+                    memory.Add(Environment.WorkingSet / (1024.0 * 1024.0));
                 }
 
                 // The ticks lie on a grid, as a screen's refreshes do: a tick that starts late does not move the ones after it.
@@ -237,7 +245,7 @@ internal static class AppendScene
         Console.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"append x={args[0]} view={view} lines={lines} seconds={seconds} rows_an_append={batch} rows={table.Length} values_per_s={writer.RowsAppended * lines / writer.Seconds:F0} other_cores={others:F2} own_cores={own:F2} gen0={collections}"
+                $"append x={args[0]} view={view} lines={lines} seconds={seconds} rows_an_append={batch} rows={table.Length} first_row={table.FirstRow} values_per_s={writer.RowsAppended * lines / writer.Seconds:F0} other_cores={others:F2} own_cores={own:F2} gen0={collections}"
             )
         );
         if (engine.CurrentView(new PanelId(0, 0)) is PanelView2D shown)
@@ -251,6 +259,12 @@ internal static class AppendScene
             );
         }
 
+        Console.WriteLine(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"working_set_mib: {string.Join(" ", memory.Select(m => m.ToString("F0", CultureInfo.InvariantCulture)))} append_thread_bytes={writer.Allocated}"
+            )
+        );
         Console.WriteLine($"commit_to_present_ms: {LeadScene.Stats(presentDelay)} (appends after the last frame: {missing})");
         Console.WriteLine($"picture_changed_ms: {LeadScene.Stats(changed)}");
         Console.WriteLine($"commit_to_gpu_done_ms: {LeadScene.Stats(gpuDelay)}");
@@ -351,6 +365,9 @@ internal static class AppendScene
 
         public int Appends { get; private set; }
 
+        /// <summary>Gets the bytes the appends allocated on their thread: a chunk's objects, not its native memory.</summary>
+        public long Allocated { get; private set; }
+
         public long RowsAppended => (long)Appends * _batch;
 
         public double Seconds => Stopwatch.GetElapsedTime(_began, _ended).TotalSeconds;
@@ -403,6 +420,7 @@ internal static class AppendScene
                     Thread.Sleep(1);
                 }
 
+                var allocated = GC.GetAllocatedBytesForCurrentThread();
                 var start = Stopwatch.GetTimestamp();
                 using (var batch = _table.BeginAppend(_batch))
                 {
@@ -422,6 +440,7 @@ internal static class AppendScene
 
                 _committed[a] = Stopwatch.GetTimestamp();
                 _spent[a] = _committed[a] - start;
+                Allocated += GC.GetAllocatedBytesForCurrentThread() - allocated;
                 Appends = a + 1;
             }
 

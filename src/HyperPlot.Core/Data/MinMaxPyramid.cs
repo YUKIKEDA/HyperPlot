@@ -136,6 +136,11 @@ public sealed unsafe class MinMaxPyramid<T> : IDisposable
 
     internal MinMaxPyramid(PlotWorkerPool pool, Column<T> column)
     {
+        if (column.IsLive)
+        {
+            ThrowHelper.ThrowReadOfLiveRows();
+        }
+
         _pool = pool;
         Work = new WorkItem(this);
         Column = column;

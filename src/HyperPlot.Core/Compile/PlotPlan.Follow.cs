@@ -146,7 +146,7 @@ internal sealed partial class PlotPlan
             || spec.ScaleX is not ContinuousScaleSpec scale
             || !Learns(scale)
             || spec.Coord is PolarCoordSpec { Theta: PolarTheta.X } or Cartesian3DCoordSpec
-            || spec.Data.Length < 2
+            || spec.Data.RowCount < 2
         )
         {
             return false;
@@ -216,7 +216,7 @@ internal sealed partial class PlotPlan
             {
                 var column = channel.Column;
                 var end = run.EndIn(column.Length);
-                if (end - run.Start <= rows)
+                if (end - Math.Max(run.Start, column.FirstRow) <= rows)
                 {
                     // Fewer rows than asked for: all of them, a bar's half width at the first one included.
                     return learned.Lower;

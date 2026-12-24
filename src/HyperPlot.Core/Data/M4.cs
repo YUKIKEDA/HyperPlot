@@ -277,6 +277,11 @@ public static class M4
         where TY : unmanaged, INumber<TY>
     {
         y.ThrowIfDisposed();
+        if (x.IsLive)
+        {
+            ThrowHelper.ThrowReadOfLiveRows();
+        }
+
         var needed = MaxPointCount(boundaries.Length - 1);
         if (rows != RowRange.All)
         {
@@ -309,9 +314,10 @@ public static class M4
     {
         var column = y.Column;
 
-        // The rows of the series: the whole column, or one run of it (row G7c). X is non-decreasing over the run, not
-        // always over the column (row G6b): a boundary is searched inside the run, after the one before it.
-        var (low, length) = (rows.Start, Math.Min(rows.End, column.Length));
+        // The rows of the series: the whole column, or one run of it (row G7c), without those the table dropped. X is
+        // non-decreasing over the run, not always over the column (row G6b): a boundary is searched inside the run, after the
+        // one before it.
+        var (low, length) = column.Kept(rows);
         var writer = new Writer(destination, gaps);
         var provisional = false;
         var start = x.LowerBound(boundaries[0], low, length);
@@ -320,7 +326,7 @@ public static class M4
             var before = gaps == M4Gaps.Break ? start - 1 : Known(y.FindNumber(low, start, fromEnd: true, ref provisional), start - 1);
             if (before >= low)
             {
-                writer.Emit(before, x.ValueAt(before), ScaleSpace.Difference(column.GetValue(before), yOrigin), M4Roles.Before);
+                writer.Emit(before, x.ValueAt(before), ScaleSpace.Difference(column.Read(before), yOrigin), M4Roles.Before);
             }
         }
 
@@ -355,7 +361,7 @@ public static class M4
             {
                 for (var i = start; i < end; i++)
                 {
-                    writer.Emit(i, x.ValueAt(i), ScaleSpace.Difference(column.GetValue(i), yOrigin), M4Roles.Raw);
+                    writer.Emit(i, x.ValueAt(i), ScaleSpace.Difference(column.Read(i), yOrigin), M4Roles.Raw);
                 }
             }
             else if (count > 4)
@@ -377,12 +383,12 @@ public static class M4
                     // Only chunks with no statistics yet: the minimum and maximum are unknown, and first and last stand alone.
                     if (first >= 0)
                     {
-                        writer.Emit(first, x.ValueAt(first), ScaleSpace.Difference(column.GetValue(first), yOrigin), M4Roles.First);
+                        writer.Emit(first, x.ValueAt(first), ScaleSpace.Difference(column.Read(first), yOrigin), M4Roles.First);
                     }
 
                     if (last >= 0)
                     {
-                        writer.Emit(last, x.ValueAt(last), ScaleSpace.Difference(column.GetValue(last), yOrigin), M4Roles.Last);
+                        writer.Emit(last, x.ValueAt(last), ScaleSpace.Difference(column.Read(last), yOrigin), M4Roles.Last);
                     }
                 }
                 else
@@ -390,10 +396,10 @@ public static class M4
                     // A provisional range may hold a value that the column's elements do not; the provisional points stand in.
                     first = first < 0 ? range.MinIndex : first;
                     last = last < 0 ? range.MaxIndex : last;
-                    candidates[0] = new Candidate(first, ScaleSpace.Difference(column.GetValue(first), yOrigin), M4Roles.First);
+                    candidates[0] = new Candidate(first, ScaleSpace.Difference(column.Read(first), yOrigin), M4Roles.First);
                     candidates[1] = new Candidate(range.MinIndex, ScaleSpace.Difference(range.Min, yOrigin), M4Roles.Min);
                     candidates[2] = new Candidate(range.MaxIndex, ScaleSpace.Difference(range.Max, yOrigin), M4Roles.Max);
-                    candidates[3] = new Candidate(last, ScaleSpace.Difference(column.GetValue(last), yOrigin), M4Roles.Last);
+                    candidates[3] = new Candidate(last, ScaleSpace.Difference(column.Read(last), yOrigin), M4Roles.Last);
                     SortByIndex(candidates);
                     foreach (var candidate in candidates)
                     {
@@ -410,7 +416,7 @@ public static class M4
             var after = gaps == M4Gaps.Break ? start : Known(y.FindNumber(start, length, fromEnd: false, ref provisional), start);
             if (after >= 0)
             {
-                writer.Emit(after, x.ValueAt(after), ScaleSpace.Difference(column.GetValue(after), yOrigin), M4Roles.After);
+                writer.Emit(after, x.ValueAt(after), ScaleSpace.Difference(column.Read(after), yOrigin), M4Roles.After);
             }
         }
 
@@ -465,7 +471,7 @@ public static class M4
     internal readonly struct UniformX(UniformColumn column, long origin) : IXSource
     {
         public double ValueAt(long index) =>
-            column.IsInteger ? ScaleSpace.Difference(column.IntegerAt(index), origin) : column.GetValue(index) - origin;
+            column.IsInteger ? ScaleSpace.Difference(column.IntegerAt(index), origin) : column.DoubleAt(index) - origin;
 
         // An evenly spaced column increases throughout: the column's position held to the rows.
         public long LowerBound(double boundary, long low, long high) => Math.Clamp(LowerBound(boundary), low, high);
@@ -501,7 +507,7 @@ public static class M4
     internal readonly struct ColumnX<TX>(Column<TX> column, long origin) : IXSource
         where TX : unmanaged, INumber<TX>
     {
-        public double ValueAt(long index) => ScaleSpace.Difference(column.GetValue(index), origin);
+        public double ValueAt(long index) => ScaleSpace.Difference(column.Read(index), origin);
 
         public long LowerBound(double boundary, long low, long high)
         {
@@ -633,7 +639,7 @@ public static class M4
             while (first < last)
             {
                 var middle = first + ((last - first) >>> 1);
-                if (ScaleSpace.Difference(column.GetValue(middle), origin) >= boundary)
+                if (ScaleSpace.Difference(column.Read(middle), origin) >= boundary)
                 {
                     last = middle;
                 }

@@ -70,22 +70,24 @@ internal sealed class SelectionQuery(Selection2D selection, GeomFrame.Axis x, Ge
             return last > first ? RowSelection.OfRanges([first], [last], Derived) : RowSelection.Empty;
         }
 
-        var bits = new ulong[(end + 63) / 64];
-        var chunks = (int)((end + Column.ChunkLength - 1) / Column.ChunkLength);
+        var firstRow = RowSelection.FirstRowOfBits(start);
+        var bits = new ulong[(end - firstRow + 63) / 64];
+        var firstChunk = start >> Column.ChunkShift;
+        var chunks = (int)(((end + Column.ChunkLength - 1) >> Column.ChunkShift) - firstChunk);
         await pool.RunChunks(chunks, chunk =>
             {
-                var from = Math.Max(start, (long)chunk << Column.ChunkShift);
-                var to = Math.Min(end, ((long)chunk + 1) << Column.ChunkShift);
+                var from = Math.Max(start, (firstChunk + chunk) << Column.ChunkShift);
+                var to = Math.Min(end, (firstChunk + chunk + 1) << Column.ChunkShift);
                 for (var row = from; row < to; row++)
                 {
                     if (Holds(shape, row))
                     {
-                        bits[row >> 6] |= 1UL << (int)(row & 63);
+                        bits[(row - firstRow) >> 6] |= 1UL << (int)(row & 63);
                     }
                 }
             })
             .ConfigureAwait(false);
-        return RowSelection.OfBits(bits, end, Derived);
+        return RowSelection.OfBits(bits, end, Derived, firstRow);
     }
 
     /// <summary>Returns whether a vertical span of the data, at an x from one y to another, meets the selection (row I3a).</summary>

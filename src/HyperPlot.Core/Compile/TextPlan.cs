@@ -98,10 +98,10 @@ internal sealed class TextPlan : LayerPlan
         }
         else
         {
-            xs = context.ElementPixels(text.X.Column, ofX: true, 0, (int)start, (int)(end - start));
+            xs = context.ElementPixels(text.X.Column, ofX: true, 0, start, (int)(end - start));
         }
 
-        var ys = context.ElementPixels(text.Y.Column, ofX: false, 1, (int)start, (int)(end - start));
+        var ys = context.ElementPixels(text.Y.Column, ofX: false, 1, start, (int)(end - start));
         MappedRows = end - start;
         var (left, top, width, height) = context.Panel;
         var engine = context.Text;

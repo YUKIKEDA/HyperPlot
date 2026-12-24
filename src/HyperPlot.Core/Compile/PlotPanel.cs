@@ -96,7 +96,7 @@ internal sealed class PlotPanel
     {
         foreach (var layer in Layers)
         {
-            layer.Release();
+            layer.End();
         }
 
         Layers = [];

@@ -37,6 +37,23 @@ internal static class ThrowHelper
 
     [DoesNotReturn]
     [StackTraceHidden]
+    internal static void ThrowChunkDropped(int chunk) =>
+        throw new InvalidOperationException($"The rows of chunk {chunk} were dropped, and no reader held them.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowRowDropped(long index, long firstRow, long length) =>
+        throw new ArgumentOutOfRangeException(nameof(index), index, $"The column keeps the rows from {firstRow} to {length - 1}.");
+
+    [DoesNotReturn]
+    [StackTraceHidden]
+    internal static void ThrowReadOfLiveRows() =>
+        throw new InvalidOperationException(
+            "The table drops old rows while they are read, so its column gives no span, pyramid, or index of them; read values with GetValue."
+        );
+
+    [DoesNotReturn]
+    [StackTraceHidden]
     internal static void ThrowIndexOutOfBlock(long index, long length) =>
         throw new ArgumentOutOfRangeException(nameof(index), index, $"The block has {length} elements.");
 

@@ -15,7 +15,7 @@ internal readonly record struct SpaceAxis3D(IScale? Transform, ScaleRange Domain
     /// <param name="first">The run's first row.</param>
     /// <param name="values">Takes the values: as long as the run.</param>
     /// <param name="data">Room for the run's values in data units, which a transform reads; not used without one.</param>
-    public void Read(Column column, int first, Span<double> values, Span<double> data)
+    public void Read(Column column, long first, Span<double> values, Span<double> data)
     {
         if (Band is { } band)
         {
